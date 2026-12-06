@@ -67,3 +67,16 @@ Windows verification:
 '@
 Set-Content -Path $verifyPath -Value $verifyText -Encoding UTF8
 Write-Host "Wrote $verifyPath"
+
+$manifestPath = Join-Path $PackageDir "RELEASE_MANIFEST.txt"
+$manifestLines = New-Object System.Collections.Generic.List[string]
+$manifestLines.Add("Bazic Release Manifest")
+$manifestLines.Add(("Generated: {0}" -f (Get-Date).ToString("s")))
+$manifestLines.Add("")
+$manifestFiles = Get-ChildItem -File -Path $PackageDir | Where-Object { $_.Name -ne "RELEASE_MANIFEST.txt" } | Sort-Object Name
+foreach ($file in $manifestFiles) {
+    $hash = (Get-FileHash -Algorithm SHA256 $file.FullName).Hash.ToLower()
+    $manifestLines.Add(("{0}  {1}  {2} bytes" -f $hash, $file.Name, $file.Length))
+}
+Set-Content -Path $manifestPath -Value $manifestLines -Encoding UTF8
+Write-Host "Wrote $manifestPath"

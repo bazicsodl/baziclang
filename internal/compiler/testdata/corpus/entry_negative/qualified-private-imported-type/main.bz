@@ -1,0 +1,7 @@
+package main;
+import "util";
+
+fn main(): void {
+    let h = util.Hidden { value: 3 };
+    println(h.value);
+}

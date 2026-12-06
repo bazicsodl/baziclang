@@ -278,13 +278,18 @@ type goFuncRenderer struct {
 type goFuncRenderPlan struct {
 	fn          *mir.FuncDecl
 	topology    *mir.CFGTopology
+	blockIDs    map[string]int
 	deadByBlock map[string]map[int]bool
 	deadNames   map[string]struct{}
 }
 
 type goCFGBlockRenderPlan struct {
-	block   *mir.BasicBlock
-	deadCFG map[int]bool
+	block       *mir.BasicBlock
+	blockID     int
+	blockIDs    map[string]int
+	blocks      map[string]*mir.BasicBlock
+	deadCFG     map[int]bool
+	deadByBlock map[string]map[int]bool
 }
 
 type goValueStmtRenderPlan struct {
@@ -306,6 +311,9 @@ type goLinearStmtRenderPlan struct {
 
 type goTerminatorRenderPlan struct {
 	term          mir.Terminator
+	blockIDs      map[string]int
+	blocks        map[string]*mir.BasicBlock
+	deadByBlock   map[string]map[int]bool
 	kind          string
 	value         mir.Expr
 	cond          mir.Expr
@@ -328,6 +336,7 @@ type goGuardedMatchExprPlan struct {
 type goGuardedMatchTerminatorPlan struct {
 	arms          []mir.MatchTerminatorArm
 	defaultTarget string
+	blockIDs      map[string]int
 }
 
 type goCallExprPlan struct {
@@ -373,9 +382,16 @@ func buildGoFuncRenderPlan(fn *mir.FuncDecl) (goFuncRenderPlan, error) {
 	if topology == nil {
 		topology, _ = mir.AnalyzeCFG(fn.CFG)
 	}
+	blockIDs := map[string]int{}
+	if topology != nil {
+		for id, name := range topology.ReversePostOrderNames() {
+			blockIDs[name] = id
+		}
+	}
 	return goFuncRenderPlan{
 		fn:          fn,
 		topology:    topology,
+		blockIDs:    blockIDs,
 		deadByBlock: deadByBlock,
 		deadNames:   mir.DeadCFGValueNamesFromAnalysis(fn, liveness),
 	}, nil
@@ -459,26 +475,70 @@ func (r goFuncRenderer) renderLocalDecls() string {
 
 func (r goFuncRenderer) renderCFGLoop() (string, error) {
 	var b strings.Builder
-	b.WriteString("\t__bazic_block := ")
-	b.WriteString(strconv.Quote(r.plan.fn.CFG.Entry))
-	b.WriteString("\n")
-	b.WriteString("\tfor {\n")
-	b.WriteString("\t\tswitch __bazic_block {\n")
+	skipped := map[string]struct{}{}
 	for _, name := range r.plan.topology.ReversePostOrderNames() {
+		targets, ok := inlineMatchArmTargets(r.plan.topology.Blocks[name].Term, r.plan.topology.Blocks)
+		if !ok {
+			continue
+		}
+		for target := range targets {
+			skipped[target] = struct{}{}
+		}
+	}
+	b.WriteString("\tgoto ")
+	b.WriteString(goCFGLabel(r.plan.blockIDs[r.plan.fn.CFG.Entry]))
+	b.WriteString("\n")
+	for _, name := range r.plan.topology.ReversePostOrderNames() {
+		if _, ok := skipped[name]; ok {
+			continue
+		}
 		blockCode, err := renderGoCFGBlock(goCFGBlockRenderPlan{
-			block:   r.plan.topology.Blocks[name],
-			deadCFG: r.plan.deadByBlock[name],
+			block:       r.plan.topology.Blocks[name],
+			blockID:     r.plan.blockIDs[name],
+			blockIDs:    r.plan.blockIDs,
+			blocks:      r.plan.topology.Blocks,
+			deadCFG:     r.plan.deadByBlock[name],
+			deadByBlock: r.plan.deadByBlock,
 		})
 		if err != nil {
 			return "", err
 		}
 		b.WriteString(blockCode)
 	}
-	b.WriteString("\t\tdefault:\n")
-	b.WriteString("\t\t\tpanic(\"invalid mir cfg block\")\n")
-	b.WriteString("\t\t}\n")
-	b.WriteString("\t}\n")
 	return b.String(), nil
+}
+
+func inlineMatchArmTargets(term mir.Terminator, blocks map[string]*mir.BasicBlock) (map[string]struct{}, bool) {
+	info, ok := mir.TerminatorInfo(term)
+	if !ok || info.Kind != "match" || len(info.Arms) == 0 || len(blocks) == 0 {
+		return nil, false
+	}
+	targets := map[string]struct{}{}
+	joinTarget := ""
+	for _, gv := range mir.GroupMatchTerminatorArms(info.Arms) {
+		if len(gv.Arms) != 1 || gv.Arms[0].Guard != nil {
+			return nil, false
+		}
+		target := gv.Arms[0].Target
+		block := blocks[target]
+		if block == nil {
+			return nil, false
+		}
+		targetInfo, ok := mir.TerminatorInfo(block.Term)
+		if !ok || targetInfo.Kind != "jump" || targetInfo.Target == "" {
+			return nil, false
+		}
+		if joinTarget == "" {
+			joinTarget = targetInfo.Target
+		} else if joinTarget != targetInfo.Target {
+			return nil, false
+		}
+		targets[target] = struct{}{}
+	}
+	if len(targets) == 0 || joinTarget == "" {
+		return nil, false
+	}
+	return targets, true
 }
 
 func (r goFuncRenderer) renderMultiBlockBody() (string, error) {
@@ -510,8 +570,8 @@ func (r goFuncRenderer) render() (string, error) {
 
 func renderGoCFGBlock(plan goCFGBlockRenderPlan) (string, error) {
 	var b strings.Builder
-	b.WriteString("\t\tcase ")
-	b.WriteString(strconv.Quote(plan.block.Name))
+	b.WriteString("\t")
+	b.WriteString(goCFGLabel(plan.blockID))
 	b.WriteString(":\n")
 	for i, instr := range plan.block.Instrs {
 		if plan.deadCFG[i] {
@@ -523,7 +583,7 @@ func renderGoCFGBlock(plan goCFGBlockRenderPlan) (string, error) {
 		}
 		b.WriteString(indent(indent(line)))
 	}
-	term, err := genTerminatorMIR(plan.block.Term)
+	term, err := genTerminatorMIR(plan.block.Term, plan.blockIDs, plan.blocks, plan.deadByBlock)
 	if err != nil {
 		return "", err
 	}
@@ -540,7 +600,7 @@ func genSingleBlockFuncMIR(block *mir.BasicBlock, deadSynthetic map[int]bool) (s
 		}
 		b.WriteString(line)
 	}
-	term, err := genLinearTerminatorMIR(block.Term)
+	term, err := genLinearTerminatorMIR(block.Term, nil)
 	if err != nil {
 		return "", err
 	}
@@ -798,29 +858,32 @@ func (p goLinearStmtRenderPlan) renderLinear(dropBinding bool) (string, error) {
 	return p.renderExpr()
 }
 
-func genTerminatorMIR(t mir.Terminator) (string, error) {
-	plan, err := buildGoTerminatorRenderPlan(t)
+func genTerminatorMIR(t mir.Terminator, blockIDs map[string]int, blocks map[string]*mir.BasicBlock, deadByBlock map[string]map[int]bool) (string, error) {
+	plan, err := buildGoTerminatorRenderPlan(t, blockIDs, blocks, deadByBlock)
 	if err != nil {
 		return "", err
 	}
 	return plan.renderCFG()
 }
 
-func genLinearTerminatorMIR(t mir.Terminator) (string, error) {
-	plan, err := buildGoTerminatorRenderPlan(t)
+func genLinearTerminatorMIR(t mir.Terminator, blockIDs map[string]int) (string, error) {
+	plan, err := buildGoTerminatorRenderPlan(t, blockIDs, nil, nil)
 	if err != nil {
 		return "", err
 	}
 	return plan.renderLinear()
 }
 
-func buildGoTerminatorRenderPlan(t mir.Terminator) (goTerminatorRenderPlan, error) {
+func buildGoTerminatorRenderPlan(t mir.Terminator, blockIDs map[string]int, blocks map[string]*mir.BasicBlock, deadByBlock map[string]map[int]bool) (goTerminatorRenderPlan, error) {
 	info, ok := mir.TerminatorInfo(t)
 	if !ok {
 		return goTerminatorRenderPlan{}, fmt.Errorf("codegen: unsupported mir terminator %T", t)
 	}
 	return goTerminatorRenderPlan{
 		term:          t,
+		blockIDs:      blockIDs,
+		blocks:        blocks,
+		deadByBlock:   deadByBlock,
 		kind:          info.Kind,
 		value:         info.Value,
 		cond:          info.Cond,
@@ -831,6 +894,17 @@ func buildGoTerminatorRenderPlan(t mir.Terminator) (goTerminatorRenderPlan, erro
 		defaultTarget: info.Default,
 		matchArms:     info.Arms,
 	}, nil
+}
+
+func (p goTerminatorRenderPlan) blockID(name string) (int, error) {
+	if name == "" {
+		return 0, nil
+	}
+	id, ok := p.blockIDs[name]
+	if !ok {
+		return 0, fmt.Errorf("codegen: unknown mir cfg block %q", name)
+	}
+	return id, nil
 }
 
 func (p goTerminatorRenderPlan) renderReturn() (string, error) {
@@ -845,7 +919,11 @@ func (p goTerminatorRenderPlan) renderReturn() (string, error) {
 }
 
 func (p goTerminatorRenderPlan) renderJump() (string, error) {
-	return fmt.Sprintf("__bazic_block = %q\ncontinue\n", p.target), nil
+	targetID, err := p.blockID(p.target)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("goto %s\n", goCFGLabel(targetID)), nil
 }
 
 func (p goTerminatorRenderPlan) renderCond() (string, error) {
@@ -853,10 +931,95 @@ func (p goTerminatorRenderPlan) renderCond() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("if %s {\n\t__bazic_block = %q\n\tcontinue\n}\n__bazic_block = %q\ncontinue\n", cond, p.thenTarget, p.elseTarget), nil
+	thenID, err := p.blockID(p.thenTarget)
+	if err != nil {
+		return "", err
+	}
+	elseID, err := p.blockID(p.elseTarget)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("if %s {\n\tgoto %s\n}\ngoto %s\n", cond, goCFGLabel(thenID), goCFGLabel(elseID)), nil
+}
+
+func (p goTerminatorRenderPlan) renderInlineMatch() (string, bool, error) {
+	if len(p.matchArms) == 0 || len(p.blocks) == 0 {
+		return "", false, nil
+	}
+	grouped := mir.GroupMatchTerminatorArms(p.matchArms)
+	joinTarget := ""
+	for _, gv := range grouped {
+		if len(gv.Arms) != 1 || gv.Arms[0].Guard != nil {
+			return "", false, nil
+		}
+		block := p.blocks[gv.Arms[0].Target]
+		if block == nil {
+			return "", false, nil
+		}
+		info, ok := mir.TerminatorInfo(block.Term)
+		if !ok || info.Kind != "jump" || info.Target == "" {
+			return "", false, nil
+		}
+		if joinTarget == "" {
+			joinTarget = info.Target
+			continue
+		}
+		if joinTarget != info.Target {
+			return "", false, nil
+		}
+	}
+	if joinTarget == "" {
+		return "", false, nil
+	}
+	subject, err := genExprMIR(p.subject)
+	if err != nil {
+		return "", false, err
+	}
+	joinID, err := p.blockID(joinTarget)
+	if err != nil {
+		return "", false, err
+	}
+	var b strings.Builder
+	b.WriteString("switch ")
+	b.WriteString(subject)
+	b.WriteString(" {\n")
+	for _, gv := range grouped {
+		arm := gv.Arms[0]
+		block := p.blocks[arm.Target]
+		b.WriteString("case ")
+		b.WriteString(gv.Variant)
+		b.WriteString(":\n")
+		for i, instr := range block.Instrs {
+			if p.deadByBlock[arm.Target][i] {
+				continue
+			}
+			line, err := genCFGInstrMIR(instr)
+			if err != nil {
+				return "", false, err
+			}
+			b.WriteString(indent(line))
+		}
+		b.WriteString(indent(fmt.Sprintf("goto %s\n", goCFGLabel(joinID))))
+	}
+	if p.defaultTarget != "" {
+		defaultID, err := p.blockID(p.defaultTarget)
+		if err != nil {
+			return "", false, err
+		}
+		b.WriteString("default:\n")
+		b.WriteString(indent(fmt.Sprintf("goto %s\n", goCFGLabel(defaultID))))
+	} else {
+		b.WriteString("default:\n")
+		b.WriteString(indent("panic(\"unreachable match terminator\")\n"))
+	}
+	b.WriteString("}\n")
+	return b.String(), true, nil
 }
 
 func (p goTerminatorRenderPlan) renderMatch() (string, error) {
+	if out, ok, err := p.renderInlineMatch(); ok || err != nil {
+		return out, err
+	}
 	subject, err := genExprMIR(p.subject)
 	if err != nil {
 		return "", err
@@ -870,15 +1033,19 @@ func (p goTerminatorRenderPlan) renderMatch() (string, error) {
 		b.WriteString("case ")
 		b.WriteString(gv.Variant)
 		b.WriteString(":\n")
-		chain, err := genGuardChainTerminatorMIR(gv.Arms, p.defaultTarget)
+		chain, err := genGuardChainTerminatorMIR(gv.Arms, p.defaultTarget, p.blockIDs)
 		if err != nil {
 			return "", err
 		}
 		b.WriteString(indent(chain))
 	}
 	if p.defaultTarget != "" {
+		defaultID, err := p.blockID(p.defaultTarget)
+		if err != nil {
+			return "", err
+		}
 		b.WriteString("default:\n")
-		b.WriteString(indent(fmt.Sprintf("__bazic_block = %q\ncontinue\n", p.defaultTarget)))
+		b.WriteString(indent(fmt.Sprintf("goto %s\n", goCFGLabel(defaultID))))
 	}
 	b.WriteString("}\n")
 	b.WriteString("panic(\"unreachable match terminator\")\n")
@@ -1108,8 +1275,8 @@ func (p goGuardedMatchExprPlan) render() (string, error) {
 	return b.String(), nil
 }
 
-func genGuardChainTerminatorMIR(arms []mir.MatchTerminatorArm, defaultTarget string) (string, error) {
-	return goGuardedMatchTerminatorPlan{arms: arms, defaultTarget: defaultTarget}.render()
+func genGuardChainTerminatorMIR(arms []mir.MatchTerminatorArm, defaultTarget string, blockIDs map[string]int) (string, error) {
+	return goGuardedMatchTerminatorPlan{arms: arms, defaultTarget: defaultTarget, blockIDs: blockIDs}.render()
 }
 
 func (p goGuardedMatchTerminatorPlan) render() (string, error) {
@@ -1134,37 +1301,53 @@ func (p goGuardedMatchTerminatorPlan) render() (string, error) {
 		} else {
 			b.WriteString("else if ")
 		}
+		targetID, ok := p.blockIDs[arm.Target]
+		if !ok {
+			return "", fmt.Errorf("codegen: unknown mir cfg block %q", arm.Target)
+		}
 		b.WriteString(cond)
 		b.WriteString(" {\n")
-		b.WriteString("\t__bazic_block = ")
-		b.WriteString(strconv.Quote(arm.Target))
-		b.WriteString("\n\tcontinue\n")
+		b.WriteString("\tgoto ")
+		b.WriteString(goCFGLabel(targetID))
+		b.WriteString("\n")
 		b.WriteString("} ")
 	}
 	if unguarded >= 0 {
+		targetID, ok := p.blockIDs[p.arms[unguarded].Target]
+		if !ok {
+			return "", fmt.Errorf("codegen: unknown mir cfg block %q", p.arms[unguarded].Target)
+		}
 		if len(p.arms) > 0 && p.arms[0].Guard != nil {
 			b.WriteString("else {\n")
 		}
-		b.WriteString("\t__bazic_block = ")
-		b.WriteString(strconv.Quote(p.arms[unguarded].Target))
-		b.WriteString("\n\tcontinue\n")
+		b.WriteString("\tgoto ")
+		b.WriteString(goCFGLabel(targetID))
+		b.WriteString("\n")
 		if len(p.arms) > 0 && p.arms[0].Guard != nil {
 			b.WriteString("}\n")
 		}
 		return b.String(), nil
 	}
 	if p.defaultTarget != "" {
+		defaultID, ok := p.blockIDs[p.defaultTarget]
+		if !ok {
+			return "", fmt.Errorf("codegen: unknown mir cfg block %q", p.defaultTarget)
+		}
 		if len(p.arms) > 0 {
 			b.WriteString("else {\n")
-			b.WriteString("\t__bazic_block = ")
-			b.WriteString(strconv.Quote(p.defaultTarget))
-			b.WriteString("\n\tcontinue\n")
+			b.WriteString("\tgoto ")
+			b.WriteString(goCFGLabel(defaultID))
+			b.WriteString("\n")
 			b.WriteString("}\n")
 		} else {
-			b.WriteString("__bazic_block = ")
-			b.WriteString(strconv.Quote(p.defaultTarget))
-			b.WriteString("\ncontinue\n")
+			b.WriteString("goto ")
+			b.WriteString(goCFGLabel(defaultID))
+			b.WriteString("\n")
 		}
 	}
 	return b.String(), nil
+}
+
+func goCFGLabel(id int) string {
+	return fmt.Sprintf("__bazic_block_%d", id)
 }

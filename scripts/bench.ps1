@@ -19,7 +19,7 @@ function Run-Bench($backend) {
             continue
         }
         $timeMs = $output | Where-Object { "$_" -match '^[0-9]+$' } | Select-Object -First 1
-        if ($timeMs) {
+        if ($null -ne $timeMs) {
             Write-Host ("{0,-18} {1,8} ms" -f $b.Name, $timeMs)
         } else {
             Write-Host ("{0,-18} {1}" -f $b.Name, "error")

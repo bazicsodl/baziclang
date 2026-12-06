@@ -1,0 +1,14 @@
+enum Role { Guest, Admin }
+struct Box[T] { value: T; }
+
+fn unwrap[T](b: Box[T]): T { return b.value; }
+
+fn main(): void {
+    let b = Box[int] { value: 7 };
+    let v = unwrap(b);
+    let r = Admin;
+    match r {
+        Guest: { println("guest"); }
+        Admin: { println(str(v)); }
+    }
+}

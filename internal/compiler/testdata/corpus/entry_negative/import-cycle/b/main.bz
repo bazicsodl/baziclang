@@ -1,0 +1,3 @@
+import "../a/main.bz";
+
+fn b(): int { return a(); }

@@ -14,6 +14,41 @@ var (
 	parityPkgSyncErr  error
 )
 
+func TestStdParityCorpusGoVsLLVM(t *testing.T) {
+	root, err := projectRoot()
+	if err != nil {
+		t.Fatalf("project root: %v", err)
+	}
+	corpusRoot := filepath.Join(root, "internal", "compiler", "testdata", "parity")
+	entries, err := os.ReadDir(corpusRoot)
+	if err != nil {
+		t.Fatalf("read parity corpus: %v", err)
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".bz" {
+			continue
+		}
+		name := strings.TrimSuffix(entry.Name(), ".bz")
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(corpusRoot, entry.Name())
+			outGo, err := runBazic(path, "go")
+			if err != nil {
+				t.Fatalf("go run failed: %v\n%s", err, outGo)
+			}
+			outLlvm, err := runBazic(path, "llvm")
+			if err != nil {
+				t.Fatalf("llvm run failed: %v\n%s", err, outLlvm)
+			}
+			normGo := normalizeParityOutput(outGo)
+			normLlvm := normalizeParityOutput(outLlvm)
+			if normGo != normLlvm {
+				t.Fatalf("parity mismatch: go='%s' llvm='%s'", outGo, outLlvm)
+			}
+		})
+	}
+}
+
 func TestStdParityGoVsLLVM_JSON(t *testing.T) {
 	root, err := projectRoot()
 	if err != nil {
@@ -317,6 +352,42 @@ fn main(): void {
 	}
 }
 
+func TestStdParityGoVsLLVM_StringConcatLoop(t *testing.T) {
+	root, err := projectRoot()
+	if err != nil {
+		t.Fatalf("project root: %v", err)
+	}
+	src := `import "std";
+
+fn main(): void {
+    let s = "";
+    let i = 0;
+    while i < 5 {
+        s = s + "a";
+        i = i + 1;
+    }
+    print(s);
+}
+`
+	p := filepath.Join(root, "_tmp_parity_strconcat.bz")
+	if err := writeFile(p, src); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	defer removeFile(p)
+
+	outGo, err := runBazic(p, "go")
+	if err != nil {
+		t.Fatalf("go run failed: %v\n%s", err, outGo)
+	}
+	outLlvm, err := runBazic(p, "llvm")
+	if err != nil {
+		t.Fatalf("llvm run failed: %v\n%s", err, outLlvm)
+	}
+	if strings.TrimSpace(outGo) != strings.TrimSpace(outLlvm) {
+		t.Fatalf("parity mismatch: go='%s' llvm='%s'", outGo, outLlvm)
+	}
+}
+
 func writeFile(path string, body string) error {
 	return os.WriteFile(path, []byte(body), 0644)
 }
@@ -396,4 +467,8 @@ func filterGoToolNoise(out string) string {
 		filtered = append(filtered, line)
 	}
 	return strings.Join(filtered, "\n")
+}
+
+func normalizeParityOutput(out string) string {
+	return strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(out, "\r\n", "\n"), "\r", "\n"))
 }

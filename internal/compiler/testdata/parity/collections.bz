@@ -1,0 +1,13 @@
+import "std";
+
+fn main(): void {
+    let sb = sb_new();
+    let sb2 = sb_append(sb, "a");
+    let sb3 = sb_append_line(sb2, "b");
+    let sb4 = sb_append(sb3, "c");
+    println(str(sb_len(sb4)));
+    println(sb_string(sb4));
+    let sb5 = sb_clear(sb4);
+    println(str(sb_len(sb5)));
+    println(sb_string(sb5));
+}

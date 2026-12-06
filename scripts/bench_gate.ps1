@@ -64,7 +64,7 @@ function Run-Bench($backend, $name, $path, $iters) {
             continue
         }
         $timeMs = $output | Where-Object { "$_" -match '^[0-9]+$' } | Select-Object -First 1
-        if ($timeMs) {
+        if ($null -ne $timeMs) {
             $val = [int]"$timeMs"
             if ($best -lt 0 -or $val -lt $best) { $best = $val }
             continue
@@ -200,14 +200,17 @@ if ($Mode -eq "baseline") {
             $fail = $true
             continue
         }
-        $ratio = [math]::Round($tLlvm / $tGo, 2)
         $limit = $targets[$b.Name]
         if (-not $limit) {
             Write-Host ("{0,-18} {1}" -f $b.Name, "skip (no target)")
             continue
         }
+        $tGoEffective = [math]::Max($tGo, 1)
+        $tLlvmEffective = [math]::Max($tLlvm, 1)
+        $ratio = [math]::Round($tLlvmEffective / $tGoEffective, 2)
+        $ratioText = ("{0}x" -f $ratio)
         $status = if ($ratio -le $limit) { "OK" } else { "REGRESSION" }
-        Write-Host ("{0,-18} llvm {1,6} ms / go {2,6} ms  ratio {3,4}x (limit {4}x)  {5}" -f $b.Name, $tLlvm, $tGo, $ratio, $limit, $status)
+        Write-Host ("{0,-18} llvm {1,6} ms / go {2,6} ms  ratio {3,6} (limit {4}x)  {5}" -f $b.Name, $tLlvm, $tGo, $ratioText, $limit, $status)
         if ($ratio -gt $limit) { $fail = $true }
     }
 }

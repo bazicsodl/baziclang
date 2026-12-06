@@ -42,7 +42,7 @@ done
 
 checksum="$PACKAGE_DIR/SHA256SUMS.txt"
 rm -f "$checksum"
-for f in "$PACKAGE_DIR"/*.zip "$PACKAGE_DIR"/*.tar.gz "$OUT_DIR/bazic.sbom.json"; do
+for f in "$PACKAGE_DIR"/*.zip "$PACKAGE_DIR"/*.tar.gz "$PACKAGE_DIR"/*.msi "$OUT_DIR/bazic.sbom.json"; do
   [[ -f "$f" ]] || continue
   hash="$(sha256sum "$f" | awk '{print $1}')"
   rel="${f#$ROOT_DIR/}"
@@ -50,3 +50,27 @@ for f in "$PACKAGE_DIR"/*.zip "$PACKAGE_DIR"/*.tar.gz "$OUT_DIR/bazic.sbom.json"
 done
 
 echo "Checksums written to $checksum"
+
+verify="$PACKAGE_DIR/VERIFY_CHECKSUMS_WINDOWS.txt"
+cat > "$verify" <<'EOF'
+Windows verification:
+1) Get-FileHash -Algorithm SHA256 .\dist\packages\bazic-windows-amd64.msi
+2) Compare with the matching line in dist\packages\SHA256SUMS.txt
+EOF
+echo "Wrote $verify"
+
+manifest="$PACKAGE_DIR/RELEASE_MANIFEST.txt"
+{
+  echo "Bazic Release Manifest"
+  echo "Generated: $(date +%Y-%m-%dT%H:%M:%S)"
+  echo
+  shopt -s nullglob
+  for f in "$PACKAGE_DIR"/*; do
+    [[ -f "$f" ]] || continue
+    [[ "$(basename "$f")" == "RELEASE_MANIFEST.txt" ]] && continue
+    hash="$(sha256sum "$f" | awk '{print $1}')"
+    size="$(wc -c < "$f" | tr -d ' ')"
+    echo "$hash  $(basename "$f")  $size bytes"
+  done | sort
+} > "$manifest"
+echo "Wrote $manifest"

@@ -33,7 +33,7 @@ fn main(): void {
 	if !strings.Contains(out, "func() string {") && !strings.Contains(out, "var label string = \"admin\"") {
 		t.Fatalf("expected lowered or fully folded match result in generated go:\n%s", out)
 	}
-	if !strings.Contains(out, "switch __bazic_block {") &&
+	if !strings.Contains(out, "goto __bazic_block_") &&
 		!strings.Contains(out, "var let__mir") &&
 		!strings.Contains(out, "var label string = func() string {") &&
 		!strings.Contains(out, "var label string = \"admin\"") {
@@ -78,6 +78,88 @@ fn main(): void {
 	} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected generated go to contain %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestGenerateGoUsesGotoCFGDispatch(t *testing.T) {
+	src := `fn main(): void {
+    let i: int = 0;
+    while i < 3 {
+        i = i + 1;
+    }
+}`
+	prog := parseAndCheckCodegen(t, src)
+	out, err := GenerateGo(prog)
+	if err != nil {
+		t.Fatalf("generate go failed: %v", err)
+	}
+	if !strings.Contains(out, "goto __bazic_block_0") {
+		t.Fatalf("expected cfg entry goto in generated go:\n%s", out)
+	}
+	if !strings.Contains(out, "__bazic_block_0:") {
+		t.Fatalf("expected labeled cfg blocks in generated go:\n%s", out)
+	}
+	if !strings.Contains(out, "goto __bazic_block_") {
+		t.Fatalf("expected goto-based cfg routing in generated go:\n%s", out)
+	}
+	if strings.Contains(out, "switch __bazic_block {") || strings.Contains(out, "__bazic_block :=") {
+		t.Fatalf("expected goto-based cfg routing, found dispatch interpreter:\n%s", out)
+	}
+}
+
+func TestGoMatchTerminatorInlinesSimpleArmBlocks(t *testing.T) {
+	out, err := goTerminatorRenderPlan{
+		kind:      "match",
+		subject:   &mir.IdentExpr{Name: "c"},
+		blockIDs:  map[string]int{"join": 0, "red": 1, "green": 2, "blue": 3},
+		deadByBlock: map[string]map[int]bool{},
+		blocks: map[string]*mir.BasicBlock{
+			"red": {
+				Name:   "red",
+				Instrs: []mir.Stmt{&mir.AssignStmt{Target: &mir.IdentExpr{Name: "acc"}, Value: &mir.IntExpr{Value: 1}}},
+				Term:   &mir.JumpTerminator{Target: "join"},
+			},
+			"green": {
+				Name:   "green",
+				Instrs: []mir.Stmt{&mir.AssignStmt{Target: &mir.IdentExpr{Name: "acc"}, Value: &mir.IntExpr{Value: 2}}},
+				Term:   &mir.JumpTerminator{Target: "join"},
+			},
+			"blue": {
+				Name:   "blue",
+				Instrs: []mir.Stmt{&mir.AssignStmt{Target: &mir.IdentExpr{Name: "acc"}, Value: &mir.IntExpr{Value: 3}}},
+				Term:   &mir.JumpTerminator{Target: "join"},
+			},
+		},
+		matchArms: []mir.MatchTerminatorArm{
+			{Variant: "Red", Target: "red"},
+			{Variant: "Green", Target: "green"},
+			{Variant: "Blue", Target: "blue"},
+		},
+	}.renderMatch()
+	if err != nil {
+		t.Fatalf("render match failed: %v", err)
+	}
+	for _, want := range []string{
+		"case Red:",
+		"acc = int64(1)",
+		"case Green:",
+		"acc = int64(2)",
+		"case Blue:",
+		"acc = int64(3)",
+		"goto __bazic_block_0",
+	} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected inlined match output to contain %q:\n%s", want, out)
+		}
+	}
+	for _, unwanted := range []string{
+		"goto __bazic_block_1",
+		"goto __bazic_block_2",
+		"goto __bazic_block_3",
+	} {
+		if strings.Contains(out, unwanted) {
+			t.Fatalf("expected simple arm blocks to be inlined, found %q:\n%s", unwanted, out)
 		}
 	}
 }

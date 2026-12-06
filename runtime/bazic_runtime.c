@@ -175,6 +175,7 @@ char *__std_path_join(char *a, char *b);
 Result_string_Error __std_time_add_days(char *rfc3339, int64_t days);
 char *__std_hmac_sha256_hex(char *message, char *secret);
 Result_string_Error __std_jwt_sign_hs256(char *header_json, char *payload_json, char *secret);
+Result_string_Error __std_jwt_sign_hs256_prehdr(char *header_b64, char *payload_json, char *secret);
 Result_bool_Error __std_jwt_verify_hs256(char *token, char *secret);
 Result_string_Error __std_bcrypt_hash(char *password, int64_t cost);
 Result_bool_Error __std_bcrypt_verify(char *password, char *hash);
@@ -182,6 +183,7 @@ Result_bool_Error __std_http_serve_app(char *addr);
 char *__std_kv_get(char *kv, char *key);
 char *__std_header_get(char *headers, char *key);
 char *__std_query_get(char *query, char *key);
+char *__std_strcat3(char *a, char *b, char *c);
 
 static char *bazic_strdup(const char *s) {
 	size_t n = s ? strlen(s) : 0;
@@ -211,6 +213,26 @@ static char *bazic_strndup(const char *s, size_t n) {
 	return out;
 }
 
+char *__std_strcat3(char *a, char *b, char *c) {
+	const char *as = a ? a : "";
+	const char *bs = b ? b : "";
+	const char *cs = c ? c : "";
+	size_t alen = strlen(as);
+	size_t blen = strlen(bs);
+	size_t clen = strlen(cs);
+	char *out = (char *)malloc(alen + blen + clen + 1);
+	if (!out) {
+		return bazic_strdup("");
+	}
+	memcpy(out, as, alen);
+	memcpy(out + alen, bs, blen);
+	memcpy(out + alen + blen, cs, clen);
+	out[alen + blen + clen] = '\0';
+	return out;
+}
+
+static size_t bazic_base64url_encoded_len(size_t len);
+static void bazic_base64url_encode_into(const uint8_t *data, size_t len, char *out);
 static char *bazic_base64url_encode_bytes(const uint8_t *data, size_t len);
 
 static int bazic_stricmp(const char *a, const char *b) {
@@ -4692,6 +4714,17 @@ static uint32_t rotr(uint32_t x, uint32_t n) {
 	return (x >> n) | (x << (32 - n));
 }
 
+static void sha256_init_state(uint32_t state[8]) {
+	state[0] = 0x6a09e667U;
+	state[1] = 0xbb67ae85U;
+	state[2] = 0x3c6ef372U;
+	state[3] = 0xa54ff53aU;
+	state[4] = 0x510e527fU;
+	state[5] = 0x9b05688cU;
+	state[6] = 0x1f83d9abU;
+	state[7] = 0x5be0cd19U;
+}
+
 static void sha256_transform(uint32_t state[8], const uint8_t data[64]) {
 	uint32_t m[64];
 	for (int i = 0; i < 16; i++) {
@@ -4739,28 +4772,27 @@ static void sha256_transform(uint32_t state[8], const uint8_t data[64]) {
 	state[7] += h;
 }
 
-static void sha256(const uint8_t *data, size_t len, uint8_t out[32]) {
-	uint32_t state[8] = {
-		0x6a09e667U, 0xbb67ae85U, 0x3c6ef372U, 0xa54ff53aU,
-		0x510e527fU, 0x9b05688cU, 0x1f83d9abU, 0x5be0cd19U
-	};
+static void sha256_write_digest(const uint32_t state[8], uint8_t out[32]) {
+	for (int j = 0; j < 8; j++) {
+		out[j * 4] = (uint8_t)(state[j] >> 24);
+		out[j * 4 + 1] = (uint8_t)(state[j] >> 16);
+		out[j * 4 + 2] = (uint8_t)(state[j] >> 8);
+		out[j * 4 + 3] = (uint8_t)(state[j]);
+	}
+}
+
+static void sha256_finalize_state(uint32_t state[8], const uint8_t *tail, size_t tail_len, uint64_t total_len, uint8_t out[32]) {
 	uint8_t block[64];
-	size_t i = 0;
-	while (len - i >= 64) {
-		sha256_transform(state, data + i);
-		i += 64;
-	}
-	size_t rem = len - i;
 	memset(block, 0, 64);
-	if (rem > 0) {
-		memcpy(block, data + i, rem);
+	if (tail_len > 0) {
+		memcpy(block, tail, tail_len);
 	}
-	block[rem] = 0x80;
-	if (rem >= 56) {
+	block[tail_len] = 0x80;
+	if (tail_len >= 56) {
 		sha256_transform(state, block);
 		memset(block, 0, 64);
 	}
-	uint64_t bits = (uint64_t)len * 8ULL;
+	uint64_t bits = total_len * 8ULL;
 	block[63] = (uint8_t)(bits);
 	block[62] = (uint8_t)(bits >> 8);
 	block[61] = (uint8_t)(bits >> 16);
@@ -4770,15 +4802,51 @@ static void sha256(const uint8_t *data, size_t len, uint8_t out[32]) {
 	block[57] = (uint8_t)(bits >> 48);
 	block[56] = (uint8_t)(bits >> 56);
 	sha256_transform(state, block);
-	for (int j = 0; j < 8; j++) {
-		out[j * 4] = (uint8_t)(state[j] >> 24);
-		out[j * 4 + 1] = (uint8_t)(state[j] >> 16);
-		out[j * 4 + 2] = (uint8_t)(state[j] >> 8);
-		out[j * 4 + 3] = (uint8_t)(state[j]);
-	}
+	sha256_write_digest(state, out);
 }
 
-static void hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data, size_t data_len, uint8_t out[32]) {
+static void sha256_from_state(const uint32_t initial_state[8], uint64_t prefix_len, const uint8_t *data, size_t len, uint8_t out[32]) {
+	uint32_t state[8];
+	memcpy(state, initial_state, sizeof(state));
+	size_t i = 0;
+	while (len - i >= 64) {
+		sha256_transform(state, data + i);
+		i += 64;
+	}
+	sha256_finalize_state(state, data + i, len - i, prefix_len + len, out);
+}
+
+static void sha256(const uint8_t *data, size_t len, uint8_t out[32]) {
+	uint32_t state[8];
+	sha256_init_state(state);
+	size_t i = 0;
+	while (len - i >= 64) {
+		sha256_transform(state, data + i);
+		i += 64;
+	}
+	sha256_finalize_state(state, data + i, len - i, len, out);
+}
+
+#if defined(_MSC_VER)
+#define BAZIC_THREAD_LOCAL __declspec(thread)
+#else
+#define BAZIC_THREAD_LOCAL _Thread_local
+#endif
+
+static BAZIC_THREAD_LOCAL bool bazic_hmac_pad_cache_valid = false;
+static BAZIC_THREAD_LOCAL size_t bazic_hmac_pad_cache_key_len = 0;
+static BAZIC_THREAD_LOCAL uint8_t *bazic_hmac_pad_cache_key = NULL;
+static BAZIC_THREAD_LOCAL uint32_t bazic_hmac_pad_cache_inner_state[8];
+static BAZIC_THREAD_LOCAL uint32_t bazic_hmac_pad_cache_outer_state[8];
+
+static void bazic_hmac_sha256_states(const uint8_t *key, size_t key_len, uint32_t inner_state[8], uint32_t outer_state[8]) {
+	if (bazic_hmac_pad_cache_valid &&
+		bazic_hmac_pad_cache_key_len == key_len &&
+		(key_len == 0 || memcmp(bazic_hmac_pad_cache_key, key, key_len) == 0)) {
+		memcpy(inner_state, bazic_hmac_pad_cache_inner_state, sizeof(bazic_hmac_pad_cache_inner_state));
+		memcpy(outer_state, bazic_hmac_pad_cache_outer_state, sizeof(bazic_hmac_pad_cache_outer_state));
+		return;
+	}
 	uint8_t key_block[64];
 	memset(key_block, 0, sizeof(key_block));
 	if (key_len > 64) {
@@ -4794,23 +4862,39 @@ static void hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data,
 		o_key_pad[i] = (uint8_t)(key_block[i] ^ 0x5c);
 		i_key_pad[i] = (uint8_t)(key_block[i] ^ 0x36);
 	}
-	size_t inner_len = 64 + data_len;
-	uint8_t *inner = (uint8_t *)malloc(inner_len);
-	if (!inner) {
-		memset(out, 0, 32);
+	sha256_init_state(inner_state);
+	sha256_transform(inner_state, i_key_pad);
+	sha256_init_state(outer_state);
+	sha256_transform(outer_state, o_key_pad);
+	if (key_len == 0) {
+		free(bazic_hmac_pad_cache_key);
+		bazic_hmac_pad_cache_key = NULL;
+		bazic_hmac_pad_cache_key_len = 0;
+		memcpy(bazic_hmac_pad_cache_inner_state, inner_state, sizeof(bazic_hmac_pad_cache_inner_state));
+		memcpy(bazic_hmac_pad_cache_outer_state, outer_state, sizeof(bazic_hmac_pad_cache_outer_state));
+		bazic_hmac_pad_cache_valid = true;
 		return;
 	}
-	memcpy(inner, i_key_pad, 64);
-	if (data_len > 0) {
-		memcpy(inner + 64, data, data_len);
+	uint8_t *cached_key = (uint8_t *)malloc(key_len);
+	if (!cached_key) {
+		return;
 	}
+	memcpy(cached_key, key, key_len);
+	free(bazic_hmac_pad_cache_key);
+	bazic_hmac_pad_cache_key = cached_key;
+	bazic_hmac_pad_cache_key_len = key_len;
+	memcpy(bazic_hmac_pad_cache_inner_state, inner_state, sizeof(bazic_hmac_pad_cache_inner_state));
+	memcpy(bazic_hmac_pad_cache_outer_state, outer_state, sizeof(bazic_hmac_pad_cache_outer_state));
+	bazic_hmac_pad_cache_valid = true;
+}
+
+static void hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data, size_t data_len, uint8_t out[32]) {
+	uint32_t inner_state[8];
+	uint32_t outer_state[8];
+	bazic_hmac_sha256_states(key, key_len, inner_state, outer_state);
 	uint8_t inner_hash[32];
-	sha256(inner, inner_len, inner_hash);
-	free(inner);
-	uint8_t outer[96];
-	memcpy(outer, o_key_pad, 64);
-	memcpy(outer + 64, inner_hash, 32);
-	sha256(outer, sizeof(outer), out);
+	sha256_from_state(inner_state, 64, data, data_len, inner_hash);
+	sha256_from_state(outer_state, 64, inner_hash, sizeof(inner_hash), out);
 }
 
 char *__std_sha256_hex(char *s) {
@@ -4923,61 +5007,43 @@ Result_string_Error __std_jwt_sign_hs256(char *header_json, char *payload_json, 
 	if (!header_json) {
 		header_json = "";
 	}
+	char *header = bazic_base64url_encode_bytes((const uint8_t *)header_json, strlen(header_json));
+	if (!header) {
+		return err_string("jwt_sign_hs256: out of memory");
+	}
+	Result_string_Error out = __std_jwt_sign_hs256_prehdr(header, payload_json, secret);
+	free(header);
+	return out;
+}
+
+Result_string_Error __std_jwt_sign_hs256_prehdr(char *header_b64, char *payload_json, char *secret) {
+	if (!header_b64) {
+		header_b64 = "";
+	}
 	if (!payload_json) {
 		payload_json = "";
 	}
 	if (!secret) {
 		secret = "";
 	}
-	char *header = bazic_base64url_encode_bytes((const uint8_t *)header_json, strlen(header_json));
-	if (!header) {
-		return err_string("jwt_sign_hs256: out of memory");
-	}
-	char *payload = bazic_base64url_encode_bytes((const uint8_t *)payload_json, strlen(payload_json));
-	if (!payload) {
-		free(header);
-		return err_string("jwt_sign_hs256: out of memory");
-	}
-	size_t header_len = strlen(header);
-	size_t payload_len = strlen(payload);
+	size_t header_len = strlen(header_b64);
+	size_t raw_payload_len = strlen(payload_json);
+	size_t payload_len = bazic_base64url_encoded_len(raw_payload_len);
 	size_t signing_len = header_len + 1 + payload_len;
-	char *signing = (char *)malloc(signing_len + 1);
-	if (!signing) {
-		free(header);
-		free(payload);
-		return err_string("jwt_sign_hs256: out of memory");
-	}
-	memcpy(signing, header, header_len);
-	signing[header_len] = '.';
-	memcpy(signing + header_len + 1, payload, payload_len);
-	signing[signing_len] = '\0';
-	uint8_t digest[32];
-	hmac_sha256((const uint8_t *)secret, strlen(secret), (const uint8_t *)signing, signing_len, digest);
-	char *sig = bazic_base64url_encode_bytes(digest, 32);
-	if (!sig) {
-		free(header);
-		free(payload);
-		free(signing);
-		return err_string("jwt_sign_hs256: out of memory");
-	}
-	size_t sig_len = strlen(sig);
+	size_t sig_len = bazic_base64url_encoded_len(32);
 	size_t token_len = signing_len + 1 + sig_len;
 	char *token = (char *)malloc(token_len + 1);
 	if (!token) {
-		free(header);
-		free(payload);
-		free(signing);
-		free(sig);
 		return err_string("jwt_sign_hs256: out of memory");
 	}
-	memcpy(token, signing, signing_len);
+	memcpy(token, header_b64, header_len);
+	token[header_len] = '.';
+	bazic_base64url_encode_into((const uint8_t *)payload_json, raw_payload_len, token + header_len + 1);
+	uint8_t digest[32];
+	hmac_sha256((const uint8_t *)secret, strlen(secret), (const uint8_t *)token, signing_len, digest);
 	token[signing_len] = '.';
-	memcpy(token + signing_len + 1, sig, sig_len);
+	bazic_base64url_encode_into(digest, 32, token + signing_len + 1);
 	token[token_len] = '\0';
-	free(header);
-	free(payload);
-	free(signing);
-	free(sig);
 	return ok_string_owned(token);
 }
 
@@ -5000,22 +5066,13 @@ Result_bool_Error __std_jwt_verify_hs256(char *token, char *secret) {
 		return err_bool("invalid token");
 	}
 	size_t signing_len = (size_t)(second - token);
-	char *signing = (char *)malloc(signing_len + 1);
-	if (!signing) {
-		return err_bool("jwt_verify_hs256: out of memory");
-	}
-	memcpy(signing, token, signing_len);
-	signing[signing_len] = '\0';
 	char *sig = second + 1;
 	uint8_t digest[32];
-	hmac_sha256((const uint8_t *)secret, strlen(secret), (const uint8_t *)signing, signing_len, digest);
-	char *expected = bazic_base64url_encode_bytes(digest, 32);
-	free(signing);
-	if (!expected) {
-		return err_bool("jwt_verify_hs256: out of memory");
-	}
+	char expected[44];
+	hmac_sha256((const uint8_t *)secret, strlen(secret), (const uint8_t *)token, signing_len, digest);
+	bazic_base64url_encode_into(digest, 32, expected);
 	size_t sig_len = strlen(sig);
-	size_t expected_len = strlen(expected);
+	size_t expected_len = bazic_base64url_encoded_len(32);
 	bool match = false;
 	if (sig_len == expected_len) {
 		unsigned char diff = 0;
@@ -5024,7 +5081,6 @@ Result_bool_Error __std_jwt_verify_hs256(char *token, char *secret) {
 		}
 		match = (diff == 0);
 	}
-	free(expected);
 	return ok_bool(match);
 }
 
@@ -5456,84 +5512,113 @@ Result_bool_Error __std_web_set_json(char *key, char *jsonText) {
 }
 
 static const char bazic_b64_table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-static char *bazic_base64url_encode_bytes(const uint8_t *data, size_t len) {
-	if (!data) {
+static const char bazic_b64url_table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+static size_t bazic_base64url_encoded_len(size_t len) {
+	size_t out_len = ((len + 2) / 3) * 4;
+	size_t mod = len % 3;
+	if (mod == 1) {
+		return out_len - 2;
+	}
+	if (mod == 2) {
+		return out_len - 1;
+	}
+	return out_len;
+}
+
+static char *bazic_base64_encode_bytes_table(const uint8_t *data, size_t len, const char *table, bool trim_padding) {
+	if (!data || len == 0) {
 		return bazic_strdup("");
 	}
-	if (len == 0) {
-		return bazic_strdup("");
-	}
-	size_t outLen = ((len + 2) / 3) * 4;
-	char *out = (char *)malloc(outLen + 1);
+	size_t full_len = (len / 3) * 3;
+	size_t out_len = trim_padding ? bazic_base64url_encoded_len(len) : ((len + 2) / 3) * 4;
+	char *out = (char *)malloc(out_len + 1);
 	if (!out) {
 		return NULL;
 	}
 	size_t i = 0;
 	size_t j = 0;
-	while (i < len) {
-		uint32_t octet_a = i < len ? data[i++] : 0;
-		uint32_t octet_b = i < len ? data[i++] : 0;
-		uint32_t octet_c = i < len ? data[i++] : 0;
-		uint32_t triple = (octet_a << 16) | (octet_b << 8) | octet_c;
-		out[j++] = bazic_b64_table[(triple >> 18) & 0x3F];
-		out[j++] = bazic_b64_table[(triple >> 12) & 0x3F];
-		out[j++] = bazic_b64_table[(triple >> 6) & 0x3F];
-		out[j++] = bazic_b64_table[triple & 0x3F];
+	while (i < full_len) {
+		uint32_t triple = ((uint32_t)data[i] << 16) | ((uint32_t)data[i + 1] << 8) | (uint32_t)data[i + 2];
+		out[j++] = table[(triple >> 18) & 0x3F];
+		out[j++] = table[(triple >> 12) & 0x3F];
+		out[j++] = table[(triple >> 6) & 0x3F];
+		out[j++] = table[triple & 0x3F];
+		i += 3;
 	}
-	size_t mod = len % 3;
-	if (mod == 1) {
-		out[outLen - 1] = '=';
-		out[outLen - 2] = '=';
-	} else if (mod == 2) {
-		out[outLen - 1] = '=';
+	size_t tail = len - full_len;
+	if (tail == 1) {
+		uint32_t triple = (uint32_t)data[i] << 16;
+		out[j++] = table[(triple >> 18) & 0x3F];
+		out[j++] = table[(triple >> 12) & 0x3F];
+		if (!trim_padding) {
+			out[j++] = '=';
+			out[j++] = '=';
+		}
+	} else if (tail == 2) {
+		uint32_t triple = ((uint32_t)data[i] << 16) | ((uint32_t)data[i + 1] << 8);
+		out[j++] = table[(triple >> 18) & 0x3F];
+		out[j++] = table[(triple >> 12) & 0x3F];
+		out[j++] = table[(triple >> 6) & 0x3F];
+		if (!trim_padding) {
+			out[j++] = '=';
+		}
 	}
-	while (outLen > 0 && out[outLen - 1] == '=') {
-		outLen--;
-	}
-	for (size_t k = 0; k < outLen; k++) {
-		if (out[k] == '+') out[k] = '-';
-		else if (out[k] == '/') out[k] = '_';
-	}
-	out[outLen] = '\0';
+	out[j] = '\0';
 	return out;
+}
+
+static void bazic_base64url_encode_into(const uint8_t *data, size_t len, char *out) {
+	size_t full_len = (len / 3) * 3;
+	size_t i = 0;
+	size_t j = 0;
+	while (i < full_len) {
+		uint32_t triple = ((uint32_t)data[i] << 16) | ((uint32_t)data[i + 1] << 8) | (uint32_t)data[i + 2];
+		out[j++] = bazic_b64url_table[(triple >> 18) & 0x3F];
+		out[j++] = bazic_b64url_table[(triple >> 12) & 0x3F];
+		out[j++] = bazic_b64url_table[(triple >> 6) & 0x3F];
+		out[j++] = bazic_b64url_table[triple & 0x3F];
+		i += 3;
+	}
+	size_t tail = len - full_len;
+	if (tail == 1) {
+		uint32_t triple = (uint32_t)data[i] << 16;
+		out[j++] = bazic_b64url_table[(triple >> 18) & 0x3F];
+		out[j++] = bazic_b64url_table[(triple >> 12) & 0x3F];
+	} else if (tail == 2) {
+		uint32_t triple = ((uint32_t)data[i] << 16) | ((uint32_t)data[i + 1] << 8);
+		out[j++] = bazic_b64url_table[(triple >> 18) & 0x3F];
+		out[j++] = bazic_b64url_table[(triple >> 12) & 0x3F];
+		out[j++] = bazic_b64url_table[(triple >> 6) & 0x3F];
+	}
+	out[j] = '\0';
+}
+
+static char *bazic_base64url_encode_bytes(const uint8_t *data, size_t len) {
+	return bazic_base64_encode_bytes_table(data, len, bazic_b64url_table, true);
 }
 
 char *__std_base64_encode(char *s) {
-	if (!s) {
-		return bazic_strdup("");
-	}
-	size_t len = strlen(s);
-	if (len == 0) {
-		return bazic_strdup("");
-	}
-	size_t outLen = ((len + 2) / 3) * 4;
-	char *out = (char *)malloc(outLen + 1);
-	if (!out) {
-		return bazic_strdup("");
-	}
-	size_t i = 0, o = 0;
-	while (i < len) {
-		size_t remaining = len - i;
-		uint32_t a = (unsigned char)s[i++];
-		uint32_t b = remaining > 1 ? (unsigned char)s[i++] : 0;
-		uint32_t c = remaining > 2 ? (unsigned char)s[i++] : 0;
-		uint32_t triple = (a << 16) | (b << 8) | c;
-		out[o++] = bazic_b64_table[(triple >> 18) & 0x3F];
-		out[o++] = bazic_b64_table[(triple >> 12) & 0x3F];
-		out[o++] = (remaining > 1) ? bazic_b64_table[(triple >> 6) & 0x3F] : '=';
-		out[o++] = (remaining > 2) ? bazic_b64_table[triple & 0x3F] : '=';
-	}
-	out[outLen] = '\0';
-	return out;
+	return bazic_base64_encode_bytes_table((const uint8_t *)s, s ? strlen(s) : 0, bazic_b64_table, false);
 }
 
+static const uint8_t bazic_b64_decode_table[256] = {
+	['A'] = 1,  ['B'] = 2,  ['C'] = 3,  ['D'] = 4,  ['E'] = 5,  ['F'] = 6,  ['G'] = 7,  ['H'] = 8,
+	['I'] = 9,  ['J'] = 10, ['K'] = 11, ['L'] = 12, ['M'] = 13, ['N'] = 14, ['O'] = 15, ['P'] = 16,
+	['Q'] = 17, ['R'] = 18, ['S'] = 19, ['T'] = 20, ['U'] = 21, ['V'] = 22, ['W'] = 23, ['X'] = 24,
+	['Y'] = 25, ['Z'] = 26,
+	['a'] = 27, ['b'] = 28, ['c'] = 29, ['d'] = 30, ['e'] = 31, ['f'] = 32, ['g'] = 33, ['h'] = 34,
+	['i'] = 35, ['j'] = 36, ['k'] = 37, ['l'] = 38, ['m'] = 39, ['n'] = 40, ['o'] = 41, ['p'] = 42,
+	['q'] = 43, ['r'] = 44, ['s'] = 45, ['t'] = 46, ['u'] = 47, ['v'] = 48, ['w'] = 49, ['x'] = 50,
+	['y'] = 51, ['z'] = 52,
+	['0'] = 53, ['1'] = 54, ['2'] = 55, ['3'] = 56, ['4'] = 57, ['5'] = 58, ['6'] = 59, ['7'] = 60,
+	['8'] = 61, ['9'] = 62,
+	['+'] = 63, ['/'] = 64,
+};
+
 static int b64_index(char c) {
-	if (c >= 'A' && c <= 'Z') return c - 'A';
-	if (c >= 'a' && c <= 'z') return c - 'a' + 26;
-	if (c >= '0' && c <= '9') return c - '0' + 52;
-	if (c == '+') return 62;
-	if (c == '/') return 63;
-	return -1;
+	uint8_t mapped = bazic_b64_decode_table[(unsigned char)c];
+	return mapped == 0 ? -1 : (int)mapped - 1;
 }
 
 Result_string_Error __std_base64_decode(char *s) {
@@ -5558,7 +5643,22 @@ Result_string_Error __std_base64_decode(char *s) {
 		return err_string("base64: out of memory");
 	}
 	size_t i = 0, o = 0;
-	while (i < len) {
+	size_t quads = len / 4;
+	for (size_t q = 0; q + 1 < quads; q++) {
+		int v0 = b64_index(s[i++]);
+		int v1 = b64_index(s[i++]);
+		int v2 = b64_index(s[i++]);
+		int v3 = b64_index(s[i++]);
+		if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) {
+			free(out);
+			return err_string("base64: invalid character");
+		}
+		uint32_t triple = (uint32_t)(v0 << 18) | (uint32_t)(v1 << 12) | (uint32_t)(v2 << 6) | (uint32_t)v3;
+		out[o++] = (triple >> 16) & 0xFF;
+		out[o++] = (triple >> 8) & 0xFF;
+		out[o++] = triple & 0xFF;
+	}
+	if (quads > 0) {
 		int v0 = b64_index(s[i++]);
 		int v1 = b64_index(s[i++]);
 		int v2 = s[i] == '=' ? -1 : b64_index(s[i]);

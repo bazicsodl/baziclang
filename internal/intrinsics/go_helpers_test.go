@@ -17,9 +17,24 @@ func TestGoStdRuntimeHelperCodeIncludesCoreHelpers(t *testing.T) {
 		"func __std_sb_string(handle string) string",
 		"func __std_sb_len(handle string) int64",
 		"func __std_sb_clear(handle string) string",
+		"func __std_strcat3(a string, b string, c string) string",
 	} {
 		if !strings.Contains(code, want) {
 			t.Fatalf("expected helper code to include %q", want)
+		}
+	}
+}
+
+func TestGoHelperCodeIncludesUnsafeStringByteViews(t *testing.T) {
+	code := GoHelperCode()
+	for _, want := range []string{
+		"func __std_string_bytes(s string) []byte",
+		"return unsafe.Slice(unsafe.StringData(s), len(s))",
+		"func __std_bytes_string(b []byte) string",
+		"return unsafe.String(unsafe.SliceData(b), len(b))",
+	} {
+		if !strings.Contains(code, want) {
+			t.Fatalf("expected core helper code to include %q", want)
 		}
 	}
 }
@@ -35,6 +50,16 @@ func TestGoStdJSONWebHelperCodeIncludesTargetSpecificWebBindings(t *testing.T) {
 	}
 	if !strings.Contains(host, "func __std_json_get_float(s string, key string) Result[float64, Error]") {
 		t.Fatalf("expected json helpers to be included in helper code")
+	}
+	for _, want := range []string{
+		"enc.Encode(out, __std_string_bytes(s))",
+		"n, err := enc.Decode(out, __std_string_bytes(s))",
+		"return json.Valid(__std_string_bytes(s))",
+		"Value: __std_bytes_string(out)",
+	} {
+		if !strings.Contains(host, want) {
+			t.Fatalf("expected base64 helper code to include %q", want)
+		}
 	}
 }
 
@@ -61,8 +86,23 @@ func TestGoStdCryptoSystemHelperCodeRespectsFeatureFlags(t *testing.T) {
 	for _, want := range []string{
 		"func __std_open_url(url string) Result[bool, Error]",
 		"func __std_sha256_hex(s string) string",
+		"sum := sha256.Sum256(__std_string_bytes(s))",
+		"type __std_hmacPads struct {",
+		"type __std_hashState interface {",
+		"func __std_hmac_sha256_cache(secret string) __std_hmacCache {",
+		"cache.innerState, _ = h.MarshalBinary()",
+		"_ = h.UnmarshalBinary(cache.innerState)",
+		"func __std_hmac_sha256_sum(secret string, message []byte) [32]byte {",
 		"func __std_hmac_sha256_hex(message string, secret string) string",
 		"func __std_jwt_sign_hs256(headerJSON string, payloadJSON string, secret string) Result[string, Error]",
+		"func __std_jwt_sign_hs256_prehdr(headerB64 string, payloadJSON string, secret string) Result[string, Error]",
+		"return __std_jwt_sign_hs256_prehdr(base64.RawURLEncoding.EncodeToString(__std_string_bytes(headerJSON)), payloadJSON, secret)",
+		"signing = append(signing, __std_string_bytes(headerB64)...)",
+		"sig := __std_hmac_sha256_sum(secret, signing)",
+		"token = enc.AppendEncode(token, sig[:])",
+		"first := strings.IndexByte(token, '.')",
+		"expectedDigest := __std_hmac_sha256_sum(secret, __std_string_bytes(signing))",
+		"if !hmac.Equal(__std_string_bytes(sig), expected) {",
 		"func __std_bcrypt_hash(password string, cost int64) Result[string, Error]",
 	} {
 		if !strings.Contains(full, want) {

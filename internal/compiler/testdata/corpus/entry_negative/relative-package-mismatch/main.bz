@@ -1,0 +1,6 @@
+package main
+import "./lib/main.bz";
+
+fn main(): void {
+    println(helper());
+}

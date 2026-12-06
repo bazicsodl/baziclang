@@ -119,6 +119,48 @@ func TestValidateRejectsStatementAfterReturn(t *testing.T) {
 	}
 }
 
+func TestLowerOptimizesStringAccumLoopIntoBuilderIntrinsics(t *testing.T) {
+	src := `fn main(): void {
+    let s = "";
+    let i = 0;
+    while i < 3 {
+        s = s + "a";
+        i = i + 1;
+    }
+    println(s);
+}`
+	prog := parseAndCheck(t, src)
+	hp, err := hir.Lower(prog)
+	if err != nil {
+		t.Fatalf("hir lower failed: %v", err)
+	}
+	out, err := Lower(hp)
+	if err != nil {
+		t.Fatalf("mir lower failed: %v", err)
+	}
+	mainFn := out.Decls[len(out.Decls)-1].(*FuncDecl)
+	var sawSBNew, sawSBAppend, sawSBString bool
+	for _, stmt := range mainFn.Body.Stmts {
+		WalkStmtExprs(stmt, func(expr Expr) {
+			call, ok := expr.(*CallExpr)
+			if !ok {
+				return
+			}
+			switch call.Func {
+			case "__std_sb_new":
+				sawSBNew = true
+			case "__std_sb_append":
+				sawSBAppend = true
+			case "__std_sb_string":
+				sawSBString = true
+			}
+		})
+	}
+	if !sawSBNew || !sawSBAppend || !sawSBString {
+		t.Fatalf("expected string accumulation loop rewrite in main body, got %#v", mainFn.Body.Stmts)
+	}
+}
+
 func TestValidateRejectsMissingReturnOnNonVoidFunction(t *testing.T) {
 	prog := &Program{
 		Decls: []Decl{
@@ -2771,6 +2813,228 @@ func TestDeadSyntheticValueStmtIndexesDropsPureCFGExprStmt(t *testing.T) {
 	}
 	if dead[1] {
 		t.Fatalf("expected side-effecting cfg expr stmt to remain live")
+	}
+}
+
+func TestFoldCallExprConstantParseInt(t *testing.T) {
+	out, ok := foldCallExpr(&CallExpr{
+		NodeInfo: NodeInfo{},
+		Func:     "parse_int",
+		Args:     []Expr{&StringExpr{Value: "12345"}},
+	})
+	if !ok {
+		t.Fatalf("expected parse_int constant call to fold")
+	}
+	lit, ok := out.(*StructLitExpr)
+	if !ok {
+		t.Fatalf("expected folded parse_int result to be struct literal, got %T", out)
+	}
+	if lit.TypeName != "Result[int,Error]" {
+		t.Fatalf("unexpected folded parse_int type: %q", lit.TypeName)
+	}
+	if len(lit.Fields) != 3 {
+		t.Fatalf("expected 3 result fields, got %d", len(lit.Fields))
+	}
+	if okv, ok := lit.Fields[0].Value.(*BoolExpr); !ok || !okv.Value {
+		t.Fatalf("expected folded parse_int result to be ok, got %#v", lit.Fields[0].Value)
+	}
+	if v, ok := lit.Fields[1].Value.(*IntExpr); !ok || v.Value != 12345 {
+		t.Fatalf("expected folded parse_int value 12345, got %#v", lit.Fields[1].Value)
+	}
+	errLit, ok := lit.Fields[2].Value.(*StructLitExpr)
+	if !ok || errLit.TypeName != "Error" {
+		t.Fatalf("expected folded parse_int err field to stay Error struct, got %#v", lit.Fields[2].Value)
+	}
+}
+
+func TestFoldCallExprConstantSHA256HexAlias(t *testing.T) {
+	for _, fn := range []string{"crypto_sha256_hex", "__pkg_std__crypto_sha256_hex"} {
+		out, ok := foldCallExpr(&CallExpr{
+			NodeInfo: NodeInfo{},
+			Func:     fn,
+			Args:     []Expr{&StringExpr{Value: "hello"}},
+		})
+		if !ok {
+			t.Fatalf("expected %s constant call to fold", fn)
+		}
+		lit, ok := out.(*StringExpr)
+		if !ok {
+			t.Fatalf("expected folded sha256 result to be string literal for %s, got %T", fn, out)
+		}
+		if lit.Value != "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" {
+			t.Fatalf("unexpected folded sha256 value for %s: %q", fn, lit.Value)
+		}
+	}
+}
+
+func TestFoldCallExprConstantParseFloatError(t *testing.T) {
+	out, ok := foldCallExpr(&CallExpr{
+		NodeInfo: NodeInfo{},
+		Func:     "parse_float",
+		Args:     []Expr{&StringExpr{Value: "bad"}},
+	})
+	if !ok {
+		t.Fatalf("expected parse_float constant call to fold")
+	}
+	lit, ok := out.(*StructLitExpr)
+	if !ok {
+		t.Fatalf("expected folded parse_float result to be struct literal, got %T", out)
+	}
+	if lit.TypeName != "Result[float,Error]" {
+		t.Fatalf("unexpected folded parse_float type: %q", lit.TypeName)
+	}
+	if okv, ok := lit.Fields[0].Value.(*BoolExpr); !ok || okv.Value {
+		t.Fatalf("expected folded parse_float result to be error, got %#v", lit.Fields[0].Value)
+	}
+	if v, ok := lit.Fields[1].Value.(*FloatExpr); !ok || v.Value != 0 {
+		t.Fatalf("expected folded parse_float zero value, got %#v", lit.Fields[1].Value)
+	}
+	errLit, ok := lit.Fields[2].Value.(*StructLitExpr)
+	if !ok {
+		t.Fatalf("expected folded parse_float err field to stay struct literal, got %#v", lit.Fields[2].Value)
+	}
+	msg, ok := errLit.Fields[0].Value.(*StringExpr)
+	if !ok || msg.Value != "invalid float" {
+		t.Fatalf("expected folded parse_float error message, got %#v", errLit.Fields[0].Value)
+	}
+}
+
+func TestFoldCallExprRewritesJWTSignWithConstantHeader(t *testing.T) {
+	for _, fn := range []string{"__std_jwt_sign_hs256", "__pkg_std__jwt_sign_hs256"} {
+		out, ok := foldCallExpr(&CallExpr{
+			NodeInfo: NodeInfo{},
+			Func:     fn,
+			Args: []Expr{
+				&StringExpr{Value: "{\"alg\":\"HS256\",\"typ\":\"JWT\"}"},
+				&IdentExpr{Name: "payload"},
+				&IdentExpr{Name: "secret"},
+			},
+		})
+		if !ok {
+			t.Fatalf("expected %s constant-header call to rewrite", fn)
+		}
+		call, ok := out.(*CallExpr)
+		if !ok {
+			t.Fatalf("expected rewritten jwt_sign to stay call expr for %s, got %T", fn, out)
+		}
+		if call.Func != "__std_jwt_sign_hs256_prehdr" {
+			t.Fatalf("unexpected rewritten jwt_sign func for %s: %q", fn, call.Func)
+		}
+		header, ok := call.Args[0].(*StringExpr)
+		if !ok {
+			t.Fatalf("expected rewritten jwt_sign header arg to become string literal for %s, got %#v", fn, call.Args[0])
+		}
+		if header.Value != "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" {
+			t.Fatalf("unexpected rewritten jwt header for %s: %q", fn, header.Value)
+		}
+	}
+}
+
+func TestRewriteStringConcatChainToHelper(t *testing.T) {
+	ctx := &typeContext{
+		index: &typeIndex{},
+		locals: map[string]baztypes.Type{
+			"s": baztypes.MustParse(ast.TypeString),
+		},
+	}
+	out, ok := rewriteStringConcatChain(ctx, &BinaryExpr{
+		NodeInfo: NodeInfo{},
+		Left: &BinaryExpr{
+			NodeInfo: NodeInfo{},
+			Left:     &StringExpr{Value: "a"},
+			Op:       "+",
+			Right:    &IdentExpr{Name: "s"},
+		},
+		Op:    "+",
+		Right: &StringExpr{Value: "b"},
+	})
+	if !ok {
+		t.Fatalf("expected 3-part string concat chain to rewrite")
+	}
+	call, ok := out.(*CallExpr)
+	if !ok {
+		t.Fatalf("expected concat chain rewrite to become call, got %T", out)
+	}
+	if call.Func != "__std_strcat3" {
+		t.Fatalf("unexpected concat helper func: %q", call.Func)
+	}
+	if len(call.Args) != 3 {
+		t.Fatalf("expected 3 concat helper args, got %d", len(call.Args))
+	}
+}
+
+func TestRewriteStringConcatValuePairToHelper(t *testing.T) {
+	block := &Block{
+		Stmts: []Stmt{
+			&BinaryOpStmt{
+				NodeInfo: NodeInfo{},
+				Name:     "lhs__mir3",
+				Type:     baztypes.MustParse(ast.TypeString),
+				Left:     &StringExpr{Value: "{\"sub\":\""},
+				Op:       "+",
+				Right:    &IdentExpr{Name: "rhs__mir2"},
+			},
+			&BinaryOpStmt{
+				NodeInfo: NodeInfo{},
+				Name:     "let__mir4",
+				Type:     baztypes.MustParse(ast.TypeString),
+				Left:     &IdentExpr{Name: "lhs__mir3"},
+				Op:       "+",
+				Right:    &StringExpr{Value: "\",\"role\":\"user\"}"},
+			},
+		},
+	}
+	rewriteStringConcatValuePairsInBlock(block)
+	call, ok := block.Stmts[1].(*CallStmt)
+	if !ok {
+		t.Fatalf("expected second stmt to rewrite to call, got %T", block.Stmts[1])
+	}
+	if call.Func != "__std_strcat3" {
+		t.Fatalf("unexpected concat helper func: %q", call.Func)
+	}
+	if len(call.Args) != 3 {
+		t.Fatalf("expected 3 concat helper args, got %d", len(call.Args))
+	}
+}
+
+func TestSimplifyBlockPropagatesAssignedConstIntoJWTHeaderRewrite(t *testing.T) {
+	ctx := &typeContext{
+		index: &typeIndex{},
+		locals: map[string]baztypes.Type{
+			"header":  baztypes.MustParse(ast.TypeString),
+			"payload": baztypes.MustParse(ast.TypeString),
+			"token":   baztypes.MustParse(ast.Type("Result[string,Error]")),
+		},
+	}
+	block := &Block{
+		Stmts: []Stmt{
+			&AssignStmt{
+				Target: &IdentExpr{Name: "header"},
+				Value:  &StringExpr{Value: "{\"alg\":\"HS256\",\"typ\":\"JWT\"}"},
+			},
+			&CallStmt{
+				Name: "token",
+				Type: baztypes.MustParse(ast.Type("Result[string,Error]")),
+				Func: "__pkg_std__jwt_sign_hs256",
+				Args: []Expr{
+					&IdentExpr{Name: "header"},
+					&IdentExpr{Name: "payload"},
+					&StringExpr{Value: "bench-secret"},
+				},
+			},
+		},
+	}
+	simplifyBlock(ctx, block, nil)
+	call, ok := block.Stmts[1].(*CallStmt)
+	if !ok {
+		t.Fatalf("expected second stmt to stay call, got %T", block.Stmts[1])
+	}
+	if call.Func != "__std_jwt_sign_hs256_prehdr" {
+		t.Fatalf("expected jwt sign rewrite to prehdr helper, got %q", call.Func)
+	}
+	header, ok := call.Args[0].(*StringExpr)
+	if !ok || header.Value != "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" {
+		t.Fatalf("unexpected rewritten jwt header: %#v", call.Args[0])
 	}
 }
 

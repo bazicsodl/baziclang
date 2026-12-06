@@ -46,6 +46,24 @@ function Get-BenchNames {
     return $names
 }
 
+function Get-BenchEntry {
+    param(
+        [Parameter(Mandatory = $true)]
+        [object]$Manifest,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Name
+    )
+
+    foreach ($entry in (Get-BenchEntries $Manifest)) {
+        if ($entry.Name -eq $Name) {
+            return $entry
+        }
+    }
+
+    throw ("benchmark '{0}' not found in manifest" -f $Name)
+}
+
 function Get-BenchThresholdPercent {
     param(
         [Parameter(Mandatory = $true)]

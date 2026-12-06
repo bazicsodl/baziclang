@@ -22,9 +22,13 @@ Status: Stable. This document is the normative specification for Bazic v1.0 unle
 ## 3. Grammar (EBNF)
 This grammar is complete for the current language features. If a construct is not described here, it is not part of v1.0.
 
-Program         = { Decl } ;
+Program         = [ PackageDecl ] { Decl } ;
+
+PackageDecl     = "package" Ident [ ";" ] ;
+PubDecl         = "pub" ( StructDecl | EnumDecl | InterfaceDecl | FuncDecl | GlobalLetDecl ) ;
 
 Decl            = ImportDecl
+               | PubDecl
                | StructDecl
                | EnumDecl
                | InterfaceDecl
@@ -33,7 +37,7 @@ Decl            = ImportDecl
                | GlobalLetDecl
                ;
 
-ImportDecl      = "import" String [ ";" ] ;
+ImportDecl      = "import" String [ "as" Ident ] [ ";" ] ;
 
 StructDecl      = "struct" Ident [ TypeParams ] "{" { StructField } "}" ;
 StructField     = Ident ":" Type [ ";" ] ;
@@ -43,20 +47,22 @@ EnumDecl        = "enum" Ident "{" Ident { "," Ident } "}" ;
 InterfaceDecl   = "interface" Ident "{" { InterfaceMethod } "}" ;
 InterfaceMethod = "fn" Ident "(" [ Params ] ")" ":" Type [ ";" ] ;
 
-ImplDecl        = "impl" Type ":" Ident [ ";" ] ;
+ImplDecl        = "impl" Type ":" QualifiedType [ ";" ] ;
 
 FuncDecl        = "fn" Ident [ TypeParams ] "(" [ Params ] ")" ":" Type Block ;
 
 GlobalLetDecl   = ("let" | "const") Ident [ ":" Type ] "=" Expr [ ";" ] ;
 
 TypeParams      = "[" TypeParam { "," TypeParam } "]" ;
-TypeParam       = Ident [ ":" Ident ] ;
+TypeParam       = Ident [ ":" QualifiedType ] ;
 Params          = Param { "," Param } ;
 Param           = Ident ":" Type ;
 
-Type            = BuiltinType | Ident | GenericType ;
-GenericType     = Ident "[" Type { "," Type } "]" ;
+Type            = BuiltinType | QualifiedType | GenericType ;
+QualifiedType   = Ident { "." Ident } ;
+GenericType     = QualifiedType "[" Type { "," Type } "]" ;
 BuiltinType     = "int" | "float" | "bool" | "string" | "void" | "any" ;
+VariantName     = Ident { "." Ident } ;
 
 Block           = "{" { Stmt } "}" ;
 
@@ -75,7 +81,7 @@ AssignTarget    = Ident { "." Ident } ;
 IfStmt          = "if" Expr Block [ "else" Block ] ;
 WhileStmt       = "while" Expr Block ;
 MatchStmt       = "match" Expr "{" { MatchArm } "}" ;
-MatchArm        = Ident [ "if" Expr ] ":" Block ;
+MatchArm        = VariantName [ "if" Expr ] ":" Block ;
 ReturnStmt      = "return" [ Expr ] [ ";" ] ;
 ExprStmt        = Expr [ ";" ] ;
 
@@ -84,7 +90,7 @@ Expr            = MatchExpr
                ;
 
 MatchExpr       = "match" Expr "{" MatchExprArm { "," MatchExprArm } [ "," ] "}" ;
-MatchExprArm    = Ident [ "if" Expr ] ":" Expr ;
+MatchExprArm    = VariantName [ "if" Expr ] ":" Expr ;
 
 BinaryExpr      = UnaryExpr { BinaryOp UnaryExpr } ;
 UnaryExpr       = UnaryOp UnaryExpr | PrimaryExpr ;
@@ -101,7 +107,7 @@ PrimaryExpr     = Literal
 CallExpr        = Ident "(" [ Args ] ")" ;
 MethodCallExpr  = PrimaryExpr "." Ident "(" [ Args ] ")" ;
 FieldAccessExpr = PrimaryExpr "." Ident ;
-StructLitExpr   = Ident [ TypeArgs ] "{" StructLitField { "," StructLitField } [ "," ] "}" ;
+StructLitExpr   = QualifiedType [ TypeArgs ] "{" StructLitField { "," StructLitField } [ "," ] "}" ;
 StructLitField  = Ident ":" Expr ;
 
 Args            = Expr { "," Expr } ;
@@ -131,12 +137,19 @@ FloatLit        = float literal token ;
 6. `nil` is not a value. Programs using `nil` are rejected. Use `Option`, `Result`, or `Error`.
 
 ## 5. Declarations and Semantics
-1. `import "path";` merges declarations from the target file(s) into the program.
-2. `struct` defines a product type with named fields.
-3. `enum` defines a closed set of variants. Each variant is a value of the enum type.
-4. `interface` declares method signatures. `impl` asserts that a struct conforms to an interface.
-5. `fn` defines a function with a name, parameters, and return type.
-6. `let` at top-level defines a global variable; `const` defines an immutable global.
+1. `package main;` may appear once at the start of a file. The entry file may omit it; omission is treated as `package main`.
+2. Relative imports (`./`, `../`) are treated as same-package files. If they declare a package, it must match the importing package.
+3. Non-relative imported packages may omit a package declaration for backward compatibility, but if they declare one it must not be `main`.
+4. `pub` on a top-level `struct`, `enum`, `interface`, `fn`, `let`, or `const` marks it as exported from an imported package.
+5. Non-relative imports are package-bound: `import "util";` exposes `util.name`; `import "util" as tools;` exposes `tools.name`.
+6. Imported packages that use `pub` opt into explicit visibility: unmarked functions, globals, and types are package-private, and bare imported names are not exposed.
+7. Imported packages with no `pub` declarations remain fully visible for backward compatibility. Non-aliased legacy imports may still expose bare names.
+8. Relative imports merge declarations into the current package; non-relative imports merge package contents into the program for compilation but resolve through package bindings semantically.
+9. `struct` defines a product type with named fields.
+10. `enum` defines a closed set of variants. Each variant is a value of the enum type.
+11. `interface` declares method signatures. `impl` asserts that a struct conforms to an interface.
+12. `fn` defines a function with a name, parameters, and return type.
+13. `let` at top-level defines a global variable; `const` defines an immutable global.
 
 ## 6. Expressions and Statements
 1. Expression evaluation is strict and left-to-right.
@@ -171,7 +184,8 @@ FloatLit        = float literal token ;
 ## 10. Entry Point Contract
 1. Programs must define `fn main(): void { ... }`.
 2. `main` must not be generic and must not take parameters.
-3. Missing or invalid `main` is a compile error.
+3. The entry file package is `main`. Imported files must not define `main`.
+4. Missing or invalid `main` is a compile error.
 
 ## 11. Safety Prelude (Always Available)
 Types:
@@ -216,10 +230,13 @@ Assertions (for tests):
 ## 14. Import Resolution and Package Integrity
 1. Relative imports (`./`, `../`) are resolved relative to the importing file.
 2. Non-relative imports are treated as package aliases resolved under `.bazic/pkg/<alias>`.
-3. Absolute paths are disallowed.
-4. If `bazic.mod.json` exists, the compiler must verify `bazic.lock.json` and cache integrity before compilation.
-5. Import cycles are errors and must report the cycle chain.
-6. Local dependency source drift is rejected until `bazc pkg sync` is run.
+3. Non-relative imports establish a package binding using either the import path or the explicit `as` alias.
+4. Absolute paths are disallowed.
+5. If `bazic.mod.json` exists, the compiler must verify `bazic.lock.json` and cache integrity before compilation.
+6. Import cycles are errors and must report the cycle chain.
+7. Local dependency source drift is rejected until `bazc pkg sync` is run.
+8. Imported files that declare `main` are rejected.
+9. Duplicate top-level symbols across merged files are rejected before semantic analysis.
 
 ## 15. Build Determinism
 1. `bazc build` must use deterministic Go build flags: `-trimpath` and empty build ID.

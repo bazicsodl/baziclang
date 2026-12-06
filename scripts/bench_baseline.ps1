@@ -44,7 +44,7 @@ function Run-Bench($backend, $name, $path, $iters) {
         if ($exitCode -eq 0) {
             $timeMs = $output | Where-Object { "$_" -match '^[0-9]+$' } | Select-Object -First 1
         }
-        if ($timeMs) {
+        if ($null -ne $timeMs) {
             $val = [int]"$timeMs"
             if ($best -lt 0 -or $val -lt $best) { $best = $val }
             continue

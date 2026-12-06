@@ -118,6 +118,7 @@ Installer copies `std` next to the `bazic` binary so new projects auto-wire the 
 Installer also installs `bazlsp`, `runtime/`, and the Bazic VS Code extension (auto-installs if `code` is on PATH), and adds Bazic to `PATH` and `BAZIC_HOME`.
 Unsigned releases will trigger Windows SmartScreen warnings; verify `SHA256SUMS.txt` until code signing is enabled.
 Windows users can run `Get-FileHash -Algorithm SHA256 .\dist\packages\bazic-windows-amd64.msi` and compare with `dist/packages/SHA256SUMS.txt`.
+Final release artifact layout can be checked with `.\tools\release\verify.ps1 -RequireMsi`.
 
 ## Package manager workflow (local path dependencies)
 ```powershell
@@ -195,6 +196,10 @@ Security defaults:
 ## Tests
 ```powershell
 go test ./...
+.\scripts\dev_validate.ps1 -Mode quick
+.\scripts\dev_validate.ps1 -Mode full
+.\scripts\dev_validate.ps1 -Mode release
+.\scripts\dev_validate.ps1 -Mode release -JsonOut .\out\dev-validate.release.json
 .\bin\bazic.exe lint .
 .\bin\bazic.exe test .\conformance
 .\bin\bazic.exe test .\conformance --backend all
@@ -202,6 +207,12 @@ go test ./...
 .\bin\bazic.exe build .\examples\\apps\\desktop\\main.bz -o .\\examples\\apps\\desktop\\app.exe
 go test .\internal\\compiler -run ^$ -bench . -benchmem
 ```
+
+`dev_validate.ps1` mirrors the maintained local gate sets:
+- `quick`: package sync, unit tests, verify, fmt, lint
+- `full`: `quick` plus Bazic checks/tests and Go conformance
+- `release`: `full` plus LLVM conformance, strict bench audit, runtime bench gate, smoke builds, and SBOM
+- use `-Json` or `-JsonOut <file>` when you want a machine-readable validation summary for local automation
 
 To run conformance as part of Go tests:
 ```powershell
@@ -228,6 +239,7 @@ $env:BAZIC_RUN_CONFORMANCE=1; go test .\internal\\testrun -run ConformanceSuite
 
 ## Release And Security
 - `RELEASE.md` for release process.
+- `CONTRIBUTING.md` for local validation, benchmark, corpus, and parity workflows.
 - `SECURITY.md` for security policy.
 - `MIGRATIONS.md` for migration notes.
 - `BENCHMARKS.md` for compiler + runtime performance benchmarks (use `scripts/bench.ps1` for runtime).

@@ -1,0 +1,9 @@
+package main;
+import "util";
+
+fn main(): void {
+    println(answer);
+    println(helper());
+    let v = Visible { value: 1 };
+    println(v.value);
+}

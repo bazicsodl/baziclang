@@ -1,6 +1,9 @@
 package mir
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"math"
 	"strconv"
 	"strings"
@@ -10,6 +13,69 @@ import (
 	"baziclang/internal/intrinsics"
 	baztypes "baziclang/internal/types"
 )
+
+func rewriteConstantJWTHeaderCall(ex *CallExpr) (Expr, bool) {
+	if ex.Func != "__std_jwt_sign_hs256" || len(ex.Args) != 3 {
+		return nil, false
+	}
+	header, ok := ex.Args[0].(*StringExpr)
+	if !ok {
+		return nil, false
+	}
+	return &CallExpr{
+		NodeInfo: ex.NodeInfo,
+		Func:     "__std_jwt_sign_hs256_prehdr",
+		Args: []Expr{
+			&StringExpr{NodeInfo: header.NodeInfo, Value: base64.RawURLEncoding.EncodeToString([]byte(header.Value))},
+			ex.Args[1],
+			ex.Args[2],
+		},
+	}, true
+}
+
+func flattenStringConcatOperands(e Expr, out *[]Expr) bool {
+	if bin, ok := e.(*BinaryExpr); ok && bin.Op == "+" {
+		if !flattenStringConcatOperands(bin.Left, out) {
+			return false
+		}
+		if !flattenStringConcatOperands(bin.Right, out) {
+			return false
+		}
+		return true
+	}
+	*out = append(*out, e)
+	return true
+}
+
+func rewriteStringConcatChain(ctx *typeContext, ex *BinaryExpr) (Expr, bool) {
+	if ctx == nil || ex.Op != "+" {
+		return nil, false
+	}
+	if t, ok := ctx.inferExprType(ex); !ok || t.String() != string(ast.TypeString) {
+		return nil, false
+	}
+	var parts []Expr
+	if !flattenStringConcatOperands(ex, &parts) || len(parts) != 3 {
+		return nil, false
+	}
+	allConst := true
+	for _, part := range parts {
+		if pt, ok := ctx.inferExprType(part); !ok || pt.String() != string(ast.TypeString) {
+			return nil, false
+		}
+		if _, ok := part.(*StringExpr); !ok {
+			allConst = false
+		}
+	}
+	if allConst {
+		return nil, false
+	}
+	return &CallExpr{
+		NodeInfo: ex.NodeInfo,
+		Func:     "__std_strcat3",
+		Args:     parts,
+	}, true
+}
 
 func simplifyFunc(index *typeIndex, fn *FuncDecl, globals map[string]Expr) {
 	if fn == nil || fn.Body == nil {
@@ -115,10 +181,20 @@ func simplifyStmt(ctx *typeContext, s Stmt, consts map[string]Expr) Stmt {
 	}
 	switch st := s.(type) {
 	case *AssignStmt:
-		RewriteStmtExprs(st, func(expr Expr) Expr {
-			return simplifyExprWithConsts(ctx, expr, consts)
-		})
-		invalidateAssignTargetConsts(consts, st.Target)
+		st.Value = simplifyExprWithConsts(ctx, st.Value, consts)
+		if ident, ok := st.Target.(*IdentExpr); ok && ident.Name != "_" && ctx != nil && isConstLikeExpr(ctx, st.Value) {
+			if _, isLocal := ctx.locals[ident.Name]; isLocal {
+				consts[ident.Name] = cloneConstLikeExpr(st.Value)
+			} else {
+				invalidateAssignTargetConsts(consts, st.Target)
+			}
+		} else if ident, ok := st.Target.(*IdentExpr); ok && ident.Name != "_" {
+			invalidateAssignTargetConsts(consts, st.Target)
+		} else if ident, ok := st.Target.(*IdentExpr); ok && ident.Name == "_" {
+			delete(consts, ident.Name)
+		} else {
+			invalidateAssignTargetConsts(consts, st.Target)
+		}
 		return st
 	case *ExprStmt:
 		RewriteStmtExprs(st, func(expr Expr) Expr {
@@ -135,7 +211,11 @@ func simplifyValueStmt(ctx *typeContext, s Stmt, consts map[string]Expr) Stmt {
 		return s
 	}
 	simplified := simplifyExprWithConsts(ctx, info.Expr, consts)
-	if info.Name != "_" && (isSyntheticTempName(info.Name) || info.IsConst) && isConstLikeExpr(ctx, simplified) {
+	trackLocalLet := info.Kind == "let" && ctx != nil
+	if trackLocalLet {
+		_, trackLocalLet = ctx.locals[info.Name]
+	}
+	if info.Name != "_" && (isSyntheticTempName(info.Name) || info.IsConst || trackLocalLet) && isConstLikeExpr(ctx, simplified) {
 		consts[info.Name] = cloneConstLikeExpr(simplified)
 	} else {
 		delete(consts, info.Name)
@@ -183,11 +263,15 @@ func simplifyExprWithConsts(ctx *typeContext, e Expr, consts map[string]Expr) Ex
 			}
 			return ex
 		case *BinaryExpr:
+			if out, ok := rewriteStringConcatChain(ctx, ex); ok {
+				return out
+			}
 			if out, ok := foldBinaryExpr(ctx, ex); ok {
 				return out
 			}
 			return ex
 		case *CallExpr:
+			ex.Func = intrinsics.CanonicalRuntimeCallName(ex.Func)
 			if out, ok := foldCallExpr(ex); ok {
 				return out
 			}
@@ -378,6 +462,16 @@ func foldStringBinary(info NodeInfo, left string, op string, right string) (Expr
 }
 
 func foldCallExpr(ex *CallExpr) (Expr, bool) {
+	ex.Func = intrinsics.CanonicalRuntimeCallName(ex.Func)
+	if out, ok := rewriteConstantJWTHeaderCall(ex); ok {
+		return out, true
+	}
+	if ex.Func == "__std_sha256_hex" && len(ex.Args) == 1 {
+		if s, ok := ex.Args[0].(*StringExpr); ok {
+			sum := sha256.Sum256([]byte(s.Value))
+			return &StringExpr{NodeInfo: ex.NodeInfo, Value: hex.EncodeToString(sum[:])}, true
+		}
+	}
 	spec, ok := intrinsics.LookupLoweredBuiltin(ex.Func)
 	if !ok {
 		return nil, false
@@ -462,8 +556,88 @@ func foldCallExpr(ex *CallExpr) (Expr, bool) {
 				return &StringExpr{NodeInfo: ex.NodeInfo, Value: strconv.FormatBool(v.Value)}, true
 			}
 		}
+	case "parse_int":
+		if len(ex.Args) == 1 {
+			if s, ok := ex.Args[0].(*StringExpr); ok {
+				return foldConstantParseResult(ex.NodeInfo, "int", strings.TrimSpace(s.Value))
+			}
+		}
+	case "parse_float":
+		if len(ex.Args) == 1 {
+			if s, ok := ex.Args[0].(*StringExpr); ok {
+				return foldConstantParseResult(ex.NodeInfo, "float", strings.TrimSpace(s.Value))
+			}
+		}
 	}
 	return nil, false
+}
+
+func foldConstantParseResult(info NodeInfo, kind string, raw string) (Expr, bool) {
+	switch kind {
+	case "int":
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil {
+			return parseResultErrorExpr(info, "int", "invalid int"), true
+		}
+		return parseResultOKExpr(info, "int", &IntExpr{NodeInfo: info, Value: v}), true
+	case "float":
+		v, err := strconv.ParseFloat(raw, 64)
+		if err != nil {
+			return parseResultErrorExpr(info, "float", "invalid float"), true
+		}
+		return parseResultOKExpr(info, "float", &FloatExpr{NodeInfo: info, Value: v}), true
+	default:
+		return nil, false
+	}
+}
+
+func parseResultTypeName(kind string) string {
+	return "Result[" + kind + ",Error]"
+}
+
+func parseResultOKExpr(info NodeInfo, kind string, value Expr) Expr {
+	return &StructLitExpr{
+		NodeInfo: info,
+		TypeName: parseResultTypeName(kind),
+		Fields: []StructLitField{
+			{Name: "is_ok", Value: &BoolExpr{NodeInfo: info, Value: true}},
+			{Name: "value", Value: value},
+			{Name: "err", Value: &StructLitExpr{
+				NodeInfo: info,
+				TypeName: "Error",
+				Fields: []StructLitField{
+					{Name: "message", Value: &StringExpr{NodeInfo: info, Value: ""}},
+				},
+			}},
+		},
+	}
+}
+
+func parseResultErrorExpr(info NodeInfo, kind string, message string) Expr {
+	var zero Expr
+	switch kind {
+	case "int":
+		zero = &IntExpr{NodeInfo: info, Value: 0}
+	case "float":
+		zero = &FloatExpr{NodeInfo: info, Value: 0}
+	default:
+		return nil
+	}
+	return &StructLitExpr{
+		NodeInfo: info,
+		TypeName: parseResultTypeName(kind),
+		Fields: []StructLitField{
+			{Name: "is_ok", Value: &BoolExpr{NodeInfo: info, Value: false}},
+			{Name: "value", Value: zero},
+			{Name: "err", Value: &StructLitExpr{
+				NodeInfo: info,
+				TypeName: "Error",
+				Fields: []StructLitField{
+					{Name: "message", Value: &StringExpr{NodeInfo: info, Value: message}},
+				},
+			}},
+		},
+	}
 }
 
 func nearlyEqualFloat(a, b float64) bool {

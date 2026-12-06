@@ -334,6 +334,7 @@ func TestBuildGoRuntimePlanAggregatesImportsPreludeAndHelpers(t *testing.T) {
 		"\"crypto/hmac\"",
 		"\"golang.org/x/crypto/bcrypt\"",
 		"\"sync\"",
+		"\"unsafe\"",
 		"\"syscall/js\"",
 		"\"database/sql\"",
 	} {
@@ -381,6 +382,7 @@ func TestBuildGoRuntimePlanAggregatesImportsPreludeAndHelpers(t *testing.T) {
 		"\"crypto/hmac\"",
 		"\"golang.org/x/crypto/bcrypt\"",
 		"\"sync\"",
+		"\"unsafe\"",
 		"\"syscall/js\"",
 		"\"database/sql\"",
 	} {

@@ -1,5 +1,11 @@
 # Bazic v1.0.0 Publish Checklist
 
+1. Validation and release-readiness
+1. Run `.\scripts\dev_validate.ps1 -Mode release -JsonOut .\out\dev-validate.release.json`.
+1. Confirm `.\scripts\bench_audit.ps1 -RequireAll` passes locally or as part of the release validation run.
+1. Dispatch CI with `release_readiness=true` and wait for the release-readiness job to pass before publishing.
+1. Keep `out/dev-validate.release.json` with release prep notes if you need an auditable local gate record.
+
 1. Windows signing
 1. If no cert yet: mark release as **unsigned** and publish `SHA256SUMS.txt`.
 1. If signing: ensure `BAZIC_WIN_CERT_PFX` and `BAZIC_WIN_CERT_PASS` are set.
@@ -20,6 +26,7 @@
 1. Run `scripts/bench_baseline.sh` on macOS host.
 
 1. Release artifacts
+1. Run `tools/release/verify.ps1 -RequireMsi` after packaging/signing/install steps.
 1. Confirm `dist/packages` contains: zip/tar.gz, MSI, `SHA256SUMS.txt`, `RELEASE_MANIFEST.txt`.
 1. Confirm `dist/release/bazic.sbom.json` exists.
 1. Confirm `dist/packages/VERIFY_CHECKSUMS_WINDOWS.txt` exists for end users.

@@ -1,0 +1,7 @@
+package main;
+import "util";
+
+fn main(): void {
+    println(util.answer);
+    println(util.helper());
+}

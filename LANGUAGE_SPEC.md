@@ -1,13 +1,15 @@
 # Bazic Language Specification (v1 Draft)
 
-This document defines the stable surface area for Bazic v1.0. It is the authoritative contract for syntax, typing, and runtime behavior. The v1 policy is: **no breaking changes** without a major version bump.
+Status note: this file is a draft companion overview. `LANGUAGE.md` is the authoritative v1.0 specification when the two documents differ.
+
+This document summarizes the intended stable surface area for Bazic v1.0. It is a companion overview for planning, examples, and release communication. The v1 policy is: **no breaking changes** without a major version bump.
 
 ## 1. Lexical Structure
 - Source files are UTF-8 text.
 - Comments:
   - Line comment: `// ...`
 - Identifiers: ASCII letters, digits, and `_`, not starting with a digit.
-- Keywords include: `fn`, `let`, `const`, `if`, `else`, `while`, `return`, `struct`, `enum`, `interface`, `impl`, `match`, `import`, `true`, `false`.
+- Keywords include: `package`, `pub`, `fn`, `let`, `const`, `if`, `else`, `while`, `return`, `struct`, `enum`, `interface`, `impl`, `match`, `import`, `as`, `true`, `false`.
 - Semicolons are optional; newlines terminate statements unless inside `(...)` or `[...]`.
 
 ## 2. Types
@@ -21,6 +23,7 @@ This document defines the stable surface area for Bazic v1.0. It is the authorit
 ### Generic types
 - `Option[T]`
 - `Result[T,E]`
+- Imported package generics may be qualified: `util.Box[int]`
 
 ### Structs
 ```
@@ -37,7 +40,7 @@ enum Role { Admin, User, Guest }
 
 ### Interfaces
 ```
-interface Named { fn name(self): string; }
+interface Named { fn label(self: User): string; }
 ```
 
 ## 3. Literals
@@ -50,19 +53,36 @@ interface Named { fn name(self): string; }
 ### Functions
 ```
 fn add(a: int, b: int): int { return a + b }
+pub fn exported(): int { return 1 }
 ```
 
 ### Global variables
 ```
 const VERSION = "1.0"
 let counter = 0
+pub const ANSWER = 42
 ```
 
 ### Imports
 ```
 import "std"
+import "std" as core
 import "./local_module"
 ```
+
+### Packages
+```bazic
+package main
+```
+- Entry files may omit the declaration; omission is treated as `package main`.
+- Relative imports are treated as same-package files and must agree on package name when declared.
+- Imported packages must not declare `package main`.
+- Absolute/package imports are package-bound. Access imported exports through the package binding: `import "util"` => `util.answer`, `util.Box[int]`; `import "util" as tools` => `tools.answer`, `tools.Box[int]`.
+- `pub` marks exported top-level declarations in imported packages.
+- Imported packages that use `pub` become explicit-visibility packages: unmarked functions, globals, and types are package-private.
+- Imported packages with no `pub` declarations keep legacy all-public behavior. Non-aliased legacy imports may still expose bare names for compatibility, but qualified access remains supported.
+- Imported packages that opt into `pub` do not leak bare imported names into the caller; use qualified package access for values and types.
+- Imported package types may be referenced with qualified names such as `util.Visible`, `util.Box[int]`, and `util.Named`.
 
 ## 5. Statements
 - `let`, `const` declarations
@@ -79,6 +99,8 @@ import "./local_module"
 - string: `+` for concatenation
 - calls: `fn(...)`
 - member access: `obj.field`
+- qualified imported types: `util.Type`, `util.Type[T]`
+- qualified imported enum variants in expressions and match arms: `util.Admin`
 - method call: `obj.method()` is sugar for `Type_method(obj)` if compatible
 
 ## 6.1 Const Rules
@@ -99,9 +121,9 @@ while cond { ... }
 ### match
 ```
 match role {
-  Role.Admin => { ... }
-  Role.User => { ... }
-  _ => { ... }
+  Admin: { ... }
+  User: { ... }
+  Guest: { ... }
 }
 ```
 
@@ -116,9 +138,9 @@ Built-in helpers:
 The stdlib package `std` is stable under v1. See `std/README.md` for full API list.
 
 ## 10. Runtime Targets
-- Go backend (default)
-- LLVM backend (native)
-- WASM backend (UI/web)
+- Go backend (release default)
+- LLVM backend (experimental native backend)
+- WASM backend via the Go backend (UI/web)
 
 Compatibility requirements are defined in `COMPATIBILITY_MATRIX.md`.
 

@@ -54,6 +54,7 @@ var baseGoRuntimeImports = []string{
 	"\"sync\"",
 	"\"time\"",
 	"\"unicode/utf8\"",
+	"\"unsafe\"",
 }
 
 var goRuntimeImportRules = []goRuntimeImportRule{

@@ -1,0 +1,10 @@
+fn main(): void {
+    let i = 0;
+    let ok = true;
+    while i < 3 {
+        if ok {
+            println(str(i));
+        }
+        i = i + 1;
+    }
+}

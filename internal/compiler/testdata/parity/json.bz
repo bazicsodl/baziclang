@@ -1,0 +1,11 @@
+import "std";
+
+fn main(): void {
+    let js = "{\"a\":1,\"b\":true,\"c\":\"x\"}";
+    let a = json_get_int(js, "a");
+    let b = json_get_bool(js, "b");
+    let c = json_get_string(js, "c");
+    if a.is_ok { println(str(a.value)); } else { println("e"); }
+    if b.is_ok && b.value { println("t"); } else { println("f"); }
+    if c.is_ok { println(c.value); } else { println("e"); }
+}

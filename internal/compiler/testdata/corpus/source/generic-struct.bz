@@ -1,0 +1,8 @@
+struct Box[T] { value: T; }
+
+fn unwrap[T](b: Box[T]): T { return b.value; }
+
+fn main(): void {
+    let b = Box[int] { value: 7 };
+    println(str(unwrap(b)));
+}

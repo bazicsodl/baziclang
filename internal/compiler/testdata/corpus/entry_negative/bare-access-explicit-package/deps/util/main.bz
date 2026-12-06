@@ -1,0 +1,4 @@
+package util;
+pub const answer = 42;
+pub fn helper(): int { return answer; }
+pub struct Visible { value: int; }

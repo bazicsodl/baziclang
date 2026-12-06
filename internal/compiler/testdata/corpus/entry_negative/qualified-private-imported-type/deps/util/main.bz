@@ -1,0 +1,3 @@
+package util;
+struct Hidden { value: int; }
+pub struct Visible { value: int; }

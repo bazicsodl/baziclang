@@ -20,6 +20,26 @@ To gate regressions (default 3 iterations):
 .\scripts\bench_gate.ps1 -Backend llvm
 ```
 
+To profile runtime noise on one named benchmark without running the whole suite:
+```powershell
+.\scripts\bench_focus.ps1 -Name jwt_sign_verify -Backend go -Iterations 9 -Warmup 1
+.\scripts\bench_focus.ps1 -Name base64_roundtrip -Backend llvm -Iterations 9 -Warmup 1
+```
+
+This prints the per-run timings plus min/median/mean/max for the selected benchmark.
+Use it before attempting small perf changes in noisy helper/runtime paths.
+
+To capture a Go CPU profile for one runtime benchmark and inspect hot functions or lines:
+```powershell
+.\scripts\bench_profile.ps1 -Name jwt_sign_verify -Repeat 10
+.\scripts\bench_profile.ps1 -Name jwt_sign_verify -Repeat 10 -List main.__std_hmac_sha256_sum,main.__std_jwt_verify_hs256
+```
+
+This builds the selected benchmark with `-keep-go` into a temporary directory, wraps the
+generated Go `main` with `runtime/pprof`, runs it repeatedly, prints `pprof -top`, and optionally
+prints `pprof -list` for the named symbols. `-List` accepts comma-separated symbols or repeated
+entries, and `-Repeat` should be raised above the default when a single run is too short to sample.
+
 Gate runs each benchmark multiple times and uses the fastest time to reduce noise.
 The gate prefers `bench/baseline.<platform>.xml` for the current platform and falls back to `bench/baseline.xml`.
 If no matching platform baseline exists, non-Windows platforms automatically switch to **ratio mode** (LLVM vs Go).

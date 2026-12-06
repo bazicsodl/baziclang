@@ -1,0 +1,5 @@
+import "./lib/main.bz";
+
+fn main(): void {
+    println(helper(41));
+}

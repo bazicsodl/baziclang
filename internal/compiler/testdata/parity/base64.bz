@@ -1,0 +1,8 @@
+import "std";
+
+fn main(): void {
+    let s = "hello";
+    let enc = base64_encode(s);
+    let dec = base64_decode(enc);
+    if dec.is_ok { println(dec.value); } else { println("e"); }
+}

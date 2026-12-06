@@ -1,0 +1,9 @@
+enum Role { Guest, Admin }
+
+fn main(): void {
+    let r = Admin;
+    match r {
+        Guest: { println("guest"); }
+        Admin: { println("admin"); }
+    }
+}

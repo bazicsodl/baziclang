@@ -1,0 +1,10 @@
+import "std";
+
+fn main(): void {
+    let header = "{\"alg\":\"HS256\",\"typ\":\"JWT\"}";
+    let payload = "{\"sub\":\"u1\"}";
+    let tok = jwt_sign_hs256(header, payload, "s");
+    if !tok.is_ok { println("e"); return; }
+    let v = jwt_verify_hs256(tok.value, "s");
+    if v.is_ok && v.value { println("ok"); } else { println("bad"); }
+}
