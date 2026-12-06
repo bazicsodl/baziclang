@@ -266,6 +266,30 @@ func lowerExpr(e ast.Expr) (Expr, error) {
 			fields = append(fields, StructLitField{Range: field.Range, Name: field.Name, Value: value})
 		}
 		return &StructLitExpr{NodeInfo: NodeInfo{Range: ex.Span()}, TypeName: ex.TypeName, Fields: fields}, nil
+	case *ast.ArrayLitExpr:
+		elems := make([]Expr, 0, len(ex.Elements))
+		for _, el := range ex.Elements {
+			lowered, err := lowerExpr(el)
+			if err != nil {
+				return nil, err
+			}
+			elems = append(elems, lowered)
+		}
+		return &ArrayLitExpr{
+			NodeInfo: NodeInfo{Range: ex.Span()},
+			ElemType: baztypes.MustParse(ex.ElemType),
+			Elements: elems,
+		}, nil
+	case *ast.IndexExpr:
+		target, err := lowerExpr(ex.Target)
+		if err != nil {
+			return nil, err
+		}
+		idx, err := lowerExpr(ex.Index)
+		if err != nil {
+			return nil, err
+		}
+		return &IndexExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Target: target, Index: idx}, nil
 	case *ast.MatchExpr:
 		if ex.ResolvedType == ast.TypeInvalid {
 			return nil, fmt.Errorf("hir: unresolved match expression type at %d:%d", ex.Span().Start.Line, ex.Span().Start.Col)

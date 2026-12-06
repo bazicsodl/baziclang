@@ -144,6 +144,7 @@ type llvmAtomicExprEmitPlan struct {
 type llvmAssignTargetEmitPlan struct {
 	ctx    *funcCtx
 	target mir.Expr
+	funcs  map[string]llvmFuncSig
 }
 
 type llvmValueCoercionPlan struct {
@@ -494,7 +495,11 @@ func (p llvmDeclPreludePlan) render() (string, error) {
 		b.WriteString("\n")
 	}
 
-	b.WriteString("%Any = type { i64, ptr }\n\n")
+	b.WriteString("%Any = type { i64, ptr }\n")
+	b.WriteString("%BazicArray = type { ptr, i64, i64 }\n")
+	b.WriteString("declare ptr @__bazic_arr_alloc(i64, i64)\n")
+	b.WriteString("declare void @__bazic_arr_bounds_check(i64, i64)\n")
+	b.WriteString("declare void @__bazic_arr_grow(ptr, i64)\n\n")
 	return b.String(), nil
 }
 
@@ -2376,6 +2381,18 @@ func (p llvmCallEmitPlan) emit() (string, string, ast.Type, bool) {
 			return "", "", ast.TypeInvalid, false
 		}
 	}
+	if st.Func == "__arr_len" && len(st.Args) == 1 {
+		code, val, t, ok := emitExprMIRLLVM(ctx, st.Args[0], funcs)
+		if !ok || !baztypes.IsArray(t) {
+			return "", "", ast.TypeInvalid, false
+		}
+		tmp := ctx.ir.nextTmp()
+		code += fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 1\n", tmp, val)
+		return code, tmp, ast.TypeInt, true
+	}
+	if st.Func == "push" && len(st.Args) == 2 {
+		return emitArrayPushMIRLLVM(ctx, st.Args[0], st.Args[1], funcs)
+	}
 	if code, value, typ, ok := emitLoweredBuiltinExprMIR(ctx, st.Func, st.Args, funcs); ok {
 		return code, value, typ, true
 	}
@@ -2780,7 +2797,7 @@ func (p llvmCFGInstrEmitPlan) emitInto(b *strings.Builder) bool {
 		return false
 	}
 	if info.Target != nil {
-		ptrCode, ptr, targetType, ok := emitAssignTargetPtrMIRLLVM(p.ctx, info.Target)
+		ptrCode, ptr, targetType, ok := emitAssignTargetPtrMIRLLVM(p.ctx, info.Target, p.funcs)
 		if !ok {
 			return false
 		}
@@ -2995,6 +3012,10 @@ func (p llvmExprEmitPlan) emit() (string, string, ast.Type, bool) {
 		return emitFieldAccessValueStmtMIRLLVM(p.ctx, &mir.FieldAccessStmt{NodeInfo: ex.NodeInfo, Object: ex.Object, Field: ex.Field}, p.funcs)
 	case *mir.StructLitExpr:
 		return emitStructLitValueStmtMIRLLVM(p.ctx, &mir.StructLitStmt{NodeInfo: ex.NodeInfo, TypeName: ex.TypeName, Fields: ex.Fields}, p.funcs)
+	case *mir.ArrayLitExpr:
+		return emitArrayLitMIRLLVM(p.ctx, ex, p.funcs)
+	case *mir.IndexExpr:
+		return emitIndexExprMIRLLVM(p.ctx, ex, p.funcs)
 	case *mir.MatchExpr:
 		return emitMatchValueStmtMIRLLVM(p.ctx, &mir.MatchValueStmt{NodeInfo: ex.NodeInfo, Subject: ex.Subject, Arms: ex.Arms, Type: ex.Type}, p.funcs)
 	default:
@@ -3002,8 +3023,8 @@ func (p llvmExprEmitPlan) emit() (string, string, ast.Type, bool) {
 	}
 }
 
-func emitAssignTargetPtrMIRLLVM(ctx *funcCtx, target mir.Expr) (string, string, ast.Type, bool) {
-	return llvmAssignTargetEmitPlan{ctx: ctx, target: target}.emit()
+func emitAssignTargetPtrMIRLLVM(ctx *funcCtx, target mir.Expr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {
+	return llvmAssignTargetEmitPlan{ctx: ctx, target: target, funcs: funcs}.emit()
 }
 
 func (p llvmAssignTargetEmitPlan) emit() (string, string, ast.Type, bool) {
@@ -3016,31 +3037,159 @@ func (p llvmAssignTargetEmitPlan) emit() (string, string, ast.Type, bool) {
 		}
 		return "", "", ast.TypeInvalid, false
 	case *mir.FieldAccessExpr:
-		fields := []string{}
-		cur := p.target
-		for {
-			fa, ok := cur.(*mir.FieldAccessExpr)
-			if !ok {
-				break
-			}
-			fields = append(fields, fa.Field)
-			cur = fa.Object
-		}
-		for i, j := 0, len(fields)-1; i < j; i, j = i+1, j-1 {
-			fields[i], fields[j] = fields[j], fields[i]
-		}
-		baseIdent, ok := cur.(*mir.IdentExpr)
+		objCode, objPtr, objType, ok := emitAssignTargetPtrMIRLLVM(ctx, t.Object, p.funcs)
 		if !ok {
 			return "", "", ast.TypeInvalid, false
 		}
-		baseSlot, ok := ctx.bindingSlot(baseIdent.Name)
+		fieldCode, fieldPtr, fieldType, ok := ctx.emitFieldPathPtr(objPtr, objType, []string{t.Field})
 		if !ok {
 			return "", "", ast.TypeInvalid, false
 		}
-		return ctx.emitFieldPathPtr(baseSlot.ptr, baseSlot.typ, fields)
+		return objCode + fieldCode, fieldPtr, fieldType, true
+	case *mir.IndexExpr:
+		return emitIndexPtrMIRLLVM(ctx, t.Target, t.Index, p.funcs)
 	default:
 		return "", "", ast.TypeInvalid, false
 	}
+}
+
+func emitLLVMTypeSizeOf(ctx *funcCtx, llvmElemType string) (string, string) {
+	sizePtr := ctx.ir.nextTmp()
+	sizeVal := ctx.ir.nextTmp()
+	code := fmt.Sprintf("  %s = getelementptr %s, ptr null, i32 1\n", sizePtr, llvmElemType)
+	code += fmt.Sprintf("  %s = ptrtoint ptr %s to i64\n", sizeVal, sizePtr)
+	return code, sizeVal
+}
+
+func emitArrayLitMIRLLVM(ctx *funcCtx, ex *mir.ArrayLitExpr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {
+	elemType := normalizeLLVMType(baztypes.ToAST(ex.ElemType))
+	arrType := baztypes.Array(elemType)
+	if len(ex.Elements) == 0 {
+		return "", "zeroinitializer", arrType, true
+	}
+	elemABI, ok := ctx.abi().valueABI(elemType)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	var b strings.Builder
+	n := int64(len(ex.Elements))
+	sizeCode, sizeVal := emitLLVMTypeSizeOf(ctx, elemABI.LLVMType)
+	b.WriteString(sizeCode)
+	dataPtr := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_arr_alloc(i64 %s, i64 %d)\n", dataPtr, sizeVal, n))
+	for i, el := range ex.Elements {
+		elCode, elVal, elTyp, ok := emitExprMIRLLVM(ctx, el, funcs)
+		if !ok {
+			return "", "", ast.TypeInvalid, false
+		}
+		b.WriteString(elCode)
+		coerceCode, coerced, _, ok := ctx.coerceTypedLLVMValue(elemType, elVal, elTyp)
+		if !ok {
+			return "", "", ast.TypeInvalid, false
+		}
+		b.WriteString(coerceCode)
+		slot := ctx.ir.nextTmp()
+		b.WriteString(fmt.Sprintf("  %s = getelementptr %s, ptr %s, i64 %d\n", slot, elemABI.LLVMType, dataPtr, i))
+		b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", elemABI.LLVMType, coerced, slot))
+	}
+	s1 := ctx.ir.nextTmp()
+	s2 := ctx.ir.nextTmp()
+	s3 := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray zeroinitializer, ptr %s, 0\n", s1, dataPtr))
+	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %d, 1\n", s2, s1, n))
+	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %d, 2\n", s3, s2, n))
+	return b.String(), s3, arrType, true
+}
+
+func emitIndexPtrMIRLLVM(ctx *funcCtx, target mir.Expr, index mir.Expr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {
+	arrCode, arrVal, arrType, ok := emitExprMIRLLVM(ctx, target, funcs)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	elemType, ok := baztypes.ArrayElem(arrType)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	elemType = normalizeLLVMType(elemType)
+	elemABI, ok := ctx.abi().valueABI(elemType)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	idxCode, idxVal, idxType, ok := emitExprMIRLLVM(ctx, index, funcs)
+	if !ok || idxType != ast.TypeInt {
+		return "", "", ast.TypeInvalid, false
+	}
+	var b strings.Builder
+	b.WriteString(arrCode)
+	b.WriteString(idxCode)
+	dataPtr := ctx.ir.nextTmp()
+	lenVal := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 0\n", dataPtr, arrVal))
+	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 1\n", lenVal, arrVal))
+	b.WriteString(fmt.Sprintf("  call void @__bazic_arr_bounds_check(i64 %s, i64 %s)\n", idxVal, lenVal))
+	elemPtr := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = getelementptr %s, ptr %s, i64 %s\n", elemPtr, elemABI.LLVMType, dataPtr, idxVal))
+	return b.String(), elemPtr, elemType, true
+}
+
+func emitIndexExprMIRLLVM(ctx *funcCtx, ex *mir.IndexExpr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {
+	ptrCode, elemPtr, elemType, ok := emitIndexPtrMIRLLVM(ctx, ex.Target, ex.Index, funcs)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	loadCode, val, valType, ok := ctx.emitLoadLLVMValue(elemPtr, elemType)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	return ptrCode + loadCode, val, valType, true
+}
+
+func emitArrayPushMIRLLVM(ctx *funcCtx, arrExpr mir.Expr, valExpr mir.Expr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {
+	arrCode, arrVal, arrType, ok := emitExprMIRLLVM(ctx, arrExpr, funcs)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	elemType, ok := baztypes.ArrayElem(arrType)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	elemType = normalizeLLVMType(elemType)
+	elemABI, ok := ctx.abi().valueABI(elemType)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	valCode, rawVal, rawType, ok := emitExprMIRLLVM(ctx, valExpr, funcs)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	coerceCode, coercedVal, _, ok := ctx.coerceTypedLLVMValue(elemType, rawVal, rawType)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	var b strings.Builder
+	b.WriteString(arrCode)
+	b.WriteString(valCode)
+	b.WriteString(coerceCode)
+	slot := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = alloca %%BazicArray, align 8\n", slot))
+	b.WriteString(fmt.Sprintf("  store %%BazicArray %s, ptr %s\n", arrVal, slot))
+	sizeCode, sizeVal := emitLLVMTypeSizeOf(ctx, elemABI.LLVMType)
+	b.WriteString(sizeCode)
+	b.WriteString(fmt.Sprintf("  call void @__bazic_arr_grow(ptr %s, i64 %s)\n", slot, sizeVal))
+	grown := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = load %%BazicArray, ptr %s\n", grown, slot))
+	dataPtr := ctx.ir.nextTmp()
+	curLen := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 0\n", dataPtr, grown))
+	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 1\n", curLen, grown))
+	elemPtr := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = getelementptr %s, ptr %s, i64 %s\n", elemPtr, elemABI.LLVMType, dataPtr, curLen))
+	b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", elemABI.LLVMType, coercedVal, elemPtr))
+	newLen := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = add i64 %s, 1\n", newLen, curLen))
+	updated := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %s, 1\n", updated, grown, newLen))
+	return b.String(), updated, arrType, true
 }
 
 func emitGuardedMatchValueExprMIR(b *strings.Builder, ctx *funcCtx, arms []mir.MatchExprArm, funcs map[string]llvmFuncSig, mergeLabel string, resolved ast.Type, caseLabel string) ([]string, bool) {

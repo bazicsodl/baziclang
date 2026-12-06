@@ -96,6 +96,9 @@ func NormalizeLLVMType(t ast.Type) ast.Type {
 		return t
 	}
 	parsed := baztypes.MustParse(t)
+	if parsed.Name == "Array" && len(parsed.Args) == 1 {
+		return baztypes.Array(NormalizeLLVMType(baztypes.ToAST(parsed.Args[0])))
+	}
 	if parsed.Name == "Result" && len(parsed.Args) == 2 {
 		return ast.Type(LLVMResultStructName(parsed.Args[0].String(), parsed.Args[1].String()))
 	}
@@ -307,6 +310,9 @@ func MapLLVMDeclType(t ast.Type, hasStruct func(string) bool) (string, bool) {
 	case ast.TypeString:
 		return "ptr", true
 	default:
+		if baztypes.IsArray(normalized) {
+			return "%BazicArray", true
+		}
 		if hasStruct(string(normalized)) {
 			return "%" + string(normalized), true
 		}
@@ -327,6 +333,9 @@ func MapLLVMCABIType(t ast.Type, hasStruct func(string) bool) (string, bool) {
 	case ast.TypeString:
 		return "ptr", true
 	default:
+		if baztypes.IsArray(normalized) {
+			return "%BazicArray", true
+		}
 		if hasStruct(string(normalized)) {
 			return "%" + string(normalized), true
 		}
@@ -349,6 +358,9 @@ func MapLLVMRuntimeType(t ast.Type, isEnum func(string) bool, hasStruct func(str
 	case ast.TypeAny:
 		return "%Any", true
 	default:
+		if baztypes.IsArray(normalized) {
+			return "%BazicArray", true
+		}
 		name := string(normalized)
 		if isEnum != nil && isEnum(name) {
 			return "i64", true
@@ -379,6 +391,9 @@ func DefaultLLVMValue(t ast.Type, isEnum func(string) bool, hasStruct func(strin
 	case ast.TypeAny:
 		return "zeroinitializer"
 	default:
+		if baztypes.IsArray(normalized) {
+			return "zeroinitializer"
+		}
 		name := string(normalized)
 		if isEnum != nil && isEnum(name) {
 			return "0"

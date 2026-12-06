@@ -105,6 +105,9 @@ func collectAssignTargetUses(live map[string]struct{}, e Expr) {
 		live[ex.Name] = struct{}{}
 	case *FieldAccessExpr:
 		collectExprUses(live, ex.Object)
+	case *IndexExpr:
+		collectExprUses(live, ex.Target)
+		collectExprUses(live, ex.Index)
 	}
 }
 

@@ -295,6 +295,23 @@ func (m *monoCtx) rewriteExpr(e ast.Expr, mapping map[string]ast.Type, env map[s
 		obj, objType := m.rewriteExpr(ex.Object, mapping, env)
 		fieldType := m.structFieldType(objType, ex.Field)
 		return &ast.FieldAccessExpr{NodeInfo: ex.NodeInfo, Object: obj, Field: ex.Field, ResolvedGlobal: ex.ResolvedGlobal}, fieldType
+	case *ast.ArrayLitExpr:
+		elems := make([]ast.Expr, 0, len(ex.Elements))
+		elemRaw := substituteType(ex.ElemType, mapping)
+		for _, el := range ex.Elements {
+			rel, rt := m.rewriteExpr(el, mapping, env)
+			elems = append(elems, rel)
+			if elemRaw == ast.TypeInvalid || elemRaw == "" {
+				elemRaw = rt
+			}
+		}
+		elemNorm := m.normalizeType(elemRaw)
+		return &ast.ArrayLitExpr{NodeInfo: ex.NodeInfo, ElemType: elemNorm, Elements: elems}, baztypes.Array(elemRaw)
+	case *ast.IndexExpr:
+		target, targetType := m.rewriteExpr(ex.Target, mapping, env)
+		idx, _ := m.rewriteExpr(ex.Index, mapping, env)
+		elemType, _ := baztypes.ArrayElem(targetType)
+		return &ast.IndexExpr{NodeInfo: ex.NodeInfo, Target: target, Index: idx}, elemType
 	case *ast.CallExpr:
 		args := make([]ast.Expr, 0, len(ex.Args))
 		argTypes := make([]ast.Type, 0, len(ex.Args))
@@ -304,6 +321,12 @@ func (m *monoCtx) rewriteExpr(e ast.Expr, mapping map[string]ast.Type, env map[s
 			argTypes = append(argTypes, rt)
 		}
 		name := ex.Callee
+		if name == "len" && len(argTypes) == 1 {
+			return &ast.CallExpr{Callee: name, Args: args}, ast.TypeInt
+		}
+		if name == "push" && len(argTypes) == 2 {
+			return &ast.CallExpr{Callee: name, Args: args}, argTypes[0]
+		}
 		if gfn, ok := m.genericFuncs[name]; ok {
 			mapping := m.inferTypeArgs(gfn, argTypes)
 			specName := m.specializeFunc(gfn, mapping)
@@ -428,6 +451,9 @@ func (m *monoCtx) normalizeType(t ast.Type) ast.Type {
 	if ok {
 		for i := range args {
 			args[i] = string(m.normalizeType(ast.Type(args[i])))
+		}
+		if base == "Array" && len(args) == 1 {
+			return baztypes.Array(ast.Type(args[0]))
 		}
 		return ast.Type(m.ensureStruct(base, args))
 	}

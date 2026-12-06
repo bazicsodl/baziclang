@@ -190,6 +190,12 @@ func New() *Checker {
 	for _, fn := range intrinsics.FunctionSpecs(nil) {
 		c.functions[fn.Name] = funcSig(fn.Params, fn.Ret)
 	}
+	c.functions["push"] = genericFuncSig(
+		[]string{"T"},
+		nil,
+		[]ast.Type{ast.Type("Array[T]"), ast.Type("T")},
+		ast.Type("Array[T]"),
+	)
 	return c
 }
 
@@ -382,18 +388,27 @@ func (c *Checker) checkFunc(fn *ast.FuncDecl) error {
 func (c *Checker) checkStmt(s ast.Stmt) error {
 	switch st := s.(type) {
 	case *ast.LetStmt:
-		t, err := c.exprType(st.Init)
+		var expected ast.Type = ast.TypeInvalid
+		if st.Type != ast.TypeInvalid {
+			canon, err := c.canonicalizeTypeRef(st.Type, c.fnTypes, false)
+			if err != nil {
+				return err
+			}
+			st.Type = canon
+			expected = canon
+		}
+		t, err := c.exprTypeWithExpected(st.Init, expected)
 		if err != nil {
 			return err
 		}
 		if st.Type == ast.TypeInvalid {
 			st.Type = t
+			canon, err := c.canonicalizeTypeRef(st.Type, c.fnTypes, false)
+			if err != nil {
+				return err
+			}
+			st.Type = canon
 		}
-		canon, err := c.canonicalizeTypeRef(st.Type, c.fnTypes, false)
-		if err != nil {
-			return err
-		}
-		st.Type = canon
 		if st.Type != t && st.Type != ast.TypeAny {
 			return c.nodeError(st, "variable '%s' expected %s but got %s", st.Name, st.Type, t)
 		}
@@ -408,7 +423,7 @@ func (c *Checker) checkStmt(s ast.Stmt) error {
 				return c.nodeError(st, "cannot assign to const '%s'", root)
 			}
 		}
-		rhs, err := c.exprType(st.Value)
+		rhs, err := c.exprTypeWithExpected(st.Value, targetType)
 		if err != nil {
 			return err
 		}
@@ -486,7 +501,7 @@ func (c *Checker) checkStmt(s ast.Stmt) error {
 			}
 			return nil
 		}
-		t, err := c.exprType(st.Value)
+		t, err := c.exprTypeWithExpected(st.Value, c.currentFn)
 		if err != nil {
 			return err
 		}
@@ -510,7 +525,7 @@ func (c *Checker) typeOfAssignTarget(target ast.Expr) (ast.Type, error) {
 			return ast.TypeInvalid, c.nodeError(t, "unknown variable '%s'%s", t.Name, c.suggestVisibleName(t.Name))
 		}
 		return typ, nil
-	case *ast.FieldAccessExpr:
+	case *ast.FieldAccessExpr, *ast.IndexExpr:
 		return c.exprType(t)
 	default:
 		return ast.TypeInvalid, c.nodeError(target, "invalid assignment target")
@@ -523,6 +538,8 @@ func rootIdent(target ast.Expr) (string, bool) {
 		return t.Name, true
 	case *ast.FieldAccessExpr:
 		return rootIdent(t.Object)
+	case *ast.IndexExpr:
+		return rootIdent(t.Target)
 	default:
 		return "", false
 	}
@@ -534,6 +551,8 @@ func formatAssignTargetName(target ast.Expr) string {
 		return t.Name
 	case *ast.FieldAccessExpr:
 		return formatAssignTargetName(t.Object) + "." + t.Field
+	case *ast.IndexExpr:
+		return formatAssignTargetName(t.Target) + "[...]"
 	default:
 		return "target"
 	}
@@ -580,6 +599,16 @@ func (c *Checker) checkBlock(b *ast.BlockStmt) error {
 		}
 	}
 	return c.popScope()
+}
+
+func (c *Checker) exprTypeWithExpected(e ast.Expr, expected ast.Type) (ast.Type, error) {
+	if lit, ok := e.(*ast.ArrayLitExpr); ok && len(lit.Elements) == 0 && expected != ast.TypeInvalid {
+		if elemType, ok := baztypes.ArrayElem(expected); ok {
+			lit.ElemType = elemType
+			return baztypes.Array(elemType), nil
+		}
+	}
+	return c.exprType(e)
 }
 
 func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
@@ -743,6 +772,9 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 			if l != r {
 				return ast.TypeInvalid, c.nodeError(ex, "comparison requires same types")
 			}
+			if baztypes.IsArray(l) {
+				return ast.TypeInvalid, c.nodeError(ex, "arrays cannot be compared directly with '%s'", ex.Op)
+			}
 			return ast.TypeBool, nil
 		case "<", "<=", ">", ">=":
 			if l != r || (l != ast.TypeInt && l != ast.TypeFloat && l != ast.TypeString) {
@@ -804,6 +836,16 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 			ex.Method = ""
 			return c.checkCallExpr(resolvedName, ex.Args, sig)
 		}
+		if ex.Callee == "len" && len(ex.Args) == 1 {
+			argType, err := c.exprType(ex.Args[0])
+			if err != nil {
+				return ast.TypeInvalid, err
+			}
+			if baztypes.IsArray(argType) || argType == ast.TypeString {
+				return ast.TypeInt, nil
+			}
+			return ast.TypeInvalid, c.nodeError(ex.Args[0], "len expects string or array, got %s", argType)
+		}
 		sig, status := c.resolveFunction(ex.Callee)
 		if status == typeLookupAmbiguous {
 			return ast.TypeInvalid, c.nodeError(ex, "function '%s' is ambiguous across packages", ex.Callee)
@@ -817,6 +859,50 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 		visibleName := ex.Callee
 		ex.Callee = firstNonEmpty(sig.InternalName, ex.Callee)
 		return c.checkCallExpr(visibleName, ex.Args, sig)
+	case *ast.ArrayLitExpr:
+		if len(ex.Elements) == 0 {
+			if ex.ElemType != "" && ex.ElemType != ast.TypeInvalid {
+				canon, err := c.canonicalizeTypeRef(ex.ElemType, c.fnTypes, false)
+				if err != nil {
+					return ast.TypeInvalid, err
+				}
+				ex.ElemType = canon
+				return baztypes.Array(canon), nil
+			}
+			return ast.TypeInvalid, c.nodeError(ex, "empty array literal requires an explicit element type")
+		}
+		elemType, err := c.exprType(ex.Elements[0])
+		if err != nil {
+			return ast.TypeInvalid, err
+		}
+		for i := 1; i < len(ex.Elements); i++ {
+			t, err := c.exprTypeWithExpected(ex.Elements[i], elemType)
+			if err != nil {
+				return ast.TypeInvalid, err
+			}
+			if t != elemType {
+				return ast.TypeInvalid, c.nodeError(ex.Elements[i], "array element %d expected %s, got %s", i, elemType, t)
+			}
+		}
+		ex.ElemType = elemType
+		return baztypes.Array(elemType), nil
+	case *ast.IndexExpr:
+		targetType, err := c.exprType(ex.Target)
+		if err != nil {
+			return ast.TypeInvalid, err
+		}
+		elemType, ok := baztypes.ArrayElem(targetType)
+		if !ok {
+			return ast.TypeInvalid, c.nodeError(ex.Target, "cannot index into non-array type %s", targetType)
+		}
+		idxType, err := c.exprType(ex.Index)
+		if err != nil {
+			return ast.TypeInvalid, err
+		}
+		if idxType != ast.TypeInt {
+			return ast.TypeInvalid, c.nodeError(ex.Index, "array index must be int, got %s", idxType)
+		}
+		return elemType, nil
 	case *ast.MatchExpr:
 		enumName, enumSig, err := c.resolveMatchSubjectEnum(ex.Subject)
 		if err != nil {
@@ -941,14 +1027,20 @@ func (c *Checker) checkCallExpr(name string, args []ast.Expr, sig FuncSig) (ast.
 	mapping := map[string]ast.Type{}
 	typeParams := typeParamSet(sig.TypeParams)
 	for i, arg := range args {
-		at, err := c.exprType(arg)
-		if err != nil {
-			return ast.TypeInvalid, err
-		}
 		expected := sig.Params[i]
 		rawExpected := structuredTypeToAST(expected)
 		if canonExpected, err := c.canonicalizeTypeRef(rawExpected, typeParams, false); err == nil {
 			rawExpected = canonExpected
+		}
+		var at ast.Type
+		var err error
+		if len(sig.TypeParams) == 0 {
+			at, err = c.exprTypeWithExpected(arg, rawExpected)
+		} else {
+			at, err = c.exprType(arg)
+		}
+		if err != nil {
+			return ast.TypeInvalid, err
 		}
 		if rawExpected == ast.TypeAny {
 			continue
@@ -1142,6 +1234,16 @@ func (c *Checker) canonicalizeTypeRef(t ast.Type, typeParams map[string]bool, al
 		return t, nil
 	}
 	if base, args, ok := splitGenericType(name); ok {
+		if base == "Array" {
+			if len(args) != 1 {
+				return "", fmt.Errorf("type error: Array expects 1 type argument, got %d", len(args))
+			}
+			canonElem, err := c.canonicalizeTypeRef(ast.Type(args[0]), typeParams, false)
+			if err != nil {
+				return "", err
+			}
+			return baztypes.Array(canonElem), nil
+		}
 		if alias, target, qualified := splitQualifiedTypeBase(base); qualified {
 			sig, found := c.resolveQualifiedStruct(alias, target)
 			if !found {

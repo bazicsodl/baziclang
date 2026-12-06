@@ -58,7 +58,8 @@ TypeParam       = Ident [ ":" QualifiedType ] ;
 Params          = Param { "," Param } ;
 Param           = Ident ":" Type ;
 
-Type            = BuiltinType | QualifiedType | GenericType ;
+Type            = BuiltinType | ArrayType | QualifiedType | GenericType ;
+ArrayType       = "[]" Type ;
 QualifiedType   = Ident { "." Ident } ;
 GenericType     = QualifiedType "[" Type { "," Type } "]" ;
 BuiltinType     = "int" | "float" | "bool" | "string" | "void" | "any" ;
@@ -70,16 +71,21 @@ Stmt            = LetStmt
                | AssignStmt
                | IfStmt
                | WhileStmt
+               | BreakStmt
+               | ContinueStmt
                | MatchStmt
                | ReturnStmt
                | ExprStmt
                ;
 
 LetStmt         = ("let" | "const") Ident [ ":" Type ] "=" Expr [ ";" ] ;
-AssignStmt      = AssignTarget "=" Expr [ ";" ] ;
-AssignTarget    = Ident { "." Ident } ;
+AssignStmt      = AssignTarget AssignOp Expr [ ";" ] ;
+AssignOp        = "=" | "+=" | "-=" | "*=" | "/=" | "%=" ;
+AssignTarget    = Ident { "." Ident | "[" Expr "]" } ;
 IfStmt          = "if" Expr Block [ "else" Block ] ;
 WhileStmt       = "while" Expr Block ;
+BreakStmt       = "break" [ ";" ] ;
+ContinueStmt    = "continue" [ ";" ] ;
 MatchStmt       = "match" Expr "{" { MatchArm } "}" ;
 MatchArm        = VariantName [ "if" Expr ] ":" Block ;
 ReturnStmt      = "return" [ Expr ] [ ";" ] ;
@@ -97,16 +103,20 @@ UnaryExpr       = UnaryOp UnaryExpr | PrimaryExpr ;
 
 PrimaryExpr     = Literal
                | Ident
+               | ArrayLitExpr
                | CallExpr
                | MethodCallExpr
                | FieldAccessExpr
+               | IndexExpr
                | StructLitExpr
                | "(" Expr ")"
                ;
 
+ArrayLitExpr    = "[" [ Expr { "," Expr } [ "," ] ] "]" ;
 CallExpr        = Ident "(" [ Args ] ")" ;
 MethodCallExpr  = PrimaryExpr "." Ident "(" [ Args ] ")" ;
 FieldAccessExpr = PrimaryExpr "." Ident ;
+IndexExpr       = PrimaryExpr "[" Expr "]" ;
 StructLitExpr   = QualifiedType [ TypeArgs ] "{" StructLitField { "," StructLitField } [ "," ] "}" ;
 StructLitField  = Ident ":" Expr ;
 
@@ -207,7 +217,8 @@ Assertions (for tests):
 - `fn print(v: any): void`
 - `fn println(v: any): void`
 - `fn str(v: any): string`
-- `fn len(s: string): int`
+- `fn len(s: string | []T): int`
+- `fn push[T](arr: []T, value: T): []T`
 - `fn contains(s: string, sub: string): bool`
 - `fn starts_with(s: string, prefix: string): bool`
 - `fn ends_with(s: string, suffix: string): bool`

@@ -231,6 +231,8 @@ func assignTargetTouchesName(target Expr, name string) bool {
 		return ex.Name == name
 	case *FieldAccessExpr:
 		return exprUsesName(ex.Object, name)
+	case *IndexExpr:
+		return exprUsesName(ex.Target, name) || exprUsesName(ex.Index, name)
 	default:
 		return false
 	}

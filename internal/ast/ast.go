@@ -385,3 +385,21 @@ type StructLitField struct {
 
 func (*StructLitExpr) node() {}
 func (*StructLitExpr) expr() {}
+
+type ArrayLitExpr struct {
+	NodeInfo
+	ElemType Type
+	Elements []Expr
+}
+
+func (*ArrayLitExpr) node() {}
+func (*ArrayLitExpr) expr() {}
+
+type IndexExpr struct {
+	NodeInfo
+	Target Expr
+	Index  Expr
+}
+
+func (*IndexExpr) node() {}
+func (*IndexExpr) expr() {}

@@ -321,6 +321,24 @@ type StructLitExpr struct {
 func (*StructLitExpr) node() {}
 func (*StructLitExpr) expr() {}
 
+type ArrayLitExpr struct {
+	NodeInfo
+	ElemType baztypes.Type
+	Elements []Expr
+}
+
+func (*ArrayLitExpr) node() {}
+func (*ArrayLitExpr) expr() {}
+
+type IndexExpr struct {
+	NodeInfo
+	Target Expr
+	Index  Expr
+}
+
+func (*IndexExpr) node() {}
+func (*IndexExpr) expr() {}
+
 type MatchExprArm struct {
 	Range   source.Span
 	Variant string

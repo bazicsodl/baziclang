@@ -374,6 +374,26 @@ func formatExpr(e ast.Expr) (string, error) {
 			parts = append(parts, fmt.Sprintf("%s: %s", f.Name, v))
 		}
 		return fmt.Sprintf("%s { %s }", ex.TypeName, strings.Join(parts, ", ")), nil
+	case *ast.ArrayLitExpr:
+		parts := make([]string, 0, len(ex.Elements))
+		for _, el := range ex.Elements {
+			s, err := formatExpr(el)
+			if err != nil {
+				return "", err
+			}
+			parts = append(parts, s)
+		}
+		return "[" + strings.Join(parts, ", ") + "]", nil
+	case *ast.IndexExpr:
+		target, err := formatExpr(ex.Target)
+		if err != nil {
+			return "", err
+		}
+		idx, err := formatExpr(ex.Index)
+		if err != nil {
+			return "", err
+		}
+		return target + "[" + idx + "]", nil
 	case *ast.MatchExpr:
 		subject, err := formatExpr(ex.Subject)
 		if err != nil {
@@ -405,7 +425,7 @@ func formatAssignTarget(e ast.Expr) (string, error) {
 	switch ex := e.(type) {
 	case *ast.IdentExpr:
 		return ex.Name, nil
-	case *ast.FieldAccessExpr:
+	case *ast.FieldAccessExpr, *ast.IndexExpr:
 		return formatExpr(ex)
 	default:
 		return "", fmt.Errorf("formatter: invalid assignment target")

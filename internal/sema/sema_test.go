@@ -202,6 +202,53 @@ func TestCompoundAssignmentValidation(t *testing.T) {
 	}
 }
 
+func TestArrayValidationErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "empty without type",
+			src:  "fn main(): void {\n    let xs = []\n    println(len(xs))\n}\n",
+			want: "explicit element type",
+		},
+		{
+			name: "element mismatch",
+			src:  "fn main(): void {\n    let xs = [1, \"two\"]\n    println(len(xs))\n}\n",
+			want: "array element 1 expected int, got string",
+		},
+		{
+			name: "non-int index",
+			src:  "fn main(): void {\n    let xs = [1, 2]\n    println(xs[\"0\"])\n}\n",
+			want: "array index must be int",
+		},
+		{
+			name: "index non-array",
+			src:  "fn main(): void {\n    let x = 42\n    println(x[0])\n}\n",
+			want: "cannot index into non-array",
+		},
+		{
+			name: "array equality rejected",
+			src:  "fn main(): void {\n    let a = [1]\n    let b = [1]\n    println(a == b)\n}\n",
+			want: "arrays cannot be compared",
+		},
+		{
+			name: "const array element mutation rejected",
+			src:  "fn main(): void {\n    const a = [1, 2]\n    a[0] = 9\n}\n",
+			want: "cannot assign to const",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := New().Check(parseProgramForSema(t, tc.src))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error containing %q, got: %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func parseProgramForSema(t *testing.T, src string) *ast.Program {
 	t.Helper()
 	tokens, err := lexer.New(src).Tokenize()

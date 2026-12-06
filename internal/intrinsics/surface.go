@@ -74,11 +74,12 @@ func LookupSurfaceFunction(name string) (SurfaceFunctionSpec, bool) {
 var builtinDocs = map[string]string{
 	"contains":    "String containment predicate.",
 	"ends_with":   "String suffix predicate.",
-	"len":         "String length.",
+	"len":         "Length of a string or array.",
 	"parse_float": "Parse a string into a floating-point Result value.",
 	"parse_int":   "Parse a string into an integer Result value.",
 	"print":       "Builtin output without a trailing newline.",
 	"println":     "Builtin output with a trailing newline.",
+	"push":        "Append an element to an array and return the updated array.",
 	"replace":     "Replace all matching substrings.",
 	"repeat":      "Repeat a string count times.",
 	"starts_with": "String prefix predicate.",

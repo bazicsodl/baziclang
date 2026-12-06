@@ -334,6 +334,17 @@ func validateExpr(ctx *typeContext, e Expr) error {
 				return err
 			}
 		}
+	case *ArrayLitExpr:
+		for _, el := range ex.Elements {
+			if err := validateExpr(ctx, el); err != nil {
+				return err
+			}
+		}
+	case *IndexExpr:
+		if err := validateExpr(ctx, ex.Target); err != nil {
+			return err
+		}
+		return validateExpr(ctx, ex.Index)
 	case *MatchExpr:
 		if ex.Type.Kind == baztypes.KindInvalid && ex.Type.Name == "" && len(ex.Type.Args) == 0 {
 			return fmt.Errorf("mir: match expression missing type")
@@ -360,6 +371,11 @@ func validateAssignTarget(e Expr) error {
 			return fmt.Errorf("mir: assignment target field missing name")
 		}
 		return validateExpr(nil, ex.Object)
+	case *IndexExpr:
+		if err := validateExpr(nil, ex.Target); err != nil {
+			return err
+		}
+		return validateExpr(nil, ex.Index)
 	default:
 		return fmt.Errorf("mir: invalid assignment target %T", e)
 	}
@@ -583,6 +599,22 @@ func lowerExpr(e hir.Expr) (Expr, error) {
 			return nil, err
 		}
 		return &StructLitExpr{NodeInfo: NodeInfo{Range: ex.Span()}, TypeName: ex.TypeName, Fields: fields}, nil
+	case *hir.ArrayLitExpr:
+		elems, err := mapSliceE(ex.Elements, lowerExpr)
+		if err != nil {
+			return nil, err
+		}
+		return &ArrayLitExpr{NodeInfo: NodeInfo{Range: ex.Span()}, ElemType: ex.ElemType, Elements: elems}, nil
+	case *hir.IndexExpr:
+		target, err := lowerExpr(ex.Target)
+		if err != nil {
+			return nil, err
+		}
+		idx, err := lowerExpr(ex.Index)
+		if err != nil {
+			return nil, err
+		}
+		return &IndexExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Target: target, Index: idx}, nil
 	case *hir.MatchExpr:
 		subject, err := lowerExpr(ex.Subject)
 		if err != nil {

@@ -511,16 +511,36 @@ func (p *Parser) parseAssignTarget() (ast.Expr, error) {
 		NodeInfo: ast.NodeInfo{Range: nameTok.Span},
 		Name:     nameTok.Lexeme,
 	}
-	for p.match(lexer.Dot) {
-		field, err := p.consume(lexer.Ident, "expected field name after '.'")
-		if err != nil {
-			return nil, err
+	for {
+		if p.match(lexer.Dot) {
+			field, err := p.consume(lexer.Ident, "expected field name after '.'")
+			if err != nil {
+				return nil, err
+			}
+			expr = &ast.FieldAccessExpr{
+				NodeInfo: ast.NodeInfo{Range: source.Join(expr.Span(), field.Span)},
+				Object:   expr,
+				Field:    field.Lexeme,
+			}
+			continue
 		}
-		expr = &ast.FieldAccessExpr{
-			NodeInfo: ast.NodeInfo{Range: source.Join(expr.Span(), field.Span)},
-			Object:   expr,
-			Field:    field.Lexeme,
+		if p.match(lexer.LBracket) {
+			idx, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			endTok, err := p.consume(lexer.RBracket, "expected ']' after index expression")
+			if err != nil {
+				return nil, err
+			}
+			expr = &ast.IndexExpr{
+				NodeInfo: ast.NodeInfo{Range: source.Join(expr.Span(), endTok.Span)},
+				Target:   expr,
+				Index:    idx,
+			}
+			continue
 		}
+		break
 	}
 	return expr, nil
 }
@@ -954,6 +974,22 @@ func (p *Parser) parsePostfix() (ast.Expr, error) {
 			}
 			continue
 		}
+		if p.match(lexer.LBracket) {
+			idx, err := p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			endTok, err := p.consume(lexer.RBracket, "expected ']' after index expression")
+			if err != nil {
+				return nil, err
+			}
+			expr = &ast.IndexExpr{
+				NodeInfo: ast.NodeInfo{Range: source.Join(expr.Span(), endTok.Span)},
+				Target:   expr,
+				Index:    idx,
+			}
+			continue
+		}
 		break
 	}
 	return expr, nil
@@ -994,9 +1030,36 @@ func (p *Parser) parsePrimary() (ast.Expr, error) {
 	}
 	if p.match(lexer.Ident) {
 		nameTok := p.previous()
-		name, nameSpan, qualified, err := p.parseQualifiedTypeName(nameTok)
-		if err != nil {
-			return nil, err
+		name := nameTok.Lexeme
+		nameSpan := nameTok.Span
+		qualified := false
+		for p.match(lexer.Dot) {
+			part, err := p.consume(lexer.Ident, "expected identifier after '.'")
+			if err != nil {
+				return nil, err
+			}
+			qualified = true
+			name += "." + part.Lexeme
+			nameSpan = source.Join(nameSpan, part.Span)
+		}
+		if p.allowStructLiteral && p.check(lexer.LBracket) && p.looksLikeGenericStructLiteral() {
+			p.pos++ // consume '['
+			args := make([]string, 0, 2)
+			for {
+				t, err := p.parseType()
+				if err != nil {
+					return nil, err
+				}
+				args = append(args, string(t))
+				if !p.match(lexer.Comma) {
+					break
+				}
+			}
+			if _, err := p.consume(lexer.RBracket, "expected ']' after generic type args"); err != nil {
+				return nil, err
+			}
+			name = fmt.Sprintf("%s[%s]", name, strings.Join(args, ","))
+			nameSpan = source.Join(nameSpan, p.previous().Span)
 		}
 		if p.allowStructLiteral && p.check(lexer.LBrace) && p.looksLikeStructLiteral() {
 			p.pos++
@@ -1046,6 +1109,33 @@ func (p *Parser) parsePrimary() (ast.Expr, error) {
 		}
 		return &ast.IdentExpr{NodeInfo: ast.NodeInfo{Range: nameSpan}, Name: name}, nil
 	}
+	if p.match(lexer.LBracket) {
+		start := p.previous()
+		elems := []ast.Expr{}
+		if !p.check(lexer.RBracket) {
+			for {
+				el, err := p.parseExpr()
+				if err != nil {
+					return nil, err
+				}
+				elems = append(elems, el)
+				if !p.match(lexer.Comma) {
+					break
+				}
+				if p.check(lexer.RBracket) {
+					break
+				}
+			}
+		}
+		endTok, err := p.consume(lexer.RBracket, "expected ']' after array literal")
+		if err != nil {
+			return nil, err
+		}
+		return &ast.ArrayLitExpr{
+			NodeInfo: ast.NodeInfo{Range: source.Join(start.Span, endTok.Span)},
+			Elements: elems,
+		}, nil
+	}
 	if p.match(lexer.LParen) {
 		expr, err := p.parseExpr()
 		if err != nil {
@@ -1060,6 +1150,16 @@ func (p *Parser) parsePrimary() (ast.Expr, error) {
 }
 
 func (p *Parser) parseType() (ast.Type, error) {
+	if p.match(lexer.LBracket) {
+		if _, err := p.consume(lexer.RBracket, "expected ']' in slice type"); err != nil {
+			return ast.TypeInvalid, err
+		}
+		elem, err := p.parseType()
+		if err != nil {
+			return ast.TypeInvalid, err
+		}
+		return ast.Type("Array[" + string(elem) + "]"), nil
+	}
 	base, err := p.consume(lexer.Ident, "expected type name")
 	if err != nil {
 		return ast.TypeInvalid, err
@@ -1193,17 +1293,69 @@ func (p *Parser) looksLikeStructLiteral() bool {
 	return p.tokens[p.pos+2].Kind == lexer.Colon
 }
 
+func (p *Parser) looksLikeGenericStructLiteral() bool {
+	if !p.check(lexer.LBracket) {
+		return false
+	}
+	i := p.pos + 1
+	depth := 1
+	for i < len(p.tokens) && depth > 0 {
+		switch p.tokens[i].Kind {
+		case lexer.LBracket:
+			depth++
+		case lexer.RBracket:
+			depth--
+		case lexer.EOF:
+			return false
+		}
+		i++
+	}
+	if depth != 0 || i >= len(p.tokens) || p.tokens[i].Kind != lexer.LBrace {
+		return false
+	}
+	if i+1 >= len(p.tokens) {
+		return false
+	}
+	if p.tokens[i+1].Kind == lexer.RBrace {
+		return true
+	}
+	if p.tokens[i+1].Kind != lexer.Ident || i+2 >= len(p.tokens) {
+		return false
+	}
+	return p.tokens[i+2].Kind == lexer.Colon
+}
+
 func (p *Parser) isAssignStart() bool {
 	if !p.check(lexer.Ident) {
 		return false
 	}
 	i := p.pos + 1
-	for i < len(p.tokens) && p.tokens[i].Kind == lexer.Dot {
-		i++
-		if i >= len(p.tokens) || p.tokens[i].Kind != lexer.Ident {
-			return false
+	for i < len(p.tokens) {
+		if p.tokens[i].Kind == lexer.Dot {
+			i++
+			if i >= len(p.tokens) || p.tokens[i].Kind != lexer.Ident {
+				return false
+			}
+			i++
+			continue
 		}
-		i++
+		if p.tokens[i].Kind == lexer.LBracket {
+			depth := 1
+			i++
+			for i < len(p.tokens) && depth > 0 {
+				if p.tokens[i].Kind == lexer.LBracket {
+					depth++
+				} else if p.tokens[i].Kind == lexer.RBracket {
+					depth--
+				}
+				i++
+			}
+			if depth != 0 {
+				return false
+			}
+			continue
+		}
+		break
 	}
 	if i >= len(p.tokens) {
 		return false

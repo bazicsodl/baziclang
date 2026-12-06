@@ -291,6 +291,49 @@ int64_t bazic_len(char *s) {
 	return count;
 }
 
+typedef struct {
+	void *data;
+	int64_t len;
+	int64_t cap;
+} BazicArray;
+
+void *__bazic_arr_alloc(int64_t elem_size, int64_t count) {
+	if (count <= 0 || elem_size <= 0) {
+		return NULL;
+	}
+	void *p = calloc((size_t)count, (size_t)elem_size);
+	if (!p) {
+		fprintf(stderr, "bazic runtime error: out of memory allocating array\n");
+		abort();
+	}
+	return p;
+}
+
+void __bazic_arr_bounds_check(int64_t idx, int64_t len) {
+	if (idx < 0 || idx >= len) {
+		fprintf(stderr, "bazic runtime error: array index out of bounds: index %lld with length %lld\n",
+			(long long)idx, (long long)len);
+		abort();
+	}
+}
+
+void __bazic_arr_grow(BazicArray *arr, int64_t elem_size) {
+	if (!arr || elem_size <= 0) {
+		return;
+	}
+	if (arr->len < arr->cap) {
+		return;
+	}
+	int64_t new_cap = arr->cap > 0 ? arr->cap * 2 : 4;
+	void *new_data = realloc(arr->data, (size_t)new_cap * (size_t)elem_size);
+	if (!new_data) {
+		fprintf(stderr, "bazic runtime error: out of memory growing array\n");
+		abort();
+	}
+	arr->data = new_data;
+	arr->cap = new_cap;
+}
+
 static Error bazic_error(const char *msg) {
 	Error e;
 	e.message = bazic_strdup(msg ? msg : "");

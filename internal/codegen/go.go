@@ -654,6 +654,12 @@ func (p goCallExprPlan) render() (string, error) {
 		}
 		parts = append(parts, s)
 	}
+	if p.funcName == "__arr_len" && len(parts) == 1 {
+		return fmt.Sprintf("int64(len(%s))", parts[0]), nil
+	}
+	if p.funcName == "push" && len(parts) == 2 {
+		return fmt.Sprintf("append(%s, %s)", parts[0], parts[1]), nil
+	}
 	target := p.funcName
 	if spec, ok := intrinsics.LookupLoweredBuiltin(p.funcName); ok && spec.GoTarget != "" {
 		target = spec.GoTarget
@@ -1123,6 +1129,26 @@ func (p goExprRenderPlan) render() (string, error) {
 		return genFieldAccessExprMIRParts(ex.Object, ex.Field)
 	case *mir.StructLitExpr:
 		return genStructLitExprMIRParts(ex.TypeName, ex.Fields)
+	case *mir.ArrayLitExpr:
+		elems := make([]string, 0, len(ex.Elements))
+		for _, el := range ex.Elements {
+			s, err := genExprMIR(el)
+			if err != nil {
+				return "", err
+			}
+			elems = append(elems, s)
+		}
+		return fmt.Sprintf("[]%s{%s}", mapHIRType(ex.ElemType), strings.Join(elems, ", ")), nil
+	case *mir.IndexExpr:
+		target, err := genExprMIR(ex.Target)
+		if err != nil {
+			return "", err
+		}
+		idx, err := genExprMIR(ex.Index)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s[%s]", target, idx), nil
 	case *mir.MatchExpr:
 		return genMatchExprMIRParts(ex.Subject, ex.Arms, ex.Type)
 	default:
@@ -1158,7 +1184,7 @@ func (p goAssignTargetPlan) render() (string, error) {
 	switch ex := p.expr.(type) {
 	case *mir.IdentExpr:
 		return ex.Name, nil
-	case *mir.FieldAccessExpr:
+	case *mir.FieldAccessExpr, *mir.IndexExpr:
 		return genExprMIR(ex)
 	default:
 		return "", fmt.Errorf("codegen: invalid mir assignment target")
@@ -1181,6 +1207,9 @@ func mapType(t ast.Type) string {
 		return "any"
 	default:
 		if base, args, ok := baztypes.SplitGenericTypeStrings(string(t)); ok {
+			if base == "Array" && len(args) == 1 {
+				return "[]" + mapType(ast.Type(args[0]))
+			}
 			mapped := make([]string, 0, len(args))
 			for _, a := range args {
 				mapped = append(mapped, mapType(ast.Type(a)))

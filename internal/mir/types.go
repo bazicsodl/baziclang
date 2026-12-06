@@ -157,6 +157,12 @@ func (ctx *typeContext) inferExprType(e Expr) (baztypes.Type, bool) {
 		}
 		return baztypes.Type{}, false
 	case *CallExpr:
+		if ex.Func == "__arr_len" {
+			return baztypes.MustParse(ast.TypeInt), true
+		}
+		if ex.Func == "push" && len(ex.Args) == 2 {
+			return ctx.inferExprType(ex.Args[0])
+		}
 		if fn, ok := ctx.index.funcDecls[ex.Func]; ok && len(fn.TypeParams) > 0 {
 			return baztypes.Type{}, false
 		}
@@ -172,6 +178,25 @@ func (ctx *typeContext) inferExprType(e Expr) (baztypes.Type, bool) {
 		return ctx.structFieldType(objectType, ex.Field)
 	case *StructLitExpr:
 		return baztypes.MustParse(ast.Type(ex.TypeName)), true
+	case *ArrayLitExpr:
+		if ex.ElemType.Kind != baztypes.KindInvalid && ex.ElemType.Name != "" {
+			return baztypes.MustParse(baztypes.Array(baztypes.ToAST(ex.ElemType))), true
+		}
+		if len(ex.Elements) > 0 {
+			if elemType, ok := ctx.inferExprType(ex.Elements[0]); ok {
+				return baztypes.MustParse(baztypes.Array(baztypes.ToAST(elemType))), true
+			}
+		}
+		return baztypes.Type{}, false
+	case *IndexExpr:
+		targetType, ok := ctx.inferExprType(ex.Target)
+		if !ok {
+			return baztypes.Type{}, false
+		}
+		if elemType, ok := baztypes.ArrayElem(baztypes.ToAST(targetType)); ok {
+			return baztypes.MustParse(elemType), true
+		}
+		return baztypes.Type{}, false
 	case *MatchExpr:
 		if ex.Type.Kind == baztypes.KindInvalid && ex.Type.Name == "" && len(ex.Type.Args) == 0 {
 			return baztypes.Type{}, false

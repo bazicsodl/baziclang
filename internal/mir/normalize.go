@@ -263,6 +263,11 @@ func inferNormalizedExprType(ctx *typeContext, e Expr) (baztypes.Type, bool) {
 func (n *localNormalizer) anormalizeAssignTargetInPlace(ctx *typeContext, target Expr, span source.Span) ([]Stmt, Expr) {
 	switch ex := target.(type) {
 	case *FieldAccessExpr:
+		if _, isIndex := ex.Object.(*IndexExpr); isIndex {
+			prefix, object := n.anormalizeAssignTargetInPlace(ctx, ex.Object, span)
+			ex.Object = object
+			return prefix, ex
+		}
 		prefix, object := n.anormalizeExprInPlace(ctx, ex.Object)
 		ex.Object = object
 		if ex.Object != nil && !isAtomicExpr(ex.Object) {
@@ -270,6 +275,20 @@ func (n *localNormalizer) anormalizeAssignTargetInPlace(ctx *typeContext, target
 				tmp, ident := n.newTempBinding(ctx, "target", tmpType, ex.Object, span)
 				prefix = append(prefix, tmp)
 				ex.Object = ident
+			}
+		}
+		return prefix, ex
+	case *IndexExpr:
+		prefix, targetObj := n.anormalizeAssignTargetInPlace(ctx, ex.Target, span)
+		ex.Target = targetObj
+		idxPrefix, idx := n.anormalizeExprInPlace(ctx, ex.Index)
+		prefix = append(prefix, idxPrefix...)
+		ex.Index = idx
+		if ex.Index != nil && !isAtomicExpr(ex.Index) {
+			if idxType, ok := inferNormalizedExprType(ctx, ex.Index); ok {
+				tmp, ident := n.newTempBinding(ctx, "idx", idxType, ex.Index, ex.Index.Span())
+				prefix = append(prefix, tmp)
+				ex.Index = ident
 			}
 		}
 		return prefix, ex
@@ -385,6 +404,43 @@ func (n *localNormalizer) anormalizeExprInPlace(ctx *typeContext, e Expr) ([]Stm
 				tmp, ident := n.newTempBinding(ctx, "field", valueType, ex.Fields[i].Value, ex.Fields[i].Value.Span())
 				prefix = append(prefix, tmp)
 				ex.Fields[i].Value = ident
+			}
+		}
+		return prefix, ex
+	case *ArrayLitExpr:
+		prefix := []Stmt{}
+		for i := range ex.Elements {
+			elPrefix, value := n.anormalizeExprInPlace(ctx, ex.Elements[i])
+			prefix = append(prefix, elPrefix...)
+			ex.Elements[i] = value
+			if isAtomicExpr(ex.Elements[i]) {
+				continue
+			}
+			if valueType, ok := ctx.inferExprType(ex.Elements[i]); ok {
+				tmp, ident := n.newTempBinding(ctx, "elem", valueType, ex.Elements[i], ex.Elements[i].Span())
+				prefix = append(prefix, tmp)
+				ex.Elements[i] = ident
+			}
+		}
+		return prefix, ex
+	case *IndexExpr:
+		prefix, target := n.anormalizeExprInPlace(ctx, ex.Target)
+		ex.Target = target
+		if !isAtomicExpr(ex.Target) {
+			if targetType, ok := ctx.inferExprType(ex.Target); ok {
+				tmp, ident := n.newTempBinding(ctx, "arr", targetType, ex.Target, ex.Target.Span())
+				prefix = append(prefix, tmp)
+				ex.Target = ident
+			}
+		}
+		idxPrefix, idx := n.anormalizeExprInPlace(ctx, ex.Index)
+		prefix = append(prefix, idxPrefix...)
+		ex.Index = idx
+		if !isAtomicExpr(ex.Index) {
+			if idxType, ok := ctx.inferExprType(ex.Index); ok {
+				tmp, ident := n.newTempBinding(ctx, "idx", idxType, ex.Index, ex.Index.Span())
+				prefix = append(prefix, tmp)
+				ex.Index = ident
 			}
 		}
 		return prefix, ex

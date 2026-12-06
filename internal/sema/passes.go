@@ -238,18 +238,27 @@ func (p globalCollector) collectGlobal(decl *ast.GlobalLetDecl) error {
 	defer func() {
 		p.c.currentPackage = prevPackage
 	}()
-	t, err := p.c.exprType(decl.Init)
+	var expected ast.Type = ast.TypeInvalid
+	if decl.Type != ast.TypeInvalid {
+		canon, err := p.c.canonicalizeTypeRef(decl.Type, nil, false)
+		if err != nil {
+			return err
+		}
+		decl.Type = canon
+		expected = canon
+	}
+	t, err := p.c.exprTypeWithExpected(decl.Init, expected)
 	if err != nil {
 		return err
 	}
 	if decl.Type == ast.TypeInvalid {
 		decl.Type = t
+		canon, err := p.c.canonicalizeTypeRef(decl.Type, nil, false)
+		if err != nil {
+			return err
+		}
+		decl.Type = canon
 	}
-	canon, err := p.c.canonicalizeTypeRef(decl.Type, nil, false)
-	if err != nil {
-		return err
-	}
-	decl.Type = canon
 	if decl.Type != t && decl.Type != ast.TypeAny {
 		return p.c.nodeError(decl, "global '%s' expected %s but got %s", decl.Name, decl.Type, t)
 	}

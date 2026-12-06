@@ -529,3 +529,61 @@ fn test_compound_assignments(): bool {
     c.value += 4
     return (((x == 2) && (s == "bazic")) && (c.value == 7))
 }
+
+
+fn sum_array(nums: []int): int {
+    let total = 0
+    let i = 0
+    while (i < len(nums)) {
+        total += nums[i]
+        i += 1
+    }
+    return total
+}
+
+
+fn first_elem[T](items: []T): T {
+    return items[0]
+}
+
+
+fn test_array_int_basics(): bool {
+    let nums = [10, 20, 30]
+    nums[1] = 25
+    nums[2] += 5
+    return (((len(nums) == 3) && (nums[0] == 10)) && (sum_array(nums) == 70))
+}
+
+
+fn test_array_empty_and_push_growth(): bool {
+    let xs: []int = []
+    let i = 0
+    while (i < 10) {
+        xs = push(xs, (i * 2))
+        i += 1
+    }
+    return ((((len(xs) == 10) && (xs[0] == 0)) && (xs[5] == 10)) && (xs[9] == 18))
+}
+
+
+fn test_array_strings_and_generic(): bool {
+    let words = ["bazic", "lang"]
+    words = push(words, "native")
+    let head = first_elem(words)
+    return (((len(words) == 3) && (head == "bazic")) && (words[2] == "native"))
+}
+
+
+fn test_array_of_structs_and_field_mutation(): bool {
+    let items = [Counter { value: 1 }, Counter { value: 2 }]
+    items[1].value = 10
+    items[1].value += 5
+    return ((items[0].value == 1) && (items[1].value == 15))
+}
+
+
+fn test_array_nested_2d(): bool {
+    let grid = [[1, 2], [3, 4]]
+    grid[1][0] = 30
+    return ((((len(grid) == 2) && (len(grid[0]) == 2)) && (grid[1][0] == 30)) && (grid[1][1] == 4))
+}

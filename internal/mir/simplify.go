@@ -234,6 +234,8 @@ func invalidateAssignTargetConsts(consts map[string]Expr, target Expr) {
 		delete(consts, ex.Name)
 	case *FieldAccessExpr:
 		invalidateAssignTargetConsts(consts, ex.Object)
+	case *IndexExpr:
+		invalidateAssignTargetConsts(consts, ex.Target)
 	}
 }
 
@@ -298,6 +300,11 @@ func simplifyExprWithConsts(ctx *typeContext, e Expr, consts map[string]Expr) Ex
 			return ex
 		case *CallExpr:
 			ex.Func = intrinsics.CanonicalRuntimeCallName(ex.Func)
+			if ex.Func == "len" && len(ex.Args) == 1 && ctx != nil {
+				if argType, ok := ctx.inferExprType(ex.Args[0]); ok && baztypes.IsArray(baztypes.ToAST(argType)) {
+					return &CallExpr{NodeInfo: ex.NodeInfo, Func: "__arr_len", Args: ex.Args}
+				}
+			}
 			if out, ok := foldCallExpr(ex); ok {
 				return out
 			}

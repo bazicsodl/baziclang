@@ -55,6 +55,23 @@ func IsGeneric(t ast.Type) bool {
 	return err == nil && len(parsed.Args) > 0
 }
 
+func Array(elem ast.Type) ast.Type {
+	return ast.Type("Array[" + string(elem) + "]")
+}
+
+func IsArray(t ast.Type) bool {
+	_, ok := ArrayElem(t)
+	return ok
+}
+
+func ArrayElem(t ast.Type) (ast.Type, bool) {
+	parsed, err := Parse(t)
+	if err != nil || parsed.Name != "Array" || len(parsed.Args) != 1 {
+		return ast.TypeInvalid, false
+	}
+	return ToAST(parsed.Args[0]), true
+}
+
 func Base(t ast.Type) (string, bool) {
 	parsed, err := Parse(t)
 	if err != nil || len(parsed.Args) == 0 {
