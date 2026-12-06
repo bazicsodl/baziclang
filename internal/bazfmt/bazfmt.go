@@ -269,6 +269,32 @@ func writeStmt(b *strings.Builder, s ast.Stmt, indent int) error {
 			}
 		}
 		indentWrite(b, indent, "}")
+	case *ast.ForInStmt:
+		var head string
+		if st.RangeStart != nil {
+			s, err := formatExpr(st.RangeStart)
+			if err != nil {
+				return err
+			}
+			e, err := formatExpr(st.RangeEnd)
+			if err != nil {
+				return err
+			}
+			head = fmt.Sprintf("for %s in %s..%s {", st.ItemName, s, e)
+		} else {
+			it, err := formatExpr(st.Iterable)
+			if err != nil {
+				return err
+			}
+			head = fmt.Sprintf("for %s in %s {", st.ItemName, it)
+		}
+		indentWrite(b, indent, head)
+		for _, x := range st.Body.Stmts {
+			if err := writeStmt(b, x, indent+1); err != nil {
+				return err
+			}
+		}
+		indentWrite(b, indent, "}")
 	case *ast.BreakStmt:
 		indentWrite(b, indent, "break")
 	case *ast.ContinueStmt:

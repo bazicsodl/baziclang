@@ -233,6 +233,33 @@ func (m *monoCtx) rewriteStmt(s ast.Stmt, mapping map[string]ast.Type, env map[s
 		cond, _ := m.rewriteExpr(st.Cond, mapping, env)
 		body := m.rewriteBlock(st.Body, mapping, env)
 		return &ast.WhileStmt{NodeInfo: st.NodeInfo, Cond: cond, Body: body}
+	case *ast.ForInStmt:
+		var iterable, rangeStart, rangeEnd ast.Expr
+		rawItem := substituteType(st.ItemType, mapping)
+		if st.RangeStart != nil {
+			rangeStart, _ = m.rewriteExpr(st.RangeStart, mapping, env)
+			rangeEnd, _ = m.rewriteExpr(st.RangeEnd, mapping, env)
+			rawItem = ast.TypeInt
+		} else {
+			var iterType ast.Type
+			iterable, iterType = m.rewriteExpr(st.Iterable, mapping, env)
+			if elem, ok := baztypes.ArrayElem(iterType); ok {
+				rawItem = elem
+			}
+		}
+		normItem := m.normalizeType(rawItem)
+		bodyEnv := cloneEnv(env)
+		bodyEnv[st.ItemName] = rawItem
+		body := m.rewriteBlock(st.Body, mapping, bodyEnv)
+		return &ast.ForInStmt{
+			NodeInfo:   st.NodeInfo,
+			ItemName:   st.ItemName,
+			ItemType:   normItem,
+			Iterable:   iterable,
+			RangeStart: rangeStart,
+			RangeEnd:   rangeEnd,
+			Body:       body,
+		}
 	case *ast.BreakStmt:
 		return &ast.BreakStmt{NodeInfo: st.NodeInfo}
 	case *ast.ContinueStmt:

@@ -249,6 +249,21 @@ func TestArrayValidationErrors(t *testing.T) {
 	}
 }
 
+func TestForInValidationErrors(t *testing.T) {
+	badIter := "fn main(): void {\n    for x in 42 {\n        println(x)\n    }\n}\n"
+	if err := New().Check(parseProgramForSema(t, badIter)); err == nil || !strings.Contains(err.Error(), "for-in requires an array or integer range") {
+		t.Fatalf("expected for-in iterable error, got: %v", err)
+	}
+	badRange := "fn main(): void {\n    for i in 0..\"10\" {\n        println(i)\n    }\n}\n"
+	if err := New().Check(parseProgramForSema(t, badRange)); err == nil || !strings.Contains(err.Error(), "for range end must be int") {
+		t.Fatalf("expected for range end error, got: %v", err)
+	}
+	constLoopVar := "fn main(): void {\n    for i in 0..3 {\n        i = 9\n        println(i)\n    }\n}\n"
+	if err := New().Check(parseProgramForSema(t, constLoopVar)); err == nil || !strings.Contains(err.Error(), "cannot assign to const 'i'") {
+		t.Fatalf("expected immutable loop var error, got: %v", err)
+	}
+}
+
 func parseProgramForSema(t *testing.T, src string) *ast.Program {
 	t.Helper()
 	tokens, err := lexer.New(src).Tokenize()

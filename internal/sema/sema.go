@@ -482,6 +482,51 @@ func (c *Checker) checkStmt(s ast.Stmt) error {
 		err = c.checkBlock(st.Body)
 		c.loopDepth--
 		return err
+	case *ast.ForInStmt:
+		var itemType ast.Type
+		if st.RangeStart != nil {
+			startType, err := c.exprType(st.RangeStart)
+			if err != nil {
+				return err
+			}
+			if startType != ast.TypeInt {
+				return c.nodeError(st.RangeStart, "for range start must be int, got %s", startType)
+			}
+			endType, err := c.exprType(st.RangeEnd)
+			if err != nil {
+				return err
+			}
+			if endType != ast.TypeInt {
+				return c.nodeError(st.RangeEnd, "for range end must be int, got %s", endType)
+			}
+			itemType = ast.TypeInt
+		} else {
+			iterType, err := c.exprType(st.Iterable)
+			if err != nil {
+				return err
+			}
+			elemType, ok := baztypes.ArrayElem(iterType)
+			if !ok {
+				return c.nodeError(st.Iterable, "for-in requires an array or integer range, got %s", iterType)
+			}
+			itemType = elemType
+		}
+		st.ItemType = itemType
+		c.pushScope()
+		if err := c.declare(st.ItemName, itemType, true, st.Span()); err != nil {
+			_ = c.popScope()
+			return err
+		}
+		c.loopDepth++
+		for _, bodyStmt := range st.Body.Stmts {
+			if err := c.checkStmt(bodyStmt); err != nil {
+				c.loopDepth--
+				_ = c.popScope()
+				return err
+			}
+		}
+		c.loopDepth--
+		return c.popScope()
 	case *ast.BreakStmt:
 		if c.loopDepth == 0 {
 			return c.nodeError(st, "'break' is only allowed inside a loop")

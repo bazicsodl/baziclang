@@ -400,6 +400,9 @@ func (p *Parser) parseStmt() (ast.Stmt, error) {
 	if p.match(lexer.KwWhile) {
 		return p.parseWhileStmt()
 	}
+	if p.match(lexer.KwFor) {
+		return p.parseForInStmt()
+	}
 	if p.match(lexer.KwBreak) {
 		tok := p.previous()
 		p.optionalSemicolons()
@@ -613,7 +616,10 @@ func (p *Parser) parseIfStmt() (ast.Stmt, error) {
 
 func (p *Parser) parseWhileStmt() (ast.Stmt, error) {
 	start := p.previous()
+	prevAllowStructLiteral := p.allowStructLiteral
+	p.allowStructLiteral = false
 	cond, err := p.parseExpr()
+	p.allowStructLiteral = prevAllowStructLiteral
 	if err != nil {
 		return nil, err
 	}
@@ -625,6 +631,48 @@ func (p *Parser) parseWhileStmt() (ast.Stmt, error) {
 		NodeInfo: ast.NodeInfo{Range: source.Join(start.Span, body.Span())},
 		Cond:     cond,
 		Body:     body,
+	}, nil
+}
+
+func (p *Parser) parseForInStmt() (ast.Stmt, error) {
+	start := p.previous()
+	itemTok, err := p.consume(lexer.Ident, "expected loop variable name after 'for'")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.consume(lexer.KwIn, "expected 'in' after loop variable"); err != nil {
+		return nil, err
+	}
+	prevAllowStructLiteral := p.allowStructLiteral
+	p.allowStructLiteral = false
+	firstExpr, err := p.parseExpr()
+	if err != nil {
+		p.allowStructLiteral = prevAllowStructLiteral
+		return nil, err
+	}
+	var iterable, rangeStart, rangeEnd ast.Expr
+	if p.match(lexer.DotDot) {
+		rangeStart = firstExpr
+		rangeEnd, err = p.parseExpr()
+		if err != nil {
+			p.allowStructLiteral = prevAllowStructLiteral
+			return nil, err
+		}
+	} else {
+		iterable = firstExpr
+	}
+	p.allowStructLiteral = prevAllowStructLiteral
+	body, err := p.parseBlock()
+	if err != nil {
+		return nil, err
+	}
+	return &ast.ForInStmt{
+		NodeInfo:   ast.NodeInfo{Range: source.Join(start.Span, body.Span())},
+		ItemName:   itemTok.Lexeme,
+		Iterable:   iterable,
+		RangeStart: rangeStart,
+		RangeEnd:   rangeEnd,
+		Body:       body,
 	}, nil
 }
 

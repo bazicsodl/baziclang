@@ -31,6 +31,8 @@ const (
 	KwIf        TokenKind = "if"
 	KwElse      TokenKind = "else"
 	KwWhile     TokenKind = "while"
+	KwFor       TokenKind = "for"
+	KwIn        TokenKind = "in"
 	KwBreak     TokenKind = "break"
 	KwContinue  TokenKind = "continue"
 	KwMatch     TokenKind = "match"
@@ -49,6 +51,7 @@ const (
 	Semicolon TokenKind = ";"
 	Colon     TokenKind = ":"
 	Dot       TokenKind = "."
+	DotDot    TokenKind = ".."
 
 	Plus      TokenKind = "+"
 	PlusEq    TokenKind = "+="
@@ -205,8 +208,13 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 			l.last = Colon
 		case '.':
 			l.advance()
-			tokens = append(tokens, l.newToken(Dot, ".", startOffset, startLine, startCol))
-			l.last = Dot
+			if l.match('.') {
+				tokens = append(tokens, l.newToken(DotDot, "..", startOffset, startLine, startCol))
+				l.last = DotDot
+			} else {
+				tokens = append(tokens, l.newToken(Dot, ".", startOffset, startLine, startCol))
+				l.last = Dot
+			}
 		case '+':
 			l.advance()
 			if l.match('=') {
@@ -343,6 +351,10 @@ func keywordOrIdent(s string) TokenKind {
 		return KwElse
 	case "while":
 		return KwWhile
+	case "for":
+		return KwFor
+	case "in":
+		return KwIn
 	case "break":
 		return KwBreak
 	case "continue":

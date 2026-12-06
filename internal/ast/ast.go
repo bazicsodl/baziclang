@@ -220,6 +220,19 @@ type WhileStmt struct {
 func (*WhileStmt) node() {}
 func (*WhileStmt) stmt() {}
 
+type ForInStmt struct {
+	NodeInfo
+	ItemName   string
+	ItemType   Type
+	Iterable   Expr
+	RangeStart Expr
+	RangeEnd   Expr
+	Body       *BlockStmt
+}
+
+func (*ForInStmt) node() {}
+func (*ForInStmt) stmt() {}
+
 type BreakStmt struct {
 	NodeInfo
 }

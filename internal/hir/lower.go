@@ -169,6 +169,8 @@ func lowerStmt(s ast.Stmt) (Stmt, error) {
 		return &BreakStmt{NodeInfo: NodeInfo{Range: st.Span()}}, nil
 	case *ast.ContinueStmt:
 		return &ContinueStmt{NodeInfo: NodeInfo{Range: st.Span()}}, nil
+	case *ast.ForInStmt:
+		return lowerForInStmt(st)
 	case *ast.MatchStmt:
 		subject, err := lowerExpr(st.Subject)
 		if err != nil {
@@ -202,6 +204,118 @@ func lowerStmt(s ast.Stmt) (Stmt, error) {
 	default:
 		return nil, fmt.Errorf("hir: unsupported statement %T", s)
 	}
+}
+
+func lowerForInStmt(st *ast.ForInStmt) (Stmt, error) {
+	body, err := lowerBlock(st.Body)
+	if err != nil {
+		return nil, err
+	}
+	info := NodeInfo{Range: st.Span()}
+	intType := baztypes.MustParse(ast.TypeInt)
+	if st.RangeStart != nil {
+		startExpr, err := lowerExpr(st.RangeStart)
+		if err != nil {
+			return nil, err
+		}
+		endExpr, err := lowerExpr(st.RangeEnd)
+		if err != nil {
+			return nil, err
+		}
+		loopBodyStmts := make([]Stmt, 0, len(body.Stmts)+2)
+		if st.ItemName != "_" {
+			loopBodyStmts = append(loopBodyStmts, &LetStmt{
+				NodeInfo: info,
+				Name:     st.ItemName,
+				Type:     intType,
+				Init:     &IdentExpr{NodeInfo: info, Name: "__for_cur"},
+				IsConst:  true,
+			})
+		}
+		loopBodyStmts = append(loopBodyStmts, &AssignStmt{
+			NodeInfo: info,
+			Target:   &IdentExpr{NodeInfo: info, Name: "__for_cur"},
+			Value: &BinaryExpr{
+				NodeInfo: info,
+				Left:     &IdentExpr{NodeInfo: info, Name: "__for_cur"},
+				Op:       "+",
+				Right:    &IntExpr{NodeInfo: info, Value: 1},
+			},
+		})
+		loopBodyStmts = append(loopBodyStmts, body.Stmts...)
+		return &BlockStmt{
+			NodeInfo: info,
+			Stmts: []Stmt{
+				&LetStmt{NodeInfo: info, Name: "__for_cur", Type: intType, Init: startExpr},
+				&LetStmt{NodeInfo: info, Name: "__for_end", Type: intType, Init: endExpr, IsConst: true},
+				&WhileStmt{
+					NodeInfo: info,
+					Cond: &BinaryExpr{
+						NodeInfo: info,
+						Left:     &IdentExpr{NodeInfo: info, Name: "__for_cur"},
+						Op:       "<",
+						Right:    &IdentExpr{NodeInfo: info, Name: "__for_end"},
+					},
+					Body: &BlockStmt{NodeInfo: body.NodeInfo, Stmts: loopBodyStmts},
+				},
+			},
+		}, nil
+	}
+	iterExpr, err := lowerExpr(st.Iterable)
+	if err != nil {
+		return nil, err
+	}
+	itemType := baztypes.MustParse(st.ItemType)
+	arrType := baztypes.MustParse(baztypes.Array(st.ItemType))
+	loopBodyStmts := make([]Stmt, 0, len(body.Stmts)+2)
+	if st.ItemName != "_" {
+		loopBodyStmts = append(loopBodyStmts, &LetStmt{
+			NodeInfo: info,
+			Name:     st.ItemName,
+			Type:     itemType,
+			Init: &IndexExpr{
+				NodeInfo: info,
+				Target:   &IdentExpr{NodeInfo: info, Name: "__for_arr"},
+				Index:    &IdentExpr{NodeInfo: info, Name: "__for_idx"},
+			},
+			IsConst: true,
+		})
+	}
+	loopBodyStmts = append(loopBodyStmts, &AssignStmt{
+		NodeInfo: info,
+		Target:   &IdentExpr{NodeInfo: info, Name: "__for_idx"},
+		Value: &BinaryExpr{
+			NodeInfo: info,
+			Left:     &IdentExpr{NodeInfo: info, Name: "__for_idx"},
+			Op:       "+",
+			Right:    &IntExpr{NodeInfo: info, Value: 1},
+		},
+	})
+	loopBodyStmts = append(loopBodyStmts, body.Stmts...)
+	return &BlockStmt{
+		NodeInfo: info,
+		Stmts: []Stmt{
+			&LetStmt{NodeInfo: info, Name: "__for_arr", Type: arrType, Init: iterExpr, IsConst: true},
+			&LetStmt{
+				NodeInfo: info,
+				Name:     "__for_len",
+				Type:     intType,
+				Init:     &CallExpr{NodeInfo: info, Func: "len", Args: []Expr{&IdentExpr{NodeInfo: info, Name: "__for_arr"}}},
+				IsConst:  true,
+			},
+			&LetStmt{NodeInfo: info, Name: "__for_idx", Type: intType, Init: &IntExpr{NodeInfo: info, Value: 0}},
+			&WhileStmt{
+				NodeInfo: info,
+				Cond: &BinaryExpr{
+					NodeInfo: info,
+					Left:     &IdentExpr{NodeInfo: info, Name: "__for_idx"},
+					Op:       "<",
+					Right:    &IdentExpr{NodeInfo: info, Name: "__for_len"},
+				},
+				Body: &BlockStmt{NodeInfo: body.NodeInfo, Stmts: loopBodyStmts},
+			},
+		},
+	}, nil
 }
 
 func lowerExpr(e ast.Expr) (Expr, error) {
