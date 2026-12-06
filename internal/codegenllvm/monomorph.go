@@ -211,7 +211,7 @@ func (m *monoCtx) rewriteStmt(s ast.Stmt, mapping map[string]ast.Type, env map[s
 	case *ast.AssignStmt:
 		target, _ := m.rewriteExpr(st.Target, mapping, env)
 		expr, _ := m.rewriteExpr(st.Value, mapping, env)
-		return &ast.AssignStmt{Target: target, Value: expr}
+		return &ast.AssignStmt{NodeInfo: st.NodeInfo, Target: target, Op: st.Op, Value: expr}
 	case *ast.ExprStmt:
 		expr, _ := m.rewriteExpr(st.Expr, mapping, env)
 		return &ast.ExprStmt{Expr: expr}
@@ -232,7 +232,11 @@ func (m *monoCtx) rewriteStmt(s ast.Stmt, mapping map[string]ast.Type, env map[s
 	case *ast.WhileStmt:
 		cond, _ := m.rewriteExpr(st.Cond, mapping, env)
 		body := m.rewriteBlock(st.Body, mapping, env)
-		return &ast.WhileStmt{Cond: cond, Body: body}
+		return &ast.WhileStmt{NodeInfo: st.NodeInfo, Cond: cond, Body: body}
+	case *ast.BreakStmt:
+		return &ast.BreakStmt{NodeInfo: st.NodeInfo}
+	case *ast.ContinueStmt:
+		return &ast.ContinueStmt{NodeInfo: st.NodeInfo}
 	case *ast.MatchStmt:
 		subj, _ := m.rewriteExpr(st.Subject, mapping, env)
 		arms := make([]ast.MatchArm, 0, len(st.Arms))

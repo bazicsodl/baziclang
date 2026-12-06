@@ -68,9 +68,10 @@ type Checker struct {
 	bareImports map[string]map[string]bool
 	impls      []ast.ImplDecl
 	scopes     *scopeStack
-	currentFn  ast.Type
-	currentFnDecl *ast.FuncDecl
+	currentFn      ast.Type
+	currentFnDecl  *ast.FuncDecl
 	currentPackage string
+	loopDepth      int
 	mainDecl   *ast.FuncDecl
 	fnTypes    map[string]bool
 }
@@ -411,6 +412,28 @@ func (c *Checker) checkStmt(s ast.Stmt) error {
 		if err != nil {
 			return err
 		}
+		if st.Op != "" {
+			if targetType != rhs {
+				return c.nodeError(st, "operator '%s=' requires matching operands (%s and %s)", st.Op, targetType, rhs)
+			}
+			switch st.Op {
+			case "+":
+				if targetType != ast.TypeInt && targetType != ast.TypeFloat && targetType != ast.TypeString {
+					return c.nodeError(st, "invalid operands for '+=' (%s)", targetType)
+				}
+			case "-", "*", "/":
+				if targetType != ast.TypeInt && targetType != ast.TypeFloat {
+					return c.nodeError(st, "invalid operands for '%s=' (%s)", st.Op, targetType)
+				}
+			case "%":
+				if targetType != ast.TypeInt {
+					return c.nodeError(st, "'%%=' only supports int, got %s", targetType)
+				}
+			default:
+				return c.nodeError(st, "unsupported compound assignment operator '%s='", st.Op)
+			}
+			return nil
+		}
 		if targetType != rhs && targetType != ast.TypeAny {
 			return c.nodeError(st, "cannot assign %s to '%s' (%s)", rhs, formatAssignTargetName(st.Target), targetType)
 		}
@@ -440,7 +463,20 @@ func (c *Checker) checkStmt(s ast.Stmt) error {
 		if cond != ast.TypeBool {
 			return c.nodeError(st.Cond, "while condition must be bool, got %s", cond)
 		}
-		return c.checkBlock(st.Body)
+		c.loopDepth++
+		err = c.checkBlock(st.Body)
+		c.loopDepth--
+		return err
+	case *ast.BreakStmt:
+		if c.loopDepth == 0 {
+			return c.nodeError(st, "'break' is only allowed inside a loop")
+		}
+		return nil
+	case *ast.ContinueStmt:
+		if c.loopDepth == 0 {
+			return c.nodeError(st, "'continue' is only allowed inside a loop")
+		}
+		return nil
 	case *ast.MatchStmt:
 		return c.checkMatchStmt(st)
 	case *ast.ReturnStmt:

@@ -7,10 +7,16 @@ import (
 	baztypes "baziclang/internal/types"
 )
 
+type cfgLoopTarget struct {
+	breakTarget    string
+	continueTarget string
+}
+
 type cfgBuilder struct {
-	order  []*BasicBlock
-	byName map[string]*BasicBlock
-	nextID int
+	order     []*BasicBlock
+	byName    map[string]*BasicBlock
+	nextID    int
+	loopStack []cfgLoopTarget
 }
 
 type cfgBranchResult struct {
@@ -249,7 +255,12 @@ func (b *cfgBuilder) lowerControlStmtInto(current string, stmt Stmt, info stmtCo
 				Then:     bodyBlock.Name,
 				Else:     exitBlock.Name,
 			}
+			b.loopStack = append(b.loopStack, cfgLoopTarget{
+				breakTarget:    exitBlock.Name,
+				continueTarget: condBlock.Name,
+			})
 			bodyEnd, bodyTerminated, err := b.lowerBlockInto(bodyBlock.Name, body)
+			b.loopStack = b.loopStack[:len(b.loopStack)-1]
 			if err != nil {
 				return cfgLowerResult{err: err}
 			}
@@ -295,6 +306,28 @@ func (b *cfgBuilder) lowerControlStmtInto(current string, stmt Stmt, info stmtCo
 		},
 	); ok {
 		return out.next, out.terminated, out.err
+	}
+	switch info.Kind {
+	case "break":
+		if len(b.loopStack) == 0 {
+			return "", false, fmt.Errorf("mir: break outside loop")
+		}
+		target := b.loopStack[len(b.loopStack)-1].breakTarget
+		b.byName[current].Term = &JumpTerminator{
+			NodeInfo: NodeInfo{Range: stmt.Span()},
+			Target:   target,
+		}
+		return current, true, nil
+	case "continue":
+		if len(b.loopStack) == 0 {
+			return "", false, fmt.Errorf("mir: continue outside loop")
+		}
+		target := b.loopStack[len(b.loopStack)-1].continueTarget
+		b.byName[current].Term = &JumpTerminator{
+			NodeInfo: NodeInfo{Range: stmt.Span()},
+			Target:   target,
+		}
+		return current, true, nil
 	}
 	return "", false, fmt.Errorf("mir: unsupported cfg lowering statement %T", stmt)
 }

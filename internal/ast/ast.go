@@ -194,6 +194,7 @@ func (*LetStmt) stmt() {}
 type AssignStmt struct {
 	NodeInfo
 	Target Expr
+	Op     string
 	Value  Expr
 }
 
@@ -218,6 +219,20 @@ type WhileStmt struct {
 
 func (*WhileStmt) node() {}
 func (*WhileStmt) stmt() {}
+
+type BreakStmt struct {
+	NodeInfo
+}
+
+func (*BreakStmt) node() {}
+func (*BreakStmt) stmt() {}
+
+type ContinueStmt struct {
+	NodeInfo
+}
+
+func (*ContinueStmt) node() {}
+func (*ContinueStmt) stmt() {}
 
 type MatchArm struct {
 	Range   source.Span

@@ -460,3 +460,72 @@ fn test_assert_helpers(): void {
     assert(true)
     assert_msg(true, "ok")
 }
+
+
+fn test_while_break(): bool {
+    let i = 0
+    let sum = 0
+    while (i < 10) {
+        if (i == 5) {
+            break
+        }
+        sum += i
+        i += 1
+    }
+    return ((i == 5) && (sum == 10))
+}
+
+
+fn test_while_continue(): bool {
+    let i = 0
+    let sum = 0
+    while (i < 6) {
+        i += 1
+        if ((i % 2) == 0) {
+            continue
+        }
+        sum += i
+    }
+    return (sum == 9)
+}
+
+
+fn test_nested_while_break_continue(): bool {
+    let outer = 0
+    let total = 0
+    while (outer < 4) {
+        outer += 1
+        let inner = 0
+        while (inner < 5) {
+            inner += 1
+            if (inner == 2) {
+                continue
+            }
+            if (inner == 4) {
+                break
+            }
+            total += inner
+        }
+    }
+    return (total == 16)
+}
+
+
+struct Counter {
+    value: int
+}
+
+
+fn test_compound_assignments(): bool {
+    let x = 10
+    x += 5
+    x -= 3
+    x *= 2
+    x /= 4
+    x %= 4
+    let s = "ba"
+    s += "zic"
+    let c = Counter { value: 3 }
+    c.value += 4
+    return (((x == 2) && (s == "bazic")) && (c.value == 7))
+}

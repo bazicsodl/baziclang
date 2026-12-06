@@ -126,6 +126,12 @@ func toHIRStmt(s Stmt) hir.Stmt {
 		); ok {
 			return out.stmt
 		}
+		switch info.Kind {
+		case "break":
+			return &hir.BreakStmt{NodeInfo: hir.NodeInfo{Range: s.Span()}}
+		case "continue":
+			return &hir.ContinueStmt{NodeInfo: hir.NodeInfo{Range: s.Span()}}
+		}
 	}
 	panic(fmt.Sprintf("mir: unsupported HIR adapter statement %T", s))
 }
@@ -233,6 +239,12 @@ func toASTStmt(s Stmt) ast.Stmt {
 			},
 		); ok {
 			return out.stmt
+		}
+		switch info.Kind {
+		case "break":
+			return &ast.BreakStmt{NodeInfo: ast.NodeInfo{Range: s.Span()}}
+		case "continue":
+			return &ast.ContinueStmt{NodeInfo: ast.NodeInfo{Range: s.Span()}}
 		}
 	}
 	panic(fmt.Sprintf("mir: unsupported AST adapter statement %T", s))

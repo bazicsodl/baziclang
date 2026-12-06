@@ -31,6 +31,8 @@ const (
 	KwIf        TokenKind = "if"
 	KwElse      TokenKind = "else"
 	KwWhile     TokenKind = "while"
+	KwBreak     TokenKind = "break"
+	KwContinue  TokenKind = "continue"
 	KwMatch     TokenKind = "match"
 	KwReturn    TokenKind = "return"
 	KwTrue      TokenKind = "true"
@@ -49,10 +51,15 @@ const (
 	Dot       TokenKind = "."
 
 	Plus      TokenKind = "+"
+	PlusEq    TokenKind = "+="
 	Minus     TokenKind = "-"
+	MinusEq   TokenKind = "-="
 	Star      TokenKind = "*"
+	StarEq    TokenKind = "*="
 	Slash     TokenKind = "/"
+	SlashEq   TokenKind = "/="
 	Percent   TokenKind = "%"
+	PercentEq TokenKind = "%="
 	Bang      TokenKind = "!"
 	Equal     TokenKind = "="
 	EqEq      TokenKind = "=="
@@ -202,24 +209,49 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 			l.last = Dot
 		case '+':
 			l.advance()
-			tokens = append(tokens, l.newToken(Plus, "+", startOffset, startLine, startCol))
-			l.last = Plus
+			if l.match('=') {
+				tokens = append(tokens, l.newToken(PlusEq, "+=", startOffset, startLine, startCol))
+				l.last = PlusEq
+			} else {
+				tokens = append(tokens, l.newToken(Plus, "+", startOffset, startLine, startCol))
+				l.last = Plus
+			}
 		case '-':
 			l.advance()
-			tokens = append(tokens, l.newToken(Minus, "-", startOffset, startLine, startCol))
-			l.last = Minus
+			if l.match('=') {
+				tokens = append(tokens, l.newToken(MinusEq, "-=", startOffset, startLine, startCol))
+				l.last = MinusEq
+			} else {
+				tokens = append(tokens, l.newToken(Minus, "-", startOffset, startLine, startCol))
+				l.last = Minus
+			}
 		case '*':
 			l.advance()
-			tokens = append(tokens, l.newToken(Star, "*", startOffset, startLine, startCol))
-			l.last = Star
+			if l.match('=') {
+				tokens = append(tokens, l.newToken(StarEq, "*=", startOffset, startLine, startCol))
+				l.last = StarEq
+			} else {
+				tokens = append(tokens, l.newToken(Star, "*", startOffset, startLine, startCol))
+				l.last = Star
+			}
 		case '%':
 			l.advance()
-			tokens = append(tokens, l.newToken(Percent, "%", startOffset, startLine, startCol))
-			l.last = Percent
+			if l.match('=') {
+				tokens = append(tokens, l.newToken(PercentEq, "%=", startOffset, startLine, startCol))
+				l.last = PercentEq
+			} else {
+				tokens = append(tokens, l.newToken(Percent, "%", startOffset, startLine, startCol))
+				l.last = Percent
+			}
 		case '/':
 			l.advance()
-			tokens = append(tokens, l.newToken(Slash, "/", startOffset, startLine, startCol))
-			l.last = Slash
+			if l.match('=') {
+				tokens = append(tokens, l.newToken(SlashEq, "/=", startOffset, startLine, startCol))
+				l.last = SlashEq
+			} else {
+				tokens = append(tokens, l.newToken(Slash, "/", startOffset, startLine, startCol))
+				l.last = Slash
+			}
 		case '!':
 			l.advance()
 			if l.match('=') {
@@ -311,6 +343,10 @@ func keywordOrIdent(s string) TokenKind {
 		return KwElse
 	case "while":
 		return KwWhile
+	case "break":
+		return KwBreak
+	case "continue":
+		return KwContinue
 	case "match":
 		return KwMatch
 	case "return":
@@ -392,7 +428,7 @@ func (l *Lexer) canInsertSemicolon() bool {
 		return false
 	}
 	switch l.last {
-	case Ident, Int, Float, String, KwTrue, KwFalse, KwNil, RParen, RBracket, RBrace, KwReturn:
+	case Ident, Int, Float, String, KwTrue, KwFalse, KwNil, RParen, RBracket, RBrace, KwReturn, KwBreak, KwContinue:
 		return true
 	default:
 		return false

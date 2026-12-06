@@ -128,6 +128,18 @@ func lowerStmt(s ast.Stmt) (Stmt, error) {
 		if err != nil {
 			return nil, err
 		}
+		if st.Op != "" {
+			lhs, err := lowerExpr(st.Target)
+			if err != nil {
+				return nil, err
+			}
+			value = &BinaryExpr{
+				NodeInfo: NodeInfo{Range: st.Span()},
+				Left:     lhs,
+				Op:       st.Op,
+				Right:    value,
+			}
+		}
 		return &AssignStmt{NodeInfo: NodeInfo{Range: st.Span()}, Target: target, Value: value}, nil
 	case *ast.IfStmt:
 		cond, err := lowerExpr(st.Cond)
@@ -153,6 +165,10 @@ func lowerStmt(s ast.Stmt) (Stmt, error) {
 			return nil, err
 		}
 		return &WhileStmt{NodeInfo: NodeInfo{Range: st.Span()}, Cond: cond, Body: body}, nil
+	case *ast.BreakStmt:
+		return &BreakStmt{NodeInfo: NodeInfo{Range: st.Span()}}, nil
+	case *ast.ContinueStmt:
+		return &ContinueStmt{NodeInfo: NodeInfo{Range: st.Span()}}, nil
 	case *ast.MatchStmt:
 		subject, err := lowerExpr(st.Subject)
 		if err != nil {

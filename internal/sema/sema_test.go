@@ -1,6 +1,7 @@
 package sema
 
 import (
+	"strings"
 	"testing"
 
 	"baziclang/internal/ast"
@@ -172,6 +173,32 @@ func TestValueRegistryDoesNotResolveImportedFunctionWithoutBareImportBinding(t *
 	_, status := c.resolveFunction("helper")
 	if status != typeLookupMissing {
 		t.Fatalf("expected missing imported function without bare binding, got status %v", status)
+	}
+}
+
+func TestBreakAndContinueOutsideLoopRejected(t *testing.T) {
+	for _, kw := range []string{"break", "continue"} {
+		src := "fn main(): void {\n    " + kw + "\n}\n"
+		prog := parseProgramForSema(t, src)
+		err := New().Check(prog)
+		if err == nil || !strings.Contains(err.Error(), "only allowed inside a loop") {
+			t.Fatalf("expected loop-only error for %s, got: %v", kw, err)
+		}
+	}
+}
+
+func TestCompoundAssignmentValidation(t *testing.T) {
+	constSrc := "fn main(): void {\n    const x = 1\n    x += 2\n}\n"
+	if err := New().Check(parseProgramForSema(t, constSrc)); err == nil || !strings.Contains(err.Error(), "cannot assign to const") {
+		t.Fatalf("expected const assignment error, got: %v", err)
+	}
+	badModSrc := "fn main(): void {\n    let x = 1.5\n    x %= 0.5\n}\n"
+	if err := New().Check(parseProgramForSema(t, badModSrc)); err == nil || !strings.Contains(err.Error(), "only supports int") {
+		t.Fatalf("expected modulo float error, got: %v", err)
+	}
+	mismatchSrc := "fn main(): void {\n    let x = 1\n    x += \"a\"\n}\n"
+	if err := New().Check(parseProgramForSema(t, mismatchSrc)); err == nil || !strings.Contains(err.Error(), "matching operands") {
+		t.Fatalf("expected operand mismatch error, got: %v", err)
 	}
 }
 

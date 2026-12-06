@@ -90,6 +90,22 @@ func (s *ReturnStmt) setStmtControlInfo(info stmtControlInfo) bool {
 	return true
 }
 
+func (s *BreakStmt) stmtControlInfo() stmtControlInfo {
+	return stmtControlInfo{Kind: "break"}
+}
+
+func (s *BreakStmt) setStmtControlInfo(info stmtControlInfo) bool {
+	return info.Kind == "break"
+}
+
+func (s *ContinueStmt) stmtControlInfo() stmtControlInfo {
+	return stmtControlInfo{Kind: "continue"}
+}
+
+func (s *ContinueStmt) setStmtControlInfo(info stmtControlInfo) bool {
+	return info.Kind == "continue"
+}
+
 func (s *Block) stmtAlwaysReturns() bool {
 	return blockAlwaysReturns(s)
 }

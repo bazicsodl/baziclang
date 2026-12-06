@@ -293,6 +293,9 @@ func validateStmt(ctx *typeContext, s Stmt, ret baztypes.Type) error {
 		); ok {
 			return out
 		}
+		if info.Kind == "break" || info.Kind == "continue" {
+			return nil
+		}
 	}
 	return fmt.Errorf("mir: unsupported statement %T", s)
 }
@@ -485,6 +488,10 @@ func lowerStmt(s hir.Stmt) (Stmt, error) {
 			return nil, err
 		}
 		return &WhileStmt{NodeInfo: NodeInfo{Range: st.Span()}, Cond: cond, Body: body}, nil
+	case *hir.BreakStmt:
+		return &BreakStmt{NodeInfo: NodeInfo{Range: st.Span()}}, nil
+	case *hir.ContinueStmt:
+		return &ContinueStmt{NodeInfo: NodeInfo{Range: st.Span()}}, nil
 	case *hir.MatchStmt:
 		subject, err := lowerExpr(st.Subject)
 		if err != nil {

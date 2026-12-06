@@ -400,6 +400,16 @@ func (p *Parser) parseStmt() (ast.Stmt, error) {
 	if p.match(lexer.KwWhile) {
 		return p.parseWhileStmt()
 	}
+	if p.match(lexer.KwBreak) {
+		tok := p.previous()
+		p.optionalSemicolons()
+		return &ast.BreakStmt{NodeInfo: ast.NodeInfo{Range: tok.Span}}, nil
+	}
+	if p.match(lexer.KwContinue) {
+		tok := p.previous()
+		p.optionalSemicolons()
+		return &ast.ContinueStmt{NodeInfo: ast.NodeInfo{Range: tok.Span}}, nil
+	}
 	if p.match(lexer.KwMatch) {
 		return p.parseMatchStmt()
 	}
@@ -456,8 +466,9 @@ func (p *Parser) parseAssignStmt() (ast.Stmt, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := p.consume(lexer.Equal, "expected '=' in assignment"); err != nil {
-		return nil, err
+	op, ok := p.matchAssignOp()
+	if !ok {
+		return nil, p.errorAtCurrent("expected '=' in assignment")
 	}
 	value, err := p.parseExpr()
 	if err != nil {
@@ -467,8 +478,28 @@ func (p *Parser) parseAssignStmt() (ast.Stmt, error) {
 	return &ast.AssignStmt{
 		NodeInfo: ast.NodeInfo{Range: source.Join(target.Span(), value.Span())},
 		Target:   target,
+		Op:       op,
 		Value:    value,
 	}, nil
+}
+
+func (p *Parser) matchAssignOp() (string, bool) {
+	switch {
+	case p.match(lexer.Equal):
+		return "", true
+	case p.match(lexer.PlusEq):
+		return "+", true
+	case p.match(lexer.MinusEq):
+		return "-", true
+	case p.match(lexer.StarEq):
+		return "*", true
+	case p.match(lexer.SlashEq):
+		return "/", true
+	case p.match(lexer.PercentEq):
+		return "%", true
+	default:
+		return "", false
+	}
 }
 
 func (p *Parser) parseAssignTarget() (ast.Expr, error) {
@@ -1177,7 +1208,16 @@ func (p *Parser) isAssignStart() bool {
 	if i >= len(p.tokens) {
 		return false
 	}
-	return p.tokens[i].Kind == lexer.Equal
+	return isAssignOpToken(p.tokens[i].Kind)
+}
+
+func isAssignOpToken(kind lexer.TokenKind) bool {
+	switch kind {
+	case lexer.Equal, lexer.PlusEq, lexer.MinusEq, lexer.StarEq, lexer.SlashEq, lexer.PercentEq:
+		return true
+	default:
+		return false
+	}
 }
 
 func blockSpan(thenBlock, elseBlock *ast.BlockStmt) source.Span {

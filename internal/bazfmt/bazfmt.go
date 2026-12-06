@@ -214,7 +214,11 @@ func writeStmt(b *strings.Builder, s ast.Stmt, indent int) error {
 		if err != nil {
 			return err
 		}
-		indentWrite(b, indent, fmt.Sprintf("%s = %s", target, rhs))
+		if st.Op != "" {
+			indentWrite(b, indent, fmt.Sprintf("%s %s= %s", target, st.Op, rhs))
+		} else {
+			indentWrite(b, indent, fmt.Sprintf("%s = %s", target, rhs))
+		}
 	case *ast.ExprStmt:
 		e, err := formatExpr(st.Expr)
 		if err != nil {
@@ -265,6 +269,10 @@ func writeStmt(b *strings.Builder, s ast.Stmt, indent int) error {
 			}
 		}
 		indentWrite(b, indent, "}")
+	case *ast.BreakStmt:
+		indentWrite(b, indent, "break")
+	case *ast.ContinueStmt:
+		indentWrite(b, indent, "continue")
 	case *ast.MatchStmt:
 		subject, err := formatExpr(st.Subject)
 		if err != nil {

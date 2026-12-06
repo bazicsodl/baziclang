@@ -8,7 +8,9 @@ type KeywordSpec struct {
 
 var keywordSpecs = []KeywordSpec{
 	{Name: "as", Hover: "Import alias binding.", CompletionKind: 14},
+	{Name: "break", Hover: "Exit the enclosing loop immediately.", CompletionKind: 14},
 	{Name: "const", Hover: "Immutable local or global binding.", CompletionKind: 14},
+	{Name: "continue", Hover: "Skip to the next iteration of the enclosing loop.", CompletionKind: 14},
 	{Name: "else", Hover: "Alternate branch for a preceding if.", CompletionKind: 14},
 	{Name: "enum", Hover: "Enum declaration.", CompletionKind: 14},
 	{Name: "false", Hover: "Boolean literal.", CompletionKind: 12},
