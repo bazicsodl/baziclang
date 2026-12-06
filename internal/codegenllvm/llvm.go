@@ -630,6 +630,10 @@ func GenerateLLVMIR(p *ast.Program) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return GenerateLLVMIRFromMIR(mp)
+}
+
+func GenerateLLVMIRFromMIR(mp *mir.Program) (string, error) {
 	plan := buildLLVMProgramPlan(mp)
 	prelude, err := plan.renderPrelude()
 	if err != nil {

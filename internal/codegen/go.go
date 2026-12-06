@@ -24,6 +24,10 @@ func GenerateGo(p *ast.Program) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return GenerateGoFromMIR(mp)
+}
+
+func GenerateGoFromMIR(mp *mir.Program) (string, error) {
 	renderer := goProgramRenderer{plan: backendmeta.CollectGoProgramPlan(mp, os.Getenv("BAZIC_TARGET"))}
 	return renderer.render()
 }

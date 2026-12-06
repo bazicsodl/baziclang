@@ -44,34 +44,43 @@ func CompileToGo(src string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := mir.Lower(hp); err != nil {
-		return "", err
-	}
-	return codegen.GenerateGo(prog)
-}
-
-func CompileEntryToGo(entry string) (string, error) {
-	merged, err := loadEntryProgram(entry)
+	mp, err := mir.Lower(hp)
 	if err != nil {
 		return "", err
 	}
-	return codegen.GenerateGo(merged)
+	return codegen.GenerateGoFromMIR(mp)
+}
+
+func CompileEntryToGo(entry string) (string, error) {
+	merged, err := loadCheckedEntryProgram(entry)
+	if err != nil {
+		return "", err
+	}
+	mp, err := lowerCheckedProgramToMIR(merged)
+	if err != nil {
+		return "", err
+	}
+	return codegen.GenerateGoFromMIR(mp)
 }
 
 func CheckEntry(entry string) error {
-	_, err := loadEntryProgram(entry)
+	merged, err := loadCheckedEntryProgram(entry)
+	if err != nil {
+		return err
+	}
+	_, err = lowerCheckedProgramToMIR(merged)
 	return err
 }
 
 func CompileEntryToLLVM(entry string) (string, error) {
-	merged, err := loadEntryProgram(entry)
+	merged, err := loadCheckedEntryProgram(entry)
 	if err != nil {
 		return "", err
 	}
 	return codegenllvm.GenerateLLVMIR(merged)
 }
 
-func loadEntryProgram(entry string) (*ast.Program, error) {
+func loadCheckedEntryProgram(entry string) (*ast.Program, error) {
 	entryAbs, err := filepath.Abs(entry)
 	if err != nil {
 		return nil, err
@@ -100,14 +109,19 @@ func loadEntryProgram(entry string) (*ast.Program, error) {
 	if err := sema.New().Check(merged); err != nil {
 		return nil, renderProgramError(err)
 	}
+	return merged, nil
+}
+
+func lowerCheckedProgramToMIR(merged *ast.Program) (*mir.Program, error) {
 	hp, err := hir.Lower(merged)
 	if err != nil {
 		return nil, renderProgramError(err)
 	}
-	if _, err := mir.Lower(hp); err != nil {
+	mp, err := mir.Lower(hp)
+	if err != nil {
 		return nil, renderProgramError(err)
 	}
-	return merged, nil
+	return mp, nil
 }
 
 func Build(opts BuildOptions) error {
