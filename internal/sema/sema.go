@@ -50,6 +50,12 @@ type EnumSig struct {
 	InternalName string
 }
 
+type closureFrame struct {
+	baseScopeDepth int
+	captures       []ast.CaptureVar
+	captureSet     map[string]ast.Type
+}
+
 type Checker struct {
 	functions  map[string]FuncSig
 	packageFunctions map[string]map[string]FuncSig
@@ -72,8 +78,9 @@ type Checker struct {
 	currentFnDecl  *ast.FuncDecl
 	currentPackage string
 	loopDepth      int
-	mainDecl   *ast.FuncDecl
-	fnTypes    map[string]bool
+	closureStack   []*closureFrame
+	mainDecl       *ast.FuncDecl
+	fnTypes        map[string]bool
 }
 
 type GlobalSymbol struct {
@@ -422,6 +429,9 @@ func (c *Checker) checkStmt(s ast.Stmt) error {
 			if _, isConst, ok := c.resolveVar(root, false); ok && isConst {
 				return c.nodeError(st, "cannot assign to const '%s'", root)
 			}
+			if c.isCapturedOuterLocal(root) {
+				return c.nodeError(st, "cannot assign to captured variable '%s' inside closure", root)
+			}
 		}
 		rhs, err := c.exprTypeWithExpected(st.Value, targetType)
 		if err != nil {
@@ -675,6 +685,23 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 			}
 			return t, nil
 		}
+		if sig, status := c.resolveFunction(ex.Name); status == typeLookupFound {
+			if len(sig.TypeParams) > 0 {
+				return ast.TypeInvalid, c.nodeError(ex, "generic function '%s' cannot be used as a first-class value", ex.Name)
+			}
+			if isBuiltinFuncName(ex.Name) {
+				return ast.TypeInvalid, c.nodeError(ex, "builtin function '%s' cannot be used directly as a value; wrap it in a closure", ex.Name)
+			}
+			params := make([]ast.Type, 0, len(sig.Params))
+			for _, pt := range sig.Params {
+				params = append(params, structuredTypeToAST(pt))
+			}
+			fnType := baztypes.Func(params, structuredTypeToAST(sig.Ret))
+			ex.IsFuncRef = true
+			ex.Resolved = firstNonEmpty(sig.InternalName, ex.Name)
+			ex.FuncType = fnType
+			return fnType, nil
+		}
 		return ast.TypeInvalid, c.nodeError(ex, "unknown identifier '%s'%s", ex.Name, c.suggestVisibleName(ex.Name))
 	case *ast.StructLitExpr:
 		canonType, err := c.canonicalizeTypeRef(ast.Type(ex.TypeName), c.fnTypes, false)
@@ -820,6 +847,9 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 			if baztypes.IsArray(l) {
 				return ast.TypeInvalid, c.nodeError(ex, "arrays cannot be compared directly with '%s'", ex.Op)
 			}
+			if baztypes.IsFunc(l) {
+				return ast.TypeInvalid, c.nodeError(ex, "functions cannot be compared directly with '%s'", ex.Op)
+			}
 			return ast.TypeBool, nil
 		case "<", "<=", ">", ">=":
 			if l != r || (l != ast.TypeInt && l != ast.TypeFloat && l != ast.TypeString) {
@@ -834,6 +864,13 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 		}
 		return ast.TypeInvalid, c.nodeError(ex, "unsupported operator '%s'", ex.Op)
 	case *ast.CallExpr:
+		if ex.CalleeExpr != nil {
+			calleeType, err := c.exprType(ex.CalleeExpr)
+			if err != nil {
+				return ast.TypeInvalid, err
+			}
+			return c.checkIndirectCallWithType(ex, calleeType)
+		}
 		if ex.Receiver != nil {
 			if pkg, ok := ex.Receiver.(*ast.IdentExpr); ok {
 				if _, imported := c.resolveImportedPackage(pkg.Name); imported {
@@ -859,6 +896,16 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 			receiverType, err := c.exprType(ex.Receiver)
 			if err != nil {
 				return ast.TypeInvalid, err
+			}
+			if fieldType, ok := c.lookupStructFieldType(receiverType, ex.Method); ok && baztypes.IsFunc(fieldType) {
+				ex.CalleeExpr = &ast.FieldAccessExpr{
+					NodeInfo: ex.NodeInfo,
+					Object:   ex.Receiver,
+					Field:    ex.Method,
+				}
+				ex.Receiver = nil
+				ex.Method = ""
+				return c.checkIndirectCallWithType(ex, fieldType)
 			}
 			base, _, ok := splitGenericType(string(receiverType))
 			if !ok {
@@ -890,6 +937,18 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 				return ast.TypeInt, nil
 			}
 			return ast.TypeInvalid, c.nodeError(ex.Args[0], "len expects string or array, got %s", argType)
+		}
+		if varType, ok := c.resolve(ex.Callee, true); ok {
+			if !baztypes.IsFunc(varType) {
+				return ast.TypeInvalid, c.nodeError(ex, "cannot call non-function variable '%s' of type %s", ex.Callee, varType)
+			}
+			ident := &ast.IdentExpr{NodeInfo: ex.NodeInfo, Name: ex.Callee}
+			if g, status := c.resolveGlobalSymbol(ex.Callee); status == typeLookupFound && g.InternalName != "" {
+				ident.Resolved = g.InternalName
+			}
+			ex.CalleeExpr = ident
+			ex.Callee = ""
+			return c.checkIndirectCallWithType(ex, varType)
 		}
 		sig, status := c.resolveFunction(ex.Callee)
 		if status == typeLookupAmbiguous {
@@ -948,6 +1007,8 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 			return ast.TypeInvalid, c.nodeError(ex.Index, "array index must be int, got %s", idxType)
 		}
 		return elemType, nil
+	case *ast.FuncLitExpr:
+		return c.checkFuncLitExpr(ex)
 	case *ast.MatchExpr:
 		enumName, enumSig, err := c.resolveMatchSubjectEnum(ex.Subject)
 		if err != nil {
@@ -1288,6 +1349,24 @@ func (c *Checker) canonicalizeTypeRef(t ast.Type, typeParams map[string]bool, al
 				return "", err
 			}
 			return baztypes.Array(canonElem), nil
+		}
+		if base == "Fn" {
+			if len(args) < 1 {
+				return "", fmt.Errorf("type error: invalid function type")
+			}
+			canonRet, err := c.canonicalizeTypeRef(ast.Type(args[0]), typeParams, true)
+			if err != nil {
+				return "", err
+			}
+			canonParams := make([]ast.Type, 0, len(args)-1)
+			for _, a := range args[1:] {
+				cp, err := c.canonicalizeTypeRef(ast.Type(a), typeParams, false)
+				if err != nil {
+					return "", err
+				}
+				canonParams = append(canonParams, cp)
+			}
+			return baztypes.Func(canonParams, canonRet), nil
 		}
 		if alias, target, qualified := splitQualifiedTypeBase(base); qualified {
 			sig, found := c.resolveQualifiedStruct(alias, target)
@@ -2266,13 +2345,159 @@ func (c *Checker) resolve(name string, markUsed bool) (ast.Type, bool) {
 }
 
 func (c *Checker) resolveVar(name string, markUsed bool) (ast.Type, bool, bool) {
-	if t, isConst, ok := c.scopes.resolve(name, markUsed); ok {
+	if t, isConst, depth, ok := c.scopes.resolveWithDepth(name, markUsed); ok {
+		if markUsed && len(c.closureStack) > 0 {
+			for i := len(c.closureStack) - 1; i >= 0; i-- {
+				frame := c.closureStack[i]
+				if depth < frame.baseScopeDepth {
+					if _, exists := frame.captureSet[name]; !exists {
+						frame.captureSet[name] = t
+						frame.captures = append(frame.captures, ast.CaptureVar{Name: name, Type: t})
+					}
+				}
+			}
+		}
 		return t, isConst, true
 	}
 	if g, status := c.resolveGlobalSymbol(name); status == typeLookupFound {
 		return g.Type, g.Const, true
 	}
 	return ast.TypeInvalid, false, false
+}
+
+func (c *Checker) isCapturedOuterLocal(name string) bool {
+	if len(c.closureStack) == 0 {
+		return false
+	}
+	_, _, depth, ok := c.scopes.resolveWithDepth(name, false)
+	if !ok {
+		return false
+	}
+	top := c.closureStack[len(c.closureStack)-1]
+	return depth < top.baseScopeDepth
+}
+
+func isBuiltinFuncName(name string) bool {
+	if name == "push" {
+		return true
+	}
+	for _, fn := range intrinsics.FunctionSpecs(nil) {
+		if fn.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Checker) lookupStructFieldType(objType ast.Type, field string) (ast.Type, bool) {
+	base, args, _ := splitGenericType(string(objType))
+	if base == "" {
+		base = string(objType)
+	}
+	sig, status := c.resolveStruct(base)
+	if status != typeLookupFound {
+		return ast.TypeInvalid, false
+	}
+	mapping, err := bindTypeParams(sig.TypeParams, args)
+	if err != nil {
+		return ast.TypeInvalid, false
+	}
+	rawField, ok := sig.Fields[field]
+	if !ok {
+		return ast.TypeInvalid, false
+	}
+	return substType(structuredTypeToAST(rawField), mapping), true
+}
+
+func (c *Checker) checkIndirectCallWithType(ex *ast.CallExpr, calleeType ast.Type) (ast.Type, error) {
+	params, ret, ok := baztypes.FuncParts(calleeType)
+	if !ok {
+		return ast.TypeInvalid, c.nodeError(ex, "cannot call non-function value of type %s", calleeType)
+	}
+	if len(ex.Args) != len(params) {
+		return ast.TypeInvalid, c.nodeError(ex, "function value expects %d args, got %d", len(params), len(ex.Args))
+	}
+	for i, arg := range ex.Args {
+		at, err := c.exprTypeWithExpected(arg, params[i])
+		if err != nil {
+			return ast.TypeInvalid, err
+		}
+		if params[i] != ast.TypeAny && at != params[i] {
+			return ast.TypeInvalid, c.nodeError(arg, "arg %d to function value expected %s got %s", i+1, params[i], at)
+		}
+	}
+	ex.ReturnType = ret
+	return ret, nil
+}
+
+func (c *Checker) checkFuncLitExpr(ex *ast.FuncLitExpr) (ast.Type, error) {
+	paramTypes := make([]ast.Type, 0, len(ex.Params))
+	for i := range ex.Params {
+		p := &ex.Params[i]
+		canon, err := c.canonicalizeTypeRef(p.Type, c.fnTypes, false)
+		if err != nil {
+			return ast.TypeInvalid, c.nodeError(ex, "%s", err.Error())
+		}
+		p.Type = canon
+		paramTypes = append(paramTypes, canon)
+	}
+	retType := ex.ReturnType
+	if retType == "" || retType == ast.TypeInvalid {
+		retType = ast.TypeVoid
+	}
+	canonRet, err := c.canonicalizeTypeRef(retType, c.fnTypes, true)
+	if err != nil {
+		return ast.TypeInvalid, c.nodeError(ex, "%s", err.Error())
+	}
+	ex.ReturnType = canonRet
+
+	frame := &closureFrame{
+		baseScopeDepth: c.scopes.depth(),
+		captureSet:     map[string]ast.Type{},
+	}
+	c.closureStack = append(c.closureStack, frame)
+	prevFn := c.currentFn
+	prevLoopDepth := c.loopDepth
+	c.currentFn = canonRet
+	c.loopDepth = 0
+
+	c.pushScope()
+	for _, p := range ex.Params {
+		if err := c.declare(p.Name, p.Type, false, p.Range); err != nil {
+			_ = c.popScope()
+			c.currentFn = prevFn
+			c.loopDepth = prevLoopDepth
+			c.closureStack = c.closureStack[:len(c.closureStack)-1]
+			return ast.TypeInvalid, err
+		}
+	}
+	for _, st := range ex.Body.Stmts {
+		if err := c.checkStmt(st); err != nil {
+			_ = c.popScope()
+			c.currentFn = prevFn
+			c.loopDepth = prevLoopDepth
+			c.closureStack = c.closureStack[:len(c.closureStack)-1]
+			return ast.TypeInvalid, err
+		}
+	}
+	if canonRet != ast.TypeVoid && !blockAlwaysReturns(ex.Body) {
+		_ = c.popScope()
+		c.currentFn = prevFn
+		c.loopDepth = prevLoopDepth
+		c.closureStack = c.closureStack[:len(c.closureStack)-1]
+		return ast.TypeInvalid, c.nodeError(ex, "closure missing return on some control paths")
+	}
+	if err := c.popScope(); err != nil {
+		c.currentFn = prevFn
+		c.loopDepth = prevLoopDepth
+		c.closureStack = c.closureStack[:len(c.closureStack)-1]
+		return ast.TypeInvalid, err
+	}
+	c.currentFn = prevFn
+	c.loopDepth = prevLoopDepth
+	c.closureStack = c.closureStack[:len(c.closureStack)-1]
+	ex.Captures = frame.captures
+	return baztypes.Func(paramTypes, canonRet), nil
 }
 
 func (c *Checker) pushScope() { c.scopes.push() }

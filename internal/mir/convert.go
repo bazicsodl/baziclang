@@ -178,6 +178,10 @@ func toHIRExpr(e Expr) hir.Expr {
 			}
 		})
 		return &hir.MatchExpr{NodeInfo: hir.NodeInfo{Range: ex.Span()}, Subject: toHIRExpr(ex.Subject), Arms: arms, Type: ex.Type}
+	case *IndirectCallExpr:
+		return &hir.IndirectCallExpr{NodeInfo: hir.NodeInfo{Range: ex.Span()}, Callee: toHIRExpr(ex.Callee), Args: mapSlice(ex.Args, toHIRExpr), ReturnType: ex.ReturnType}
+	case *FuncRefExpr:
+		return &hir.FuncRefExpr{NodeInfo: hir.NodeInfo{Range: ex.Span()}, Name: ex.Name, Type: ex.Type}
 	default:
 		panic(fmt.Sprintf("mir: unsupported HIR adapter expression %T", e))
 	}
@@ -301,6 +305,10 @@ func toASTExpr(e Expr) ast.Expr {
 			Arms:         arms,
 			ResolvedType: baztypes.ToAST(ex.Type),
 		}
+	case *IndirectCallExpr:
+		return &ast.CallExpr{NodeInfo: ast.NodeInfo{Range: ex.Span()}, CalleeExpr: toASTExpr(ex.Callee), Args: mapSlice(ex.Args, toASTExpr), ReturnType: baztypes.ToAST(ex.ReturnType)}
+	case *FuncRefExpr:
+		return &ast.IdentExpr{NodeInfo: ast.NodeInfo{Range: ex.Span()}, Name: ex.Name, IsFuncRef: true, FuncType: baztypes.ToAST(ex.Type)}
 	default:
 		panic(fmt.Sprintf("mir: unsupported AST adapter expression %T", e))
 	}

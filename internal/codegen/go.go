@@ -425,7 +425,10 @@ func (r goFuncRenderer) renderSignature() string {
 		b.WriteString("]")
 	}
 	b.WriteString("(")
-	for i, p := range r.plan.fn.Params {
+	allParams := make([]mir.Param, 0, len(r.plan.fn.ClosureCaptures)+len(r.plan.fn.Params))
+	allParams = append(allParams, r.plan.fn.ClosureCaptures...)
+	allParams = append(allParams, r.plan.fn.Params...)
+	for i, p := range allParams {
 		if i > 0 {
 			b.WriteString(", ")
 		}
@@ -1151,6 +1154,24 @@ func (p goExprRenderPlan) render() (string, error) {
 		return fmt.Sprintf("%s[%s]", target, idx), nil
 	case *mir.MatchExpr:
 		return genMatchExprMIRParts(ex.Subject, ex.Arms, ex.Type)
+	case *mir.FuncRefExpr:
+		return ex.Name, nil
+	case *mir.IndirectCallExpr:
+		callee, err := genExprMIR(ex.Callee)
+		if err != nil {
+			return "", err
+		}
+		args := make([]string, 0, len(ex.Args))
+		for _, a := range ex.Args {
+			s, err := genExprMIR(a)
+			if err != nil {
+				return "", err
+			}
+			args = append(args, s)
+		}
+		return fmt.Sprintf("(%s)(%s)", callee, strings.Join(args, ", ")), nil
+	case *mir.ClosureExpr:
+		return genClosureExprMIR(ex)
 	default:
 		return "", fmt.Errorf("codegen: unsupported mir expression")
 	}
@@ -1191,6 +1212,62 @@ func (p goAssignTargetPlan) render() (string, error) {
 	}
 }
 
+func genClosureExprMIR(ex *mir.ClosureExpr) (string, error) {
+	fnRef := ex.FuncName
+	if len(ex.TypeArgs) > 0 {
+		targs := make([]string, 0, len(ex.TypeArgs))
+		for _, ta := range ex.TypeArgs {
+			targs = append(targs, mapHIRType(ta))
+		}
+		fnRef = fmt.Sprintf("%s[%s]", fnRef, strings.Join(targs, ", "))
+	}
+	if len(ex.Captures) == 0 {
+		return fnRef, nil
+	}
+	paramTypes, retType, ok := baztypes.FuncParts(baztypes.ToAST(ex.Type))
+	if !ok {
+		return "", fmt.Errorf("codegen: invalid closure function type %s", ex.Type)
+	}
+	capParams := make([]string, 0, len(ex.Captures))
+	capArgs := make([]string, 0, len(ex.Captures))
+	callArgs := make([]string, 0, len(ex.Captures)+len(paramTypes))
+	for i, capExpr := range ex.Captures {
+		s, err := genExprMIR(capExpr)
+		if err != nil {
+			return "", err
+		}
+		capName := fmt.Sprintf("__cap_%d", i)
+		capType := "any"
+		if i < len(ex.CaptureTypes) {
+			capType = mapHIRType(ex.CaptureTypes[i])
+		}
+		capParams = append(capParams, fmt.Sprintf("%s %s", capName, capType))
+		capArgs = append(capArgs, s)
+		callArgs = append(callArgs, capName)
+	}
+	userParams := make([]string, 0, len(paramTypes))
+	for i, pt := range paramTypes {
+		argName := fmt.Sprintf("__arg_%d", i)
+		userParams = append(userParams, fmt.Sprintf("%s %s", argName, mapType(pt)))
+		callArgs = append(callArgs, argName)
+	}
+	retSig := ""
+	callStmt := fmt.Sprintf("%s(%s)", fnRef, strings.Join(callArgs, ", "))
+	if retType != ast.TypeVoid {
+		retSig = " " + mapType(retType)
+		callStmt = "return " + callStmt
+	}
+	fnGoType := mapHIRType(ex.Type)
+	return fmt.Sprintf("func(%s) %s { return func(%s)%s { %s } }(%s)",
+		strings.Join(capParams, ", "),
+		fnGoType,
+		strings.Join(userParams, ", "),
+		retSig,
+		callStmt,
+		strings.Join(capArgs, ", "),
+	), nil
+}
+
 func mapType(t ast.Type) string {
 	switch t {
 	case ast.TypeInt:
@@ -1206,6 +1283,16 @@ func mapType(t ast.Type) string {
 	case ast.TypeAny:
 		return "any"
 	default:
+		if params, ret, ok := baztypes.FuncParts(t); ok {
+			mappedParams := make([]string, 0, len(params))
+			for _, p := range params {
+				mappedParams = append(mappedParams, mapType(p))
+			}
+			if ret == ast.TypeVoid {
+				return fmt.Sprintf("func(%s)", strings.Join(mappedParams, ", "))
+			}
+			return fmt.Sprintf("func(%s) %s", strings.Join(mappedParams, ", "), mapType(ret))
+		}
 		if base, args, ok := baztypes.SplitGenericTypeStrings(string(t)); ok {
 			if base == "Array" && len(args) == 1 {
 				return "[]" + mapType(ast.Type(args[0]))

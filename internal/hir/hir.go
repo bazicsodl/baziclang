@@ -355,3 +355,38 @@ type MatchExpr struct {
 
 func (*MatchExpr) node() {}
 func (*MatchExpr) expr() {}
+
+type CaptureVar struct {
+	Name string
+	Type baztypes.Type
+}
+
+type FuncLitExpr struct {
+	NodeInfo
+	Params     []Param
+	ReturnType baztypes.Type
+	Captures   []CaptureVar
+	Body       *BlockStmt
+}
+
+func (*FuncLitExpr) node() {}
+func (*FuncLitExpr) expr() {}
+
+type IndirectCallExpr struct {
+	NodeInfo
+	Callee     Expr
+	Args       []Expr
+	ReturnType baztypes.Type
+}
+
+func (*IndirectCallExpr) node() {}
+func (*IndirectCallExpr) expr() {}
+
+type FuncRefExpr struct {
+	NodeInfo
+	Name string
+	Type baztypes.Type
+}
+
+func (*FuncRefExpr) node() {}
+func (*FuncRefExpr) expr() {}

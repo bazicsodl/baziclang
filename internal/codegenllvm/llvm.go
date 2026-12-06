@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -31,6 +32,7 @@ type llvmProgramPlan struct {
 	globals  globalSet
 	funcSigs map[string]llvmFuncSig
 	strs     stringPool
+	funcRefs []string
 }
 
 type llvmFunctionRenderer struct {
@@ -254,6 +256,7 @@ type llvmGlobalPreludePlan struct {
 
 type llvmFunctionLoopPlan struct {
 	funcs      []*mir.FuncDecl
+	funcRefs   []string
 	hasGlobals bool
 	renderer   llvmFunctionRenderer
 }
@@ -376,6 +379,7 @@ func buildLLVMProgramPlan(mp *mir.Program) llvmProgramPlan {
 		globals:  globals,
 		funcSigs: funcSigs,
 		strs:     collectStringLiteralsFromMIR(mp, shape.RuntimeShape.RouteStrings),
+		funcRefs: collectFuncRefsFromMIR(mp),
 	}
 }
 
@@ -411,6 +415,7 @@ func (p llvmProgramPlan) buildRuntimePreludePlan() llvmRuntimePreludePlan {
 func (p llvmProgramPlan) buildFunctionLoopPlan() llvmFunctionLoopPlan {
 	return llvmFunctionLoopPlan{
 		funcs:      p.shape.OrderedFuncs,
+		funcRefs:   p.funcRefs,
 		hasGlobals: len(p.globals.order) > 0,
 		renderer: llvmFunctionRenderer{
 			funcs:   p.funcSigs,
@@ -497,6 +502,7 @@ func (p llvmDeclPreludePlan) render() (string, error) {
 
 	b.WriteString("%Any = type { i64, ptr }\n")
 	b.WriteString("%BazicArray = type { ptr, i64, i64 }\n")
+	b.WriteString("%BazicClosure = type { ptr, ptr }\n")
 	b.WriteString("declare ptr @__bazic_arr_alloc(i64, i64)\n")
 	b.WriteString("declare void @__bazic_arr_bounds_check(i64, i64)\n")
 	b.WriteString("declare void @__bazic_arr_grow(ptr, i64)\n\n")
@@ -584,6 +590,14 @@ func (p llvmFunctionLoopPlan) render() (string, error) {
 		b.WriteString(fnIR)
 		b.WriteString("\n")
 	}
+	for _, refName := range p.funcRefs {
+		thunkIR, err := p.renderer.renderFuncRefThunk(refName)
+		if err != nil {
+			return "", err
+		}
+		b.WriteString(thunkIR)
+		b.WriteString("\n")
+	}
 	return b.String(), nil
 }
 
@@ -623,6 +637,95 @@ func (r llvmFunctionRenderer) renderFunction(fn *mir.FuncDecl) (string, error) {
 		return "", err
 	}
 	return renderLLVMFunctionBody(plan, r.funcs, r.globals, r.enums, r.structs, r.ifaces, r.strs)
+}
+
+func (r llvmFunctionRenderer) renderFuncRefThunk(fnName string) (string, error) {
+	sig, ok := r.funcs[fnName]
+	if !ok {
+		return "", fmt.Errorf("llvm backend: unknown function reference '%s'", fnName)
+	}
+	abiEnv := llvmABIEnv{enums: r.enums, structs: r.structs, ifaces: r.ifaces}
+	params := make([]intrinsics.LLVMNamedType, 0, len(sig.Params))
+	for i, pt := range sig.Params {
+		params = append(params, intrinsics.LLVMNamedType{Name: fmt.Sprintf("__arg_%d", i), Type: pt})
+	}
+	abi, err := abiEnv.functionABIOrError(fnName, sig.Ret, params)
+	if err != nil {
+		return "", err
+	}
+	headerParts := make([]string, 0, len(abi.Params)+1)
+	headerParts = append(headerParts, "ptr %__env")
+	callParts := make([]string, 0, len(abi.Params))
+	for _, p := range abi.Params {
+		headerParts = append(headerParts, fmt.Sprintf("%s %%%s", p.LLVMType, p.Name))
+		callParts = append(callParts, fmt.Sprintf("%s %%%s", p.LLVMType, p.Name))
+	}
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("define %s @__bazic_fnref_%s(%s) {\nentry:\n", abi.LLVMRetType, fnName, strings.Join(headerParts, ", ")))
+	if abi.NormalizedRet == ast.TypeVoid {
+		b.WriteString(fmt.Sprintf("  call void @%s(%s)\n", fnName, strings.Join(callParts, ", ")))
+		b.WriteString("  ret void\n}\n")
+	} else {
+		b.WriteString(fmt.Sprintf("  %%res = call %s @%s(%s)\n", abi.LLVMRetType, fnName, strings.Join(callParts, ", ")))
+		b.WriteString(fmt.Sprintf("  ret %s %%res\n}\n", abi.LLVMRetType))
+	}
+	return b.String(), nil
+}
+
+func collectFuncRefsFromMIR(p *mir.Program) []string {
+	if p == nil {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	visitExpr := func(e mir.Expr) {
+		mir.WalkExpr(e, func(expr mir.Expr) {
+			if ref, ok := expr.(*mir.FuncRefExpr); ok && ref.Name != "" {
+				seen[ref.Name] = struct{}{}
+			}
+		})
+	}
+	var visitBlock func(*mir.Block)
+	var visitStmt func(mir.Stmt)
+	visitStmt = func(stmt mir.Stmt) {
+		if stmt == nil {
+			return
+		}
+		mir.WalkStmtExprs(stmt, visitExpr)
+		mir.WalkStmtChildBlocks(stmt, visitBlock)
+	}
+	visitBlock = func(blk *mir.Block) {
+		if blk == nil {
+			return
+		}
+		for _, stmt := range blk.Stmts {
+			visitStmt(stmt)
+		}
+	}
+	for _, d := range p.Decls {
+		switch decl := d.(type) {
+		case *mir.FuncDecl:
+			visitBlock(decl.Body)
+			if decl.CFG != nil {
+				for _, blk := range decl.CFG.Blocks {
+					if blk == nil {
+						continue
+					}
+					for _, instr := range blk.Instrs {
+						visitStmt(instr)
+					}
+					mir.WalkTerminatorExprs(blk.Term, visitExpr)
+				}
+			}
+		case *mir.GlobalLetDecl:
+			visitExpr(decl.Init)
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for name := range seen {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func GenerateLLVMIR(p *ast.Program) (string, error) {
@@ -1760,7 +1863,10 @@ func renderLLVMMainBody(plan llvmMainRenderPlan, funcs map[string]llvmFuncSig, g
 }
 
 func renderLLVMFunctionHeader(plan llvmFuncRenderPlan) string {
-	paramParts := make([]string, 0, len(plan.abi.Params))
+	paramParts := make([]string, 0, len(plan.abi.Params)+1)
+	if plan.fn.IsClosure {
+		paramParts = append(paramParts, "ptr %__env")
+	}
 	for _, p := range plan.abi.Params {
 		paramParts = append(paramParts, fmt.Sprintf("%s %%%s", p.LLVMType, p.Name))
 	}
@@ -1792,6 +1898,32 @@ func renderLLVMFunctionBody(plan llvmFuncRenderPlan, funcs map[string]llvmFuncSi
 	b.WriteString(renderLLVMFunctionHeader(plan))
 	ctx := newFuncCtx(enums, structs, ifaces, strs, false, globals)
 	ctx.returnType = plan.abi.NormalizedRet
+	if plan.fn.IsClosure && len(plan.fn.ClosureCaptures) > 0 {
+		capABIs := make([]intrinsics.LLVMValueABI, 0, len(plan.fn.ClosureCaptures))
+		capLLVMTypes := make([]string, 0, len(plan.fn.ClosureCaptures))
+		for _, c := range plan.fn.ClosureCaptures {
+			cABI, ok := abiEnv.valueABI(baztypes.ToAST(c.Type))
+			if !ok {
+				return "", fmt.Errorf("llvm backend: unsupported capture type '%s' for '%s.%s'", c.Type, plan.fn.Name, c.Name)
+			}
+			capABIs = append(capABIs, cABI)
+			capLLVMTypes = append(capLLVMTypes, cABI.LLVMType)
+		}
+		envStructType := "{ " + strings.Join(capLLVMTypes, ", ") + " }"
+		for i, c := range plan.fn.ClosureCaptures {
+			cABI := capABIs[i]
+			fieldPtr := ctx.ir.nextTmp()
+			capVal := ctx.ir.nextTmp()
+			b.WriteString(fmt.Sprintf("  %s = getelementptr %s, ptr %%__env, i32 0, i32 %d\n", fieldPtr, envStructType, i))
+			b.WriteString(fmt.Sprintf("  %s = load %s, ptr %s\n", capVal, cABI.LLVMType, fieldPtr))
+			ptr, err := ctx.allocaOrError(&b, cABI.NormalizedType, "llvm backend: unsupported capture type '%s' for '%s.%s'", cABI.NormalizedType, plan.fn.Name, c.Name)
+			if err != nil {
+				return "", err
+			}
+			b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", cABI.LLVMType, capVal, ptr))
+			ctx.vars[c.Name] = varSlot{ptr: ptr, typ: cABI.NormalizedType}
+		}
+	}
 	for _, p := range plan.abi.Params {
 		ptr, err := ctx.allocaOrError(&b, p.NormalizedType, "llvm backend: unsupported param type '%s' for '%s.%s'", p.NormalizedType, plan.fn.Name, p.Name)
 		if err != nil {
@@ -3018,6 +3150,12 @@ func (p llvmExprEmitPlan) emit() (string, string, ast.Type, bool) {
 		return emitIndexExprMIRLLVM(p.ctx, ex, p.funcs)
 	case *mir.MatchExpr:
 		return emitMatchValueStmtMIRLLVM(p.ctx, &mir.MatchValueStmt{NodeInfo: ex.NodeInfo, Subject: ex.Subject, Arms: ex.Arms, Type: ex.Type}, p.funcs)
+	case *mir.ClosureExpr:
+		return emitClosureMIRLLVM(p.ctx, ex, p.funcs)
+	case *mir.IndirectCallExpr:
+		return emitIndirectCallMIRLLVM(p.ctx, ex, p.funcs)
+	case *mir.FuncRefExpr:
+		return emitFuncRefMIRLLVM(p.ctx, ex)
 	default:
 		return "", "", ast.TypeInvalid, false
 	}
@@ -3099,6 +3237,110 @@ func emitArrayLitMIRLLVM(ctx *funcCtx, ex *mir.ArrayLitExpr, funcs map[string]ll
 	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %d, 1\n", s2, s1, n))
 	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %d, 2\n", s3, s2, n))
 	return b.String(), s3, arrType, true
+}
+
+func emitFuncRefMIRLLVM(ctx *funcCtx, ex *mir.FuncRefExpr) (string, string, ast.Type, bool) {
+	fnType := normalizeLLVMType(baztypes.ToAST(ex.Type))
+	c0 := ctx.ir.nextTmp()
+	code := fmt.Sprintf("  %s = insertvalue %%BazicClosure zeroinitializer, ptr @__bazic_fnref_%s, 0\n", c0, ex.Name)
+	return code, c0, fnType, true
+}
+
+func emitClosureMIRLLVM(ctx *funcCtx, ex *mir.ClosureExpr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {
+	fnType := normalizeLLVMType(baztypes.ToAST(ex.Type))
+	if len(ex.Captures) == 0 {
+		c0 := ctx.ir.nextTmp()
+		code := fmt.Sprintf("  %s = insertvalue %%BazicClosure zeroinitializer, ptr @%s, 0\n", c0, ex.FuncName)
+		return code, c0, fnType, true
+	}
+	capABIs := make([]intrinsics.LLVMValueABI, 0, len(ex.Captures))
+	capLLVMTypes := make([]string, 0, len(ex.Captures))
+	for i := range ex.Captures {
+		if i >= len(ex.CaptureTypes) {
+			return "", "", ast.TypeInvalid, false
+		}
+		cABI, ok := ctx.abi().valueABI(baztypes.ToAST(ex.CaptureTypes[i]))
+		if !ok {
+			return "", "", ast.TypeInvalid, false
+		}
+		capABIs = append(capABIs, cABI)
+		capLLVMTypes = append(capLLVMTypes, cABI.LLVMType)
+	}
+	envStructType := "{ " + strings.Join(capLLVMTypes, ", ") + " }"
+	var b strings.Builder
+	sizeCode, sizeVal := emitLLVMTypeSizeOf(ctx, envStructType)
+	b.WriteString(sizeCode)
+	envPtr := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_arr_alloc(i64 %s, i64 1)\n", envPtr, sizeVal))
+	for i, capExpr := range ex.Captures {
+		capCode, capVal, capTyp, ok := emitExprMIRLLVM(ctx, capExpr, funcs)
+		if !ok {
+			return "", "", ast.TypeInvalid, false
+		}
+		b.WriteString(capCode)
+		coerceCode, coerced, _, ok := ctx.coerceTypedLLVMValue(capABIs[i].NormalizedType, capVal, capTyp)
+		if !ok {
+			return "", "", ast.TypeInvalid, false
+		}
+		b.WriteString(coerceCode)
+		fieldPtr := ctx.ir.nextTmp()
+		b.WriteString(fmt.Sprintf("  %s = getelementptr %s, ptr %s, i32 0, i32 %d\n", fieldPtr, envStructType, envPtr, i))
+		b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", capABIs[i].LLVMType, coerced, fieldPtr))
+	}
+	c0 := ctx.ir.nextTmp()
+	c1 := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicClosure zeroinitializer, ptr @%s, 0\n", c0, ex.FuncName))
+	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicClosure %s, ptr %s, 1\n", c1, c0, envPtr))
+	return b.String(), c1, fnType, true
+}
+
+func emitIndirectCallMIRLLVM(ctx *funcCtx, ex *mir.IndirectCallExpr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {
+	calleeCode, calleeVal, calleeType, ok := emitExprMIRLLVM(ctx, ex.Callee, funcs)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	paramTypes, retType, ok := baztypes.FuncParts(normalizeLLVMType(calleeType))
+	if !ok || len(paramTypes) != len(ex.Args) {
+		return "", "", ast.TypeInvalid, false
+	}
+	var b strings.Builder
+	b.WriteString(calleeCode)
+	fnPtr := ctx.ir.nextTmp()
+	envPtr := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicClosure %s, 0\n", fnPtr, calleeVal))
+	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicClosure %s, 1\n", envPtr, calleeVal))
+	argParts := make([]string, 0, len(ex.Args)+1)
+	argParts = append(argParts, "ptr "+envPtr)
+	for i, arg := range ex.Args {
+		argCode, argVal, argTyp, ok := emitExprMIRLLVM(ctx, arg, funcs)
+		if !ok {
+			return "", "", ast.TypeInvalid, false
+		}
+		b.WriteString(argCode)
+		targetParamType := normalizeLLVMType(paramTypes[i])
+		paramABI, ok := ctx.abi().valueABI(targetParamType)
+		if !ok {
+			return "", "", ast.TypeInvalid, false
+		}
+		coerceCode, coerced, _, ok := ctx.coerceTypedLLVMValue(targetParamType, argVal, argTyp)
+		if !ok {
+			return "", "", ast.TypeInvalid, false
+		}
+		b.WriteString(coerceCode)
+		argParts = append(argParts, fmt.Sprintf("%s %s", paramABI.LLVMType, coerced))
+	}
+	normRet := normalizeLLVMType(retType)
+	if normRet == ast.TypeVoid {
+		b.WriteString(fmt.Sprintf("  call void %s(%s)\n", fnPtr, strings.Join(argParts, ", ")))
+		return b.String(), "", ast.TypeVoid, true
+	}
+	retABI, ok := ctx.abi().valueABI(normRet)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	res := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = call %s %s(%s)\n", res, retABI.LLVMType, fnPtr, strings.Join(argParts, ", ")))
+	return b.String(), res, retABI.NormalizedType, true
 }
 
 func emitIndexPtrMIRLLVM(ctx *funcCtx, target mir.Expr, index mir.Expr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {

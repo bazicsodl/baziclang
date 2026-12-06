@@ -264,6 +264,53 @@ func TestForInValidationErrors(t *testing.T) {
 	}
 }
 
+func TestClosureValidationErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "reassign captured outer local",
+			src:  "fn main(): void {\n    let x = 1\n    let f = fn(): int {\n        x = 2\n        return x\n    }\n    println(f())\n}\n",
+			want: "cannot assign to captured variable 'x' inside closure",
+		},
+		{
+			name: "break inside closure inside loop",
+			src:  "fn main(): void {\n    for i in 0..3 {\n        let f = fn(): void {\n            break\n        }\n        f()\n        let _ = i\n    }\n}\n",
+			want: "'break' is only allowed inside a loop",
+		},
+		{
+			name: "call non-function value",
+			src:  "fn main(): void {\n    let x = 5\n    let _ = x(1)\n}\n",
+			want: "cannot call non-function variable 'x' of type int",
+		},
+		{
+			name: "closure arg count mismatch",
+			src:  "fn main(): void {\n    let f = fn(a: int): int { return a }\n    let _ = f(1, 2)\n}\n",
+			want: "expects 1 args, got 2",
+		},
+		{
+			name: "closure arg type mismatch",
+			src:  "fn main(): void {\n    let f = fn(a: int): int { return a }\n    let _ = f(\"hi\")\n}\n",
+			want: "arg 1 to function value expected int got string",
+		},
+		{
+			name: "function equality rejected",
+			src:  "fn main(): void {\n    let a = fn(x: int): int { return x }\n    let b = fn(x: int): int { return x }\n    let _ = (a == b)\n}\n",
+			want: "functions cannot be compared",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := New().Check(parseProgramForSema(t, tc.src))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error containing %q, got: %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func parseProgramForSema(t *testing.T, src string) *ast.Program {
 	t.Helper()
 	tokens, err := lexer.New(src).Tokenize()

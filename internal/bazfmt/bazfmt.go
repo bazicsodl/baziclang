@@ -374,6 +374,13 @@ func formatExpr(e ast.Expr) (string, error) {
 		if ex.Callee != "" {
 			return ex.Callee + "(" + strings.Join(args, ", ") + ")", nil
 		}
+		if ex.CalleeExpr != nil {
+			callee, err := formatExpr(ex.CalleeExpr)
+			if err != nil {
+				return "", err
+			}
+			return callee + "(" + strings.Join(args, ", ") + ")", nil
+		}
 		if ex.Receiver != nil {
 			recv, err := formatExpr(ex.Receiver)
 			if err != nil {
@@ -420,6 +427,20 @@ func formatExpr(e ast.Expr) (string, error) {
 			return "", err
 		}
 		return target + "[" + idx + "]", nil
+	case *ast.FuncLitExpr:
+		params := make([]string, 0, len(ex.Params))
+		for _, p := range ex.Params {
+			params = append(params, fmt.Sprintf("%s: %s", p.Name, p.Type))
+		}
+		var sb strings.Builder
+		sb.WriteString(fmt.Sprintf("fn(%s): %s {\n", strings.Join(params, ", "), ex.ReturnType))
+		for _, st := range ex.Body.Stmts {
+			if err := writeStmt(&sb, st, 1); err != nil {
+				return "", err
+			}
+		}
+		sb.WriteString("}")
+		return sb.String(), nil
 	case *ast.MatchExpr:
 		subject, err := formatExpr(ex.Subject)
 		if err != nil {

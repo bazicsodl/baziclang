@@ -298,8 +298,10 @@ func (*ExprStmt) stmt() {}
 
 type IdentExpr struct {
 	NodeInfo
-	Name     string
-	Resolved string
+	Name      string
+	Resolved  string
+	IsFuncRef bool
+	FuncType  Type
 }
 
 func (*IdentExpr) node() {}
@@ -365,10 +367,12 @@ func (*BinaryExpr) expr() {}
 
 type CallExpr struct {
 	NodeInfo
-	Callee   string
-	Receiver Expr
-	Method   string
-	Args     []Expr
+	Callee     string
+	CalleeExpr Expr
+	Receiver   Expr
+	Method     string
+	Args       []Expr
+	ReturnType Type
 }
 
 func (*CallExpr) node() {}
@@ -416,3 +420,19 @@ type IndexExpr struct {
 
 func (*IndexExpr) node() {}
 func (*IndexExpr) expr() {}
+
+type CaptureVar struct {
+	Name string
+	Type Type
+}
+
+type FuncLitExpr struct {
+	NodeInfo
+	Params     []Param
+	ReturnType Type
+	Body       *BlockStmt
+	Captures   []CaptureVar
+}
+
+func (*FuncLitExpr) node() {}
+func (*FuncLitExpr) expr() {}

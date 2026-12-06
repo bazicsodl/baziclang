@@ -71,6 +71,7 @@ Stmt            = LetStmt
                | AssignStmt
                | IfStmt
                | WhileStmt
+               | ForInStmt
                | BreakStmt
                | ContinueStmt
                | MatchStmt
@@ -84,6 +85,7 @@ AssignOp        = "=" | "+=" | "-=" | "*=" | "/=" | "%=" ;
 AssignTarget    = Ident { "." Ident | "[" Expr "]" } ;
 IfStmt          = "if" Expr Block [ "else" Block ] ;
 WhileStmt       = "while" Expr Block ;
+ForInStmt       = "for" Ident "in" ( Expr ".." Expr | Expr ) Block ;
 BreakStmt       = "break" [ ";" ] ;
 ContinueStmt    = "continue" [ ";" ] ;
 MatchStmt       = "match" Expr "{" { MatchArm } "}" ;
@@ -103,6 +105,7 @@ UnaryExpr       = UnaryOp UnaryExpr | PrimaryExpr ;
 
 PrimaryExpr     = Literal
                | Ident
+               | FuncLitExpr
                | ArrayLitExpr
                | CallExpr
                | MethodCallExpr
@@ -112,8 +115,9 @@ PrimaryExpr     = Literal
                | "(" Expr ")"
                ;
 
+FuncLitExpr     = "fn" "(" [ Params ] ")" ":" Type Block ;
 ArrayLitExpr    = "[" [ Expr { "," Expr } [ "," ] ] "]" ;
-CallExpr        = Ident "(" [ Args ] ")" ;
+CallExpr        = PrimaryExpr "(" [ Args ] ")" ;
 MethodCallExpr  = PrimaryExpr "." Ident "(" [ Args ] ")" ;
 FieldAccessExpr = PrimaryExpr "." Ident ;
 IndexExpr       = PrimaryExpr "[" Expr "]" ;
@@ -139,12 +143,14 @@ FloatLit        = float literal token ;
 
 ## 4. Types and Values
 1. Builtin types are `int`, `float`, `bool`, `string`, `void`, `any`.
-2. User types are struct and enum names.
-3. Generic type parameters are allowed only in generic struct/function declarations and are bound by instantiation.
-4. Type parameters may be bounded by an interface: `T: InterfaceName`. All instantiations must satisfy the bound.
-4. `void` is only valid as a function return type.
-5. `any` accepts any value but does not permit implicit conversions to other types.
-6. `nil` is not a value. Programs using `nil` are rejected. Use `Option`, `Result`, or `Error`.
+2. Native array types are written `[]T` (canonical `Array[T]`) and function types are written `fn(P1, P2): R` (canonical `Fn[R, P1, P2]`).
+3. User types are struct and enum names.
+4. Generic type parameters are allowed only in generic struct/function declarations and are bound by instantiation.
+5. Type parameters may be bounded by an interface: `T: InterfaceName`. All instantiations must satisfy the bound.
+6. `void` is only valid as a function return type.
+7. `any` accepts any value but does not permit implicit conversions to other types.
+8. `nil` is not a value. Programs using `nil` are rejected. Use `Option`, `Result`, or `Error`.
+9. Closures capture outer lexical variables by value snapshot at creation time; reassigning captured outer variables inside a closure is rejected.
 
 ## 5. Declarations and Semantics
 1. `package main;` may appear once at the start of a file. The entry file may omit it; omission is treated as `package main`.

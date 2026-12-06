@@ -112,6 +112,40 @@ func (e *MatchExpr) rewriteExprChildren(rewrite func(Expr) Expr) {
 	})
 }
 
+func (e *ClosureExpr) walkExprChildren(visit func(Expr) bool) bool {
+	for _, capExpr := range e.Captures {
+		if !walkExpr(capExpr, visit) {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *ClosureExpr) rewriteExprChildren(rewrite func(Expr) Expr) {
+	e.Captures = mapSlice(e.Captures, func(capExpr Expr) Expr {
+		return RewriteExpr(capExpr, rewrite)
+	})
+}
+
+func (e *IndirectCallExpr) walkExprChildren(visit func(Expr) bool) bool {
+	if !walkExpr(e.Callee, visit) {
+		return false
+	}
+	for _, arg := range e.Args {
+		if !walkExpr(arg, visit) {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *IndirectCallExpr) rewriteExprChildren(rewrite func(Expr) Expr) {
+	e.Callee = RewriteExpr(e.Callee, rewrite)
+	e.Args = mapSlice(e.Args, func(arg Expr) Expr {
+		return RewriteExpr(arg, rewrite)
+	})
+}
+
 func WalkExpr(e Expr, visit func(Expr)) {
 	if visit == nil {
 		return

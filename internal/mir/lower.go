@@ -16,12 +16,16 @@ func Lower(p *hir.Program) (*Program, error) {
 		NodeInfo: NodeInfo{Range: p.Span()},
 		Decls:    make([]Decl, 0, len(p.Decls)),
 	}
+	l := &mirLowerer{}
 	for _, decl := range p.Decls {
-		lowered, err := lowerDecl(decl)
+		lowered, err := l.lowerDecl(decl)
 		if err != nil {
 			return nil, err
 		}
 		out.Decls = append(out.Decls, lowered)
+	}
+	for _, fn := range l.lifted {
+		out.Decls = append(out.Decls, fn)
 	}
 	index := newTypeIndex(out)
 	globalCtx := newTypeContext(index)
@@ -353,6 +357,31 @@ func validateExpr(ctx *typeContext, e Expr) error {
 			return err
 		}
 		return validateMatchExprArms(ctx, ex)
+	case *ClosureExpr:
+		if ex.FuncName == "" {
+			return fmt.Errorf("mir: closure expression missing function name")
+		}
+		for _, capExpr := range ex.Captures {
+			if err := validateExpr(ctx, capExpr); err != nil {
+				return err
+			}
+		}
+	case *IndirectCallExpr:
+		if ex.Callee == nil {
+			return fmt.Errorf("mir: indirect call missing callee")
+		}
+		if err := validateExpr(ctx, ex.Callee); err != nil {
+			return err
+		}
+		for _, arg := range ex.Args {
+			if err := validateExpr(ctx, arg); err != nil {
+				return err
+			}
+		}
+	case *FuncRefExpr:
+		if ex.Name == "" {
+			return fmt.Errorf("mir: function reference missing name")
+		}
 	default:
 		return fmt.Errorf("mir: unsupported expression %T", e)
 	}
@@ -393,7 +422,14 @@ func blockAlwaysReturns(b *Block) bool {
 	return false
 }
 
-func lowerDecl(d hir.Decl) (Decl, error) {
+type mirLowerer struct {
+	closureCounter int
+	lifted         []*FuncDecl
+	curTypeParams  []string
+	curTypeBounds  map[string]baztypes.Type
+}
+
+func (l *mirLowerer) lowerDecl(d hir.Decl) (Decl, error) {
 	switch decl := d.(type) {
 	case *hir.ImportDecl:
 		return &ImportDecl{NodeInfo: NodeInfo{Range: decl.Span()}, Path: decl.Path, Alias: decl.Alias, ExplicitAlias: decl.ExplicitAlias}, nil
@@ -424,7 +460,13 @@ func lowerDecl(d hir.Decl) (Decl, error) {
 		params := mapSlice(decl.Params, func(param hir.Param) Param {
 			return Param{Range: param.Range, Name: param.Name, Type: param.Type}
 		})
-		body, err := lowerBlock(decl.Body)
+		prevTypeParams := l.curTypeParams
+		prevTypeBounds := l.curTypeBounds
+		l.curTypeParams = decl.TypeParams
+		l.curTypeBounds = decl.TypeParamBounds
+		body, err := l.lowerBlock(decl.Body)
+		l.curTypeParams = prevTypeParams
+		l.curTypeBounds = prevTypeBounds
 		if err != nil {
 			return nil, err
 		}
@@ -439,7 +481,7 @@ func lowerDecl(d hir.Decl) (Decl, error) {
 		}
 		return outFn, nil
 	case *hir.GlobalLetDecl:
-		init, err := lowerExpr(decl.Init)
+		init, err := l.lowerExpr(decl.Init)
 		if err != nil {
 			return nil, err
 		}
@@ -449,57 +491,57 @@ func lowerDecl(d hir.Decl) (Decl, error) {
 	}
 }
 
-func lowerBlock(b *hir.BlockStmt) (*Block, error) {
+func (l *mirLowerer) lowerBlock(b *hir.BlockStmt) (*Block, error) {
 	if b == nil {
 		return nil, nil
 	}
-	stmts, err := mapSliceE(b.Stmts, lowerStmt)
+	stmts, err := mapSliceE(b.Stmts, l.lowerStmt)
 	if err != nil {
 		return nil, err
 	}
 	return &Block{NodeInfo: NodeInfo{Range: b.Span()}, Stmts: stmts}, nil
 }
 
-func lowerStmt(s hir.Stmt) (Stmt, error) {
+func (l *mirLowerer) lowerStmt(s hir.Stmt) (Stmt, error) {
 	switch st := s.(type) {
 	case *hir.BlockStmt:
-		return lowerBlock(st)
+		return l.lowerBlock(st)
 	case *hir.LetStmt:
-		init, err := lowerExpr(st.Init)
+		init, err := l.lowerExpr(st.Init)
 		if err != nil {
 			return nil, err
 		}
 		return &LetStmt{NodeInfo: NodeInfo{Range: st.Span()}, Name: st.Name, Type: st.Type, Init: init, IsConst: st.IsConst}, nil
 	case *hir.AssignStmt:
-		target, err := lowerExpr(st.Target)
+		target, err := l.lowerExpr(st.Target)
 		if err != nil {
 			return nil, err
 		}
-		value, err := lowerExpr(st.Value)
+		value, err := l.lowerExpr(st.Value)
 		if err != nil {
 			return nil, err
 		}
 		return &AssignStmt{NodeInfo: NodeInfo{Range: st.Span()}, Target: target, Value: value}, nil
 	case *hir.IfStmt:
-		cond, err := lowerExpr(st.Cond)
+		cond, err := l.lowerExpr(st.Cond)
 		if err != nil {
 			return nil, err
 		}
-		thenBlock, err := lowerBlock(st.Then)
+		thenBlock, err := l.lowerBlock(st.Then)
 		if err != nil {
 			return nil, err
 		}
-		elseBlock, err := lowerBlock(st.Else)
+		elseBlock, err := l.lowerBlock(st.Else)
 		if err != nil {
 			return nil, err
 		}
 		return &IfStmt{NodeInfo: NodeInfo{Range: st.Span()}, Cond: cond, Then: thenBlock, Else: elseBlock}, nil
 	case *hir.WhileStmt:
-		cond, err := lowerExpr(st.Cond)
+		cond, err := l.lowerExpr(st.Cond)
 		if err != nil {
 			return nil, err
 		}
-		body, err := lowerBlock(st.Body)
+		body, err := l.lowerBlock(st.Body)
 		if err != nil {
 			return nil, err
 		}
@@ -509,16 +551,16 @@ func lowerStmt(s hir.Stmt) (Stmt, error) {
 	case *hir.ContinueStmt:
 		return &ContinueStmt{NodeInfo: NodeInfo{Range: st.Span()}}, nil
 	case *hir.MatchStmt:
-		subject, err := lowerExpr(st.Subject)
+		subject, err := l.lowerExpr(st.Subject)
 		if err != nil {
 			return nil, err
 		}
 		arms, err := mapSliceE(st.Arms, func(arm hir.MatchArm) (MatchArm, error) {
-			guard, err := mapOptionalE(arm.Guard, hir.Expr(nil), lowerExpr)
+			guard, err := mapOptionalE(arm.Guard, hir.Expr(nil), l.lowerExpr)
 			if err != nil {
 				return MatchArm{}, err
 			}
-			body, err := lowerBlock(arm.Body)
+			body, err := l.lowerBlock(arm.Body)
 			if err != nil {
 				return MatchArm{}, err
 			}
@@ -529,13 +571,13 @@ func lowerStmt(s hir.Stmt) (Stmt, error) {
 		}
 		return &MatchStmt{NodeInfo: NodeInfo{Range: st.Span()}, Subject: subject, Arms: arms}, nil
 	case *hir.ReturnStmt:
-		value, err := mapOptionalE(st.Value, hir.Expr(nil), lowerExpr)
+		value, err := mapOptionalE(st.Value, hir.Expr(nil), l.lowerExpr)
 		if err != nil {
 			return nil, err
 		}
 		return &ReturnStmt{NodeInfo: NodeInfo{Range: st.Span()}, Value: value}, nil
 	case *hir.ExprStmt:
-		expr, err := lowerExpr(st.Expr)
+		expr, err := l.lowerExpr(st.Expr)
 		if err != nil {
 			return nil, err
 		}
@@ -545,7 +587,7 @@ func lowerStmt(s hir.Stmt) (Stmt, error) {
 	}
 }
 
-func lowerExpr(e hir.Expr) (Expr, error) {
+func (l *mirLowerer) lowerExpr(e hir.Expr) (Expr, error) {
 	switch ex := e.(type) {
 	case *hir.IdentExpr:
 		return &IdentExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Name: ex.Name}, nil
@@ -560,36 +602,36 @@ func lowerExpr(e hir.Expr) (Expr, error) {
 	case *hir.NilExpr:
 		return &NilExpr{NodeInfo: NodeInfo{Range: ex.Span()}}, nil
 	case *hir.UnaryExpr:
-		right, err := lowerExpr(ex.Right)
+		right, err := l.lowerExpr(ex.Right)
 		if err != nil {
 			return nil, err
 		}
 		return &UnaryExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Op: ex.Op, Right: right}, nil
 	case *hir.BinaryExpr:
-		left, err := lowerExpr(ex.Left)
+		left, err := l.lowerExpr(ex.Left)
 		if err != nil {
 			return nil, err
 		}
-		right, err := lowerExpr(ex.Right)
+		right, err := l.lowerExpr(ex.Right)
 		if err != nil {
 			return nil, err
 		}
 		return &BinaryExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Left: left, Op: ex.Op, Right: right}, nil
 	case *hir.CallExpr:
-		args, err := mapSliceE(ex.Args, lowerExpr)
+		args, err := mapSliceE(ex.Args, l.lowerExpr)
 		if err != nil {
 			return nil, err
 		}
 		return &CallExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Func: ex.Func, Args: args}, nil
 	case *hir.FieldAccessExpr:
-		object, err := lowerExpr(ex.Object)
+		object, err := l.lowerExpr(ex.Object)
 		if err != nil {
 			return nil, err
 		}
 		return &FieldAccessExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Object: object, Field: ex.Field}, nil
 	case *hir.StructLitExpr:
 		fields, err := mapSliceE(ex.Fields, func(field hir.StructLitField) (StructLitField, error) {
-			value, err := lowerExpr(field.Value)
+			value, err := l.lowerExpr(field.Value)
 			if err != nil {
 				return StructLitField{}, err
 			}
@@ -600,32 +642,32 @@ func lowerExpr(e hir.Expr) (Expr, error) {
 		}
 		return &StructLitExpr{NodeInfo: NodeInfo{Range: ex.Span()}, TypeName: ex.TypeName, Fields: fields}, nil
 	case *hir.ArrayLitExpr:
-		elems, err := mapSliceE(ex.Elements, lowerExpr)
+		elems, err := mapSliceE(ex.Elements, l.lowerExpr)
 		if err != nil {
 			return nil, err
 		}
 		return &ArrayLitExpr{NodeInfo: NodeInfo{Range: ex.Span()}, ElemType: ex.ElemType, Elements: elems}, nil
 	case *hir.IndexExpr:
-		target, err := lowerExpr(ex.Target)
+		target, err := l.lowerExpr(ex.Target)
 		if err != nil {
 			return nil, err
 		}
-		idx, err := lowerExpr(ex.Index)
+		idx, err := l.lowerExpr(ex.Index)
 		if err != nil {
 			return nil, err
 		}
 		return &IndexExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Target: target, Index: idx}, nil
 	case *hir.MatchExpr:
-		subject, err := lowerExpr(ex.Subject)
+		subject, err := l.lowerExpr(ex.Subject)
 		if err != nil {
 			return nil, err
 		}
 		arms, err := mapSliceE(ex.Arms, func(arm hir.MatchExprArm) (MatchExprArm, error) {
-			guard, err := mapOptionalE(arm.Guard, hir.Expr(nil), lowerExpr)
+			guard, err := mapOptionalE(arm.Guard, hir.Expr(nil), l.lowerExpr)
 			if err != nil {
 				return MatchExprArm{}, err
 			}
-			value, err := lowerExpr(arm.Value)
+			value, err := l.lowerExpr(arm.Value)
 			if err != nil {
 				return MatchExprArm{}, err
 			}
@@ -635,6 +677,73 @@ func lowerExpr(e hir.Expr) (Expr, error) {
 			return nil, err
 		}
 		return &MatchExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Subject: subject, Arms: arms, Type: ex.Type}, nil
+	case *hir.FuncLitExpr:
+		l.closureCounter++
+		name := fmt.Sprintf("__bazic_closure_%d", l.closureCounter)
+		body, err := l.lowerBlock(ex.Body)
+		if err != nil {
+			return nil, err
+		}
+		captures := make([]Param, 0, len(ex.Captures))
+		capExprs := make([]Expr, 0, len(ex.Captures))
+		capTypes := make([]baztypes.Type, 0, len(ex.Captures))
+		for _, c := range ex.Captures {
+			captures = append(captures, Param{Range: ex.Span(), Name: c.Name, Type: c.Type})
+			capExprs = append(capExprs, &IdentExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Name: c.Name})
+			capTypes = append(capTypes, c.Type)
+		}
+		params := make([]Param, 0, len(ex.Params))
+		paramASTTypes := make([]ast.Type, 0, len(ex.Params))
+		for _, p := range ex.Params {
+			params = append(params, Param{Range: p.Range, Name: p.Name, Type: p.Type})
+			paramASTTypes = append(paramASTTypes, baztypes.ToAST(p.Type))
+		}
+		typeArgs := make([]baztypes.Type, 0, len(l.curTypeParams))
+		for _, tp := range l.curTypeParams {
+			typeArgs = append(typeArgs, baztypes.MustParse(ast.Type(tp)))
+		}
+		liftedFn := &FuncDecl{
+			NodeInfo:        NodeInfo{Range: ex.Span()},
+			Name:            name,
+			TypeParams:      append([]string{}, l.curTypeParams...),
+			TypeParamBounds: cloneTypeMap(l.curTypeBounds),
+			IsClosure:       true,
+			ClosureCaptures: captures,
+			Params:          params,
+			ReturnType:      ex.ReturnType,
+			Body:            body,
+		}
+		l.lifted = append(l.lifted, liftedFn)
+		fnType := baztypes.MustParse(baztypes.Func(paramASTTypes, baztypes.ToAST(ex.ReturnType)))
+		return &ClosureExpr{
+			NodeInfo:     NodeInfo{Range: ex.Span()},
+			FuncName:     name,
+			TypeArgs:     typeArgs,
+			Captures:     capExprs,
+			CaptureTypes: capTypes,
+			Type:         fnType,
+		}, nil
+	case *hir.IndirectCallExpr:
+		callee, err := l.lowerExpr(ex.Callee)
+		if err != nil {
+			return nil, err
+		}
+		args, err := mapSliceE(ex.Args, l.lowerExpr)
+		if err != nil {
+			return nil, err
+		}
+		return &IndirectCallExpr{
+			NodeInfo:   NodeInfo{Range: ex.Span()},
+			Callee:     callee,
+			Args:       args,
+			ReturnType: ex.ReturnType,
+		}, nil
+	case *hir.FuncRefExpr:
+		return &FuncRefExpr{
+			NodeInfo: NodeInfo{Range: ex.Span()},
+			Name:     ex.Name,
+			Type:     ex.Type,
+		}, nil
 	default:
 		return nil, fmt.Errorf("mir: unsupported expression %T", e)
 	}

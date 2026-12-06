@@ -99,6 +99,13 @@ func NormalizeLLVMType(t ast.Type) ast.Type {
 	if parsed.Name == "Array" && len(parsed.Args) == 1 {
 		return baztypes.Array(NormalizeLLVMType(baztypes.ToAST(parsed.Args[0])))
 	}
+	if params, ret, ok := baztypes.FuncParts(t); ok {
+		normParams := make([]ast.Type, 0, len(params))
+		for _, p := range params {
+			normParams = append(normParams, NormalizeLLVMType(p))
+		}
+		return baztypes.Func(normParams, NormalizeLLVMType(ret))
+	}
 	if parsed.Name == "Result" && len(parsed.Args) == 2 {
 		return ast.Type(LLVMResultStructName(parsed.Args[0].String(), parsed.Args[1].String()))
 	}
@@ -313,6 +320,9 @@ func MapLLVMDeclType(t ast.Type, hasStruct func(string) bool) (string, bool) {
 		if baztypes.IsArray(normalized) {
 			return "%BazicArray", true
 		}
+		if baztypes.IsFunc(normalized) {
+			return "%BazicClosure", true
+		}
 		if hasStruct(string(normalized)) {
 			return "%" + string(normalized), true
 		}
@@ -335,6 +345,9 @@ func MapLLVMCABIType(t ast.Type, hasStruct func(string) bool) (string, bool) {
 	default:
 		if baztypes.IsArray(normalized) {
 			return "%BazicArray", true
+		}
+		if baztypes.IsFunc(normalized) {
+			return "%BazicClosure", true
 		}
 		if hasStruct(string(normalized)) {
 			return "%" + string(normalized), true
@@ -360,6 +373,9 @@ func MapLLVMRuntimeType(t ast.Type, isEnum func(string) bool, hasStruct func(str
 	default:
 		if baztypes.IsArray(normalized) {
 			return "%BazicArray", true
+		}
+		if baztypes.IsFunc(normalized) {
+			return "%BazicClosure", true
 		}
 		name := string(normalized)
 		if isEnum != nil && isEnum(name) {
@@ -391,7 +407,7 @@ func DefaultLLVMValue(t ast.Type, isEnum func(string) bool, hasStruct func(strin
 	case ast.TypeAny:
 		return "zeroinitializer"
 	default:
-		if baztypes.IsArray(normalized) {
+		if baztypes.IsArray(normalized) || baztypes.IsFunc(normalized) {
 			return "zeroinitializer"
 		}
 		name := string(normalized)
@@ -419,6 +435,9 @@ func ClassifyLLVMAnyBoxing(t ast.Type, isEnum func(string) bool, hasStruct func(
 	case ast.TypeString:
 		return LLVMAnyBoxClass{Tag: LLVMAnyTagString, Payload: LLVMAnyPayloadPtr}, true
 	default:
+		if baztypes.IsArray(normalized) || baztypes.IsFunc(normalized) {
+			return LLVMAnyBoxClass{Tag: LLVMAnyTagOther, Payload: LLVMAnyPayloadHeapCopy}, true
+		}
 		name := string(normalized)
 		if isEnum != nil && isEnum(name) {
 			return LLVMAnyBoxClass{Tag: LLVMAnyTagInt, Payload: LLVMAnyPayloadIntToPtr}, true

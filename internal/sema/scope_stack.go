@@ -42,16 +42,25 @@ func (s *scopeStack) declare(name string, t ast.Type, isConst bool, span source.
 	return nil
 }
 
+func (s *scopeStack) depth() int {
+	return len(s.frames)
+}
+
 func (s *scopeStack) resolve(name string, markUsed bool) (ast.Type, bool, bool) {
+	t, isConst, _, ok := s.resolveWithDepth(name, markUsed)
+	return t, isConst, ok
+}
+
+func (s *scopeStack) resolveWithDepth(name string, markUsed bool) (ast.Type, bool, int, bool) {
 	for i := len(s.frames) - 1; i >= 0; i-- {
 		if v, ok := s.frames[i][name]; ok {
 			if markUsed {
 				v.used = true
 			}
-			return v.typ, v.isConst, true
+			return v.typ, v.isConst, i, true
 		}
 	}
-	return ast.TypeInvalid, false, false
+	return ast.TypeInvalid, false, -1, false
 }
 
 func (s *scopeStack) visibleNames() []string {

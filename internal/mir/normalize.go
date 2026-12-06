@@ -22,6 +22,11 @@ func normalizeFuncLocals(index *typeIndex, fn *FuncDecl) {
 		used:   map[string]struct{}{},
 		scopes: []map[string]string{{}},
 	}
+	for i := range fn.ClosureCaptures {
+		name := fn.ClosureCaptures[i].Name
+		n.used[name] = struct{}{}
+		n.scopes[0][name] = name
+	}
 	for i := range fn.Params {
 		name := fn.Params[i].Name
 		n.used[name] = struct{}{}
@@ -454,6 +459,46 @@ func (n *localNormalizer) anormalizeExprInPlace(ctx *typeContext, e Expr) ([]Stm
 			tmp, ident := n.newTempBinding(ctx, "subject", subjectType, ex.Subject, ex.Subject.Span())
 			ex.Subject = ident
 			return append(prefix, tmp), ex
+		}
+		return prefix, ex
+	case *ClosureExpr:
+		prefix := []Stmt{}
+		for i := range ex.Captures {
+			capPrefix, value := n.anormalizeExprInPlace(ctx, ex.Captures[i])
+			prefix = append(prefix, capPrefix...)
+			ex.Captures[i] = value
+			if isAtomicExpr(ex.Captures[i]) {
+				continue
+			}
+			if capType, ok := ctx.inferExprType(ex.Captures[i]); ok {
+				tmp, ident := n.newTempBinding(ctx, "cap", capType, ex.Captures[i], ex.Captures[i].Span())
+				prefix = append(prefix, tmp)
+				ex.Captures[i] = ident
+			}
+		}
+		return prefix, ex
+	case *IndirectCallExpr:
+		prefix, callee := n.anormalizeExprInPlace(ctx, ex.Callee)
+		ex.Callee = callee
+		if !isAtomicExpr(ex.Callee) {
+			if calleeType, ok := ctx.inferExprType(ex.Callee); ok {
+				tmp, ident := n.newTempBinding(ctx, "callee", calleeType, ex.Callee, ex.Callee.Span())
+				prefix = append(prefix, tmp)
+				ex.Callee = ident
+			}
+		}
+		for i := range ex.Args {
+			argPrefix, arg := n.anormalizeExprInPlace(ctx, ex.Args[i])
+			prefix = append(prefix, argPrefix...)
+			ex.Args[i] = arg
+			if isAtomicExpr(ex.Args[i]) {
+				continue
+			}
+			if argType, ok := ctx.inferExprType(ex.Args[i]); ok {
+				tmp, ident := n.newTempBinding(ctx, "arg", argType, ex.Args[i], ex.Args[i].Span())
+				prefix = append(prefix, tmp)
+				ex.Args[i] = ident
+			}
 		}
 		return prefix, ex
 	default:

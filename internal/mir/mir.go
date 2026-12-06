@@ -100,6 +100,8 @@ type FuncDecl struct {
 	Name            string
 	TypeParams      []string
 	TypeParamBounds map[string]baztypes.Type
+	IsClosure       bool
+	ClosureCaptures []Param
 	Params          []Param
 	ReturnType      baztypes.Type
 	Body            *Block
@@ -511,3 +513,34 @@ type MatchExpr struct {
 
 func (*MatchExpr) node() {}
 func (*MatchExpr) expr() {}
+
+type ClosureExpr struct {
+	NodeInfo
+	FuncName     string
+	TypeArgs     []baztypes.Type
+	Captures     []Expr
+	CaptureTypes []baztypes.Type
+	Type         baztypes.Type
+}
+
+func (*ClosureExpr) node() {}
+func (*ClosureExpr) expr() {}
+
+type IndirectCallExpr struct {
+	NodeInfo
+	Callee     Expr
+	Args       []Expr
+	ReturnType baztypes.Type
+}
+
+func (*IndirectCallExpr) node() {}
+func (*IndirectCallExpr) expr() {}
+
+type FuncRefExpr struct {
+	NodeInfo
+	Name string
+	Type baztypes.Type
+}
+
+func (*FuncRefExpr) node() {}
+func (*FuncRefExpr) expr() {}

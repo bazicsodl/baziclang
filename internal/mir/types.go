@@ -69,6 +69,9 @@ func newFuncTypeContext(index *typeIndex, fn *FuncDecl) *typeContext {
 	if fn == nil {
 		return ctx
 	}
+	for _, p := range fn.ClosureCaptures {
+		ctx.locals[p.Name] = p.Type
+	}
 	for _, p := range fn.Params {
 		ctx.locals[p.Name] = p.Type
 	}
@@ -202,6 +205,26 @@ func (ctx *typeContext) inferExprType(e Expr) (baztypes.Type, bool) {
 			return baztypes.Type{}, false
 		}
 		return ex.Type, true
+	case *ClosureExpr:
+		if ex.Type.Kind == baztypes.KindInvalid && ex.Type.Name == "" {
+			return baztypes.Type{}, false
+		}
+		return ex.Type, true
+	case *FuncRefExpr:
+		if ex.Type.Kind == baztypes.KindInvalid && ex.Type.Name == "" {
+			return baztypes.Type{}, false
+		}
+		return ex.Type, true
+	case *IndirectCallExpr:
+		if ex.ReturnType.Kind != baztypes.KindInvalid && ex.ReturnType.Name != "" {
+			return ex.ReturnType, true
+		}
+		if calleeType, ok := ctx.inferExprType(ex.Callee); ok {
+			if _, ret, ok := baztypes.FuncParts(baztypes.ToAST(calleeType)); ok {
+				return baztypes.MustParse(ret), true
+			}
+		}
+		return baztypes.Type{}, false
 	default:
 		return baztypes.Type{}, false
 	}

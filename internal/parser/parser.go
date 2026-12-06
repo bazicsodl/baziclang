@@ -1006,7 +1006,11 @@ func (p *Parser) parsePostfix() (ast.Expr, error) {
 					Args:     args,
 				}
 			default:
-				return nil, p.errorAtCurrent("only functions or methods can be called")
+				expr = &ast.CallExpr{
+					NodeInfo:   ast.NodeInfo{Range: source.Join(expr.Span(), endTok.Span)},
+					CalleeExpr: expr,
+					Args:       args,
+				}
 			}
 			continue
 		}
@@ -1055,6 +1059,9 @@ func (p *Parser) parsePrimary() (ast.Expr, error) {
 	}
 	if p.match(lexer.KwMatch) {
 		return p.parseMatchExpr()
+	}
+	if p.match(lexer.KwFn) {
+		return p.parseFuncLitExpr()
 	}
 	if p.match(lexer.Int) {
 		tok := p.previous()
@@ -1197,7 +1204,76 @@ func (p *Parser) parsePrimary() (ast.Expr, error) {
 	return nil, p.errorAtCurrent("expected expression")
 }
 
+func (p *Parser) parseFuncLitExpr() (ast.Expr, error) {
+	start := p.previous()
+	if _, err := p.consume(lexer.LParen, "expected '(' after 'fn'"); err != nil {
+		return nil, err
+	}
+	params, err := p.parseParams()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.consume(lexer.RParen, "expected ')' after closure params"); err != nil {
+		return nil, err
+	}
+	retType := ast.TypeVoid
+	if p.match(lexer.Colon) {
+		retType, err = p.parseType()
+		if err != nil {
+			return nil, err
+		}
+	}
+	prevAllow := p.allowStructLiteral
+	p.allowStructLiteral = true
+	body, err := p.parseBlock()
+	p.allowStructLiteral = prevAllow
+	if err != nil {
+		return nil, err
+	}
+	return &ast.FuncLitExpr{
+		NodeInfo:   ast.NodeInfo{Range: source.Join(start.Span, body.Span())},
+		Params:     params,
+		ReturnType: retType,
+		Body:       body,
+	}, nil
+}
+
 func (p *Parser) parseType() (ast.Type, error) {
+	if p.match(lexer.KwFn) {
+		if _, err := p.consume(lexer.LParen, "expected '(' in function type"); err != nil {
+			return ast.TypeInvalid, err
+		}
+		paramTypes := []ast.Type{}
+		if !p.check(lexer.RParen) {
+			for {
+				pt, err := p.parseType()
+				if err != nil {
+					return ast.TypeInvalid, err
+				}
+				paramTypes = append(paramTypes, pt)
+				if !p.match(lexer.Comma) {
+					break
+				}
+			}
+		}
+		if _, err := p.consume(lexer.RParen, "expected ')' in function type"); err != nil {
+			return ast.TypeInvalid, err
+		}
+		retType := ast.TypeVoid
+		if p.match(lexer.Colon) {
+			var err error
+			retType, err = p.parseType()
+			if err != nil {
+				return ast.TypeInvalid, err
+			}
+		}
+		parts := make([]string, 0, len(paramTypes)+1)
+		parts = append(parts, string(retType))
+		for _, pt := range paramTypes {
+			parts = append(parts, string(pt))
+		}
+		return ast.Type("Fn[" + strings.Join(parts, ",") + "]"), nil
+	}
 	if p.match(lexer.LBracket) {
 		if _, err := p.consume(lexer.RBracket, "expected ']' in slice type"); err != nil {
 			return ast.TypeInvalid, err

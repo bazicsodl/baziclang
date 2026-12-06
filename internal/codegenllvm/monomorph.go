@@ -292,6 +292,17 @@ func (m *monoCtx) rewriteExpr(e ast.Expr, mapping map[string]ast.Type, env map[s
 	case *ast.StringExpr:
 		return ex, ast.TypeString
 	case *ast.IdentExpr:
+		if ex.IsFuncRef {
+			rawFn := substituteType(ex.FuncType, mapping)
+			normFn := m.normalizeType(rawFn)
+			return &ast.IdentExpr{
+				NodeInfo:  ex.NodeInfo,
+				Name:      ex.Name,
+				Resolved:  ex.Resolved,
+				IsFuncRef: true,
+				FuncType:  normFn,
+			}, rawFn
+		}
 		if t, ok := env[ex.Name]; ok {
 			return ex, t
 		}
@@ -347,6 +358,15 @@ func (m *monoCtx) rewriteExpr(e ast.Expr, mapping map[string]ast.Type, env map[s
 			args = append(args, ra)
 			argTypes = append(argTypes, rt)
 		}
+		if ex.CalleeExpr != nil {
+			callee, calleeType := m.rewriteExpr(ex.CalleeExpr, mapping, env)
+			rawRet := substituteType(ex.ReturnType, mapping)
+			if _, ret, ok := baztypes.FuncParts(calleeType); ok {
+				rawRet = ret
+			}
+			normRet := m.normalizeType(rawRet)
+			return &ast.CallExpr{NodeInfo: ex.NodeInfo, CalleeExpr: callee, Args: args, ReturnType: normRet}, rawRet
+		}
 		name := ex.Callee
 		if name == "len" && len(argTypes) == 1 {
 			return &ast.CallExpr{Callee: name, Args: args}, ast.TypeInt
@@ -364,6 +384,34 @@ func (m *monoCtx) rewriteExpr(e ast.Expr, mapping map[string]ast.Type, env map[s
 			return &ast.CallExpr{Callee: name, Args: args}, sig.ReturnType
 		}
 		return &ast.CallExpr{Callee: name, Args: args}, ast.TypeInvalid
+	case *ast.FuncLitExpr:
+		bodyEnv := cloneEnv(env)
+		params := make([]ast.Param, 0, len(ex.Params))
+		rawParamTypes := make([]ast.Type, 0, len(ex.Params))
+		for _, p := range ex.Params {
+			raw := substituteType(p.Type, mapping)
+			norm := m.normalizeType(raw)
+			bodyEnv[p.Name] = raw
+			rawParamTypes = append(rawParamTypes, raw)
+			params = append(params, ast.Param{Range: p.Range, Name: p.Name, Type: norm})
+		}
+		captures := make([]ast.CaptureVar, 0, len(ex.Captures))
+		for _, capVar := range ex.Captures {
+			raw := substituteType(capVar.Type, mapping)
+			norm := m.normalizeType(raw)
+			bodyEnv[capVar.Name] = raw
+			captures = append(captures, ast.CaptureVar{Name: capVar.Name, Type: norm})
+		}
+		rawRet := substituteType(ex.ReturnType, mapping)
+		normRet := m.normalizeType(rawRet)
+		body := m.rewriteBlock(ex.Body, mapping, bodyEnv)
+		return &ast.FuncLitExpr{
+			NodeInfo:   ex.NodeInfo,
+			Params:     params,
+			ReturnType: normRet,
+			Body:       body,
+			Captures:   captures,
+		}, baztypes.Func(rawParamTypes, rawRet)
 	case *ast.MatchExpr:
 		subj, _ := m.rewriteExpr(ex.Subject, mapping, env)
 		arms := make([]ast.MatchExprArm, 0, len(ex.Arms))
@@ -481,6 +529,13 @@ func (m *monoCtx) normalizeType(t ast.Type) ast.Type {
 		}
 		if base == "Array" && len(args) == 1 {
 			return baztypes.Array(ast.Type(args[0]))
+		}
+		if base == "Fn" && len(args) >= 1 {
+			params := make([]ast.Type, 0, len(args)-1)
+			for _, a := range args[1:] {
+				params = append(params, ast.Type(a))
+			}
+			return baztypes.Func(params, ast.Type(args[0]))
 		}
 		return ast.Type(m.ensureStruct(base, args))
 	}

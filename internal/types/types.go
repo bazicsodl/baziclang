@@ -72,6 +72,36 @@ func ArrayElem(t ast.Type) (ast.Type, bool) {
 	return ToAST(parsed.Args[0]), true
 }
 
+func Func(params []ast.Type, ret ast.Type) ast.Type {
+	if ret == "" || ret == ast.TypeInvalid {
+		ret = ast.TypeVoid
+	}
+	parts := make([]string, 0, len(params)+1)
+	parts = append(parts, string(ret))
+	for _, p := range params {
+		parts = append(parts, string(p))
+	}
+	return ast.Type("Fn[" + strings.Join(parts, ",") + "]")
+}
+
+func IsFunc(t ast.Type) bool {
+	_, _, ok := FuncParts(t)
+	return ok
+}
+
+func FuncParts(t ast.Type) ([]ast.Type, ast.Type, bool) {
+	parsed, err := Parse(t)
+	if err != nil || parsed.Name != "Fn" || len(parsed.Args) < 1 {
+		return nil, ast.TypeInvalid, false
+	}
+	ret := ToAST(parsed.Args[0])
+	params := make([]ast.Type, 0, len(parsed.Args)-1)
+	for _, a := range parsed.Args[1:] {
+		params = append(params, ToAST(a))
+	}
+	return params, ret, true
+}
+
 func Base(t ast.Type) (string, bool) {
 	parsed, err := Parse(t)
 	if err != nil || len(parsed.Args) == 0 {

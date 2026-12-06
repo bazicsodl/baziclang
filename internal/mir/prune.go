@@ -121,7 +121,10 @@ func collectExprUses(live map[string]struct{}, e Expr) {
 
 func exprMayHaveSideEffects(e Expr) bool {
 	return AnyExpr(e, func(expr Expr) bool {
-		_, ok := expr.(*CallExpr)
-		return ok
+		switch expr.(type) {
+		case *CallExpr, *IndirectCallExpr:
+			return true
+		}
+		return false
 	})
 }

@@ -321,6 +321,13 @@ func lowerForInStmt(st *ast.ForInStmt) (Stmt, error) {
 func lowerExpr(e ast.Expr) (Expr, error) {
 	switch ex := e.(type) {
 	case *ast.IdentExpr:
+		if ex.IsFuncRef {
+			return &FuncRefExpr{
+				NodeInfo: NodeInfo{Range: ex.Span()},
+				Name:     firstNonEmpty(ex.Resolved, ex.Name),
+				Type:     baztypes.MustParse(ex.FuncType),
+			}, nil
+		}
 		return &IdentExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Name: firstNonEmpty(ex.Resolved, ex.Name)}, nil
 	case *ast.IntExpr:
 		return &IntExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Value: ex.Value}, nil
@@ -349,6 +356,26 @@ func lowerExpr(e ast.Expr) (Expr, error) {
 		}
 		return &BinaryExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Left: left, Op: ex.Op, Right: right}, nil
 	case *ast.CallExpr:
+		if ex.CalleeExpr != nil {
+			callee, err := lowerExpr(ex.CalleeExpr)
+			if err != nil {
+				return nil, err
+			}
+			args := make([]Expr, 0, len(ex.Args))
+			for _, arg := range ex.Args {
+				lowered, err := lowerExpr(arg)
+				if err != nil {
+					return nil, err
+				}
+				args = append(args, lowered)
+			}
+			return &IndirectCallExpr{
+				NodeInfo:   NodeInfo{Range: ex.Span()},
+				Callee:     callee,
+				Args:       args,
+				ReturnType: baztypes.MustParse(ex.ReturnType),
+			}, nil
+		}
 		if ex.Receiver != nil || ex.Method != "" || ex.Callee == "" {
 			return nil, fmt.Errorf("hir: unresolved call expression at %d:%d", ex.Span().Start.Line, ex.Span().Start.Col)
 		}
@@ -425,6 +452,26 @@ func lowerExpr(e ast.Expr) (Expr, error) {
 			arms = append(arms, MatchExprArm{Range: arm.Range, Variant: arm.Variant, Guard: guard, Value: value})
 		}
 		return &MatchExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Subject: subject, Arms: arms, Type: baztypes.MustParse(ex.ResolvedType)}, nil
+	case *ast.FuncLitExpr:
+		params := make([]Param, 0, len(ex.Params))
+		for _, param := range ex.Params {
+			params = append(params, Param{Range: param.Range, Name: param.Name, Type: baztypes.MustParse(param.Type)})
+		}
+		captures := make([]CaptureVar, 0, len(ex.Captures))
+		for _, capVar := range ex.Captures {
+			captures = append(captures, CaptureVar{Name: capVar.Name, Type: baztypes.MustParse(capVar.Type)})
+		}
+		body, err := lowerBlock(ex.Body)
+		if err != nil {
+			return nil, err
+		}
+		return &FuncLitExpr{
+			NodeInfo:   NodeInfo{Range: ex.Span()},
+			Params:     params,
+			ReturnType: baztypes.MustParse(ex.ReturnType),
+			Captures:   captures,
+			Body:       body,
+		}, nil
 	default:
 		return nil, fmt.Errorf("hir: unsupported expression %T", e)
 	}
