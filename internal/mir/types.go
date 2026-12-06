@@ -131,6 +131,11 @@ func (ctx *typeContext) inferExprType(e Expr) (baztypes.Type, bool) {
 		return baztypes.MustParse(ast.TypeString), true
 	case *NilExpr:
 		return baztypes.Type{}, false
+	case *ZeroExpr:
+		if ex.Type.Kind == baztypes.KindInvalid && ex.Type.Name == "" {
+			return baztypes.Type{}, false
+		}
+		return ex.Type, true
 	case *UnaryExpr:
 		right, ok := ctx.inferExprType(ex.Right)
 		if !ok {

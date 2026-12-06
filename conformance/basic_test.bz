@@ -737,3 +737,37 @@ fn test_map_reference_semantics_and_nested(): bool {
     groups["even"] = [2, 4]
     return ((((scores["alice"] == 42) && (len(groups["odd"]) == 3)) && (groups["even"][1] == 4)) && (len(groups) == 2))
 }
+
+
+fn test_match_wildcard_expr_and_stmt(): bool {
+    let r = match Red { Red: 10, _: 99 }
+    let b = match Blue { Red: 10, _: 99 }
+    let g = match Green { Green if false: 1, Red: 2, _: 77 }
+    let out = 0
+    match Blue {
+        Red: { out = 1 }
+        _: { out = 5 }
+    }
+    return ((((r == 10) && (b == 99)) && (g == 77)) && (out == 5))
+}
+
+
+fn parse_sum_two(a: string, b: string): Result[int, Error] {
+    let x = parse_int(a)?
+    let y = parse_int(b)?
+    return ok((x + y), Error { message: "" })
+}
+
+
+fn parse_inline_expr(a: string, b: string): Result[int, Error] {
+    return ok((parse_int(a)? * 10 + parse_int(b)?), Error { message: "" })
+}
+
+
+fn test_try_operator_ok_and_err_propagation(): bool {
+    let r1 = parse_sum_two("12", "30")
+    let r2 = parse_sum_two("12", "bad")
+    let r3 = parse_inline_expr("4", "2")
+    let r4 = parse_inline_expr("nope", "2")
+    return ((((((r1.is_ok && (r1.value == 42)) && !r2.is_ok) && (len(r2.err.message) > 0)) && r3.is_ok) && (r3.value == 42)) && !r4.is_ok)
+}

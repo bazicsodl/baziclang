@@ -150,6 +150,8 @@ func toHIRExpr(e Expr) hir.Expr {
 		return &hir.StringExpr{NodeInfo: hir.NodeInfo{Range: ex.Span()}, Value: ex.Value}
 	case *NilExpr:
 		return &hir.NilExpr{NodeInfo: hir.NodeInfo{Range: ex.Span()}}
+	case *ZeroExpr:
+		return &hir.ZeroExpr{NodeInfo: hir.NodeInfo{Range: ex.Span()}, Type: ex.Type}
 	case *UnaryExpr:
 		return &hir.UnaryExpr{NodeInfo: hir.NodeInfo{Range: ex.Span()}, Op: ex.Op, Right: toHIRExpr(ex.Right)}
 	case *BinaryExpr:
@@ -276,6 +278,8 @@ func toASTExpr(e Expr) ast.Expr {
 	case *StringExpr:
 		return &ast.StringExpr{NodeInfo: ast.NodeInfo{Range: ex.Span()}, Value: ex.Value}
 	case *NilExpr:
+		return &ast.NilExpr{NodeInfo: ast.NodeInfo{Range: ex.Span()}}
+	case *ZeroExpr:
 		return &ast.NilExpr{NodeInfo: ast.NodeInfo{Range: ex.Span()}}
 	case *UnaryExpr:
 		return &ast.UnaryExpr{NodeInfo: ast.NodeInfo{Range: ex.Span()}, Op: ex.Op, Right: toASTExpr(ex.Right)}

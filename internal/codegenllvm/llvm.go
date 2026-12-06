@@ -3141,6 +3141,18 @@ func (p llvmAtomicExprEmitPlan) emit() (string, string, ast.Type, bool) {
 		return code, ptr, ast.TypeString, true
 	case *mir.NilExpr:
 		return "", "", ast.TypeInvalid, false
+	case *mir.ZeroExpr:
+		norm := normalizeLLVMType(baztypes.ToAST(ex.Type))
+		if norm == ast.TypeString {
+			emptyPtr := ctx.ir.nextTmp()
+			emptyName := ctx.strs.names[""]
+			return fmt.Sprintf("  %s = %s\n", emptyPtr, stringGEP(emptyName, 1)), emptyPtr, ast.TypeString, true
+		}
+		storage, ok := ctx.abi().storageABI(norm)
+		if !ok {
+			return "", "", ast.TypeInvalid, false
+		}
+		return "", storage.DefaultValue, norm, true
 	case *mir.IdentExpr:
 		name := ex.Name
 		if slot, ok := ctx.bindingSlot(name); ok {

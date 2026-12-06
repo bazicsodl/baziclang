@@ -89,7 +89,7 @@ ForInStmt       = "for" Ident "in" ( Expr ".." Expr | Expr ) Block ;
 BreakStmt       = "break" [ ";" ] ;
 ContinueStmt    = "continue" [ ";" ] ;
 MatchStmt       = "match" Expr "{" { MatchArm } "}" ;
-MatchArm        = VariantName [ "if" Expr ] ":" Block ;
+MatchArm        = ( VariantName | "_" ) [ "if" Expr ] ":" Block ;
 ReturnStmt      = "return" [ Expr ] [ ";" ] ;
 ExprStmt        = Expr [ ";" ] ;
 
@@ -98,7 +98,7 @@ Expr            = MatchExpr
                ;
 
 MatchExpr       = "match" Expr "{" MatchExprArm { "," MatchExprArm } [ "," ] "}" ;
-MatchExprArm    = VariantName [ "if" Expr ] ":" Expr ;
+MatchExprArm    = ( VariantName | "_" ) [ "if" Expr ] ":" Expr ;
 
 BinaryExpr      = UnaryExpr { BinaryOp UnaryExpr } ;
 UnaryExpr       = UnaryOp UnaryExpr | PrimaryExpr ;
@@ -121,6 +121,7 @@ CallExpr        = PrimaryExpr "(" [ Args ] ")" ;
 MethodCallExpr  = PrimaryExpr "." Ident "(" [ Args ] ")" ;
 FieldAccessExpr = PrimaryExpr "." Ident ;
 IndexExpr       = PrimaryExpr "[" Expr "]" ;
+TryExpr         = PrimaryExpr "?" ;
 StructLitExpr   = QualifiedType [ TypeArgs ] "{" StructLitField { "," StructLitField } [ "," ] "}" ;
 StructLitField  = Ident ":" Expr ;
 

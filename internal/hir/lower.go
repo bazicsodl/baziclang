@@ -11,12 +11,13 @@ func Lower(p *ast.Program) (*Program, error) {
 	if p == nil {
 		return nil, fmt.Errorf("hir: nil program")
 	}
+	l := &hirLowerer{}
 	out := &Program{
 		NodeInfo: NodeInfo{Range: p.Span()},
 		Decls:    make([]Decl, 0, len(p.Decls)),
 	}
 	for _, decl := range p.Decls {
-		lowered, err := lowerDecl(decl)
+		lowered, err := l.lowerDecl(decl)
 		if err != nil {
 			return nil, err
 		}
@@ -25,7 +26,12 @@ func Lower(p *ast.Program) (*Program, error) {
 	return out, nil
 }
 
-func lowerDecl(d ast.Decl) (Decl, error) {
+type hirLowerer struct {
+	tryCounter int
+	pending    []Stmt
+}
+
+func (l *hirLowerer) lowerDecl(d ast.Decl) (Decl, error) {
 	switch decl := d.(type) {
 	case *ast.ImportDecl:
 		return &ImportDecl{NodeInfo: NodeInfo{Range: decl.Span()}, Path: decl.Path, Alias: decl.Alias, ExplicitAlias: decl.ExplicitAlias}, nil
@@ -64,7 +70,7 @@ func lowerDecl(d ast.Decl) (Decl, error) {
 		for _, param := range decl.Params {
 			params = append(params, Param{Range: param.Range, Name: param.Name, Type: baztypes.MustParse(param.Type)})
 		}
-		body, err := lowerBlock(decl.Body)
+		body, err := l.lowerBlock(decl.Body)
 		if err != nil {
 			return nil, err
 		}
@@ -78,7 +84,7 @@ func lowerDecl(d ast.Decl) (Decl, error) {
 			Body:            body,
 		}, nil
 	case *ast.GlobalLetDecl:
-		init, err := lowerExpr(decl.Init)
+		init, err := l.lowerExpr(decl.Init)
 		if err != nil {
 			return nil, err
 		}
@@ -94,42 +100,50 @@ func lowerDecl(d ast.Decl) (Decl, error) {
 	}
 }
 
-func lowerBlock(b *ast.BlockStmt) (*BlockStmt, error) {
+func (l *hirLowerer) lowerBlock(b *ast.BlockStmt) (*BlockStmt, error) {
 	if b == nil {
 		return nil, nil
 	}
+	prevPending := l.pending
+	l.pending = nil
+	defer func() { l.pending = prevPending }()
 	out := &BlockStmt{NodeInfo: NodeInfo{Range: b.Span()}, Stmts: make([]Stmt, 0, len(b.Stmts))}
 	for _, stmt := range b.Stmts {
-		lowered, err := lowerStmt(stmt)
+		l.pending = nil
+		lowered, err := l.lowerStmt(stmt)
 		if err != nil {
 			return nil, err
+		}
+		if len(l.pending) > 0 {
+			out.Stmts = append(out.Stmts, l.pending...)
+			l.pending = nil
 		}
 		out.Stmts = append(out.Stmts, lowered)
 	}
 	return out, nil
 }
 
-func lowerStmt(s ast.Stmt) (Stmt, error) {
+func (l *hirLowerer) lowerStmt(s ast.Stmt) (Stmt, error) {
 	switch st := s.(type) {
 	case *ast.BlockStmt:
-		return lowerBlock(st)
+		return l.lowerBlock(st)
 	case *ast.LetStmt:
-		init, err := lowerExpr(st.Init)
+		init, err := l.lowerExpr(st.Init)
 		if err != nil {
 			return nil, err
 		}
 		return &LetStmt{NodeInfo: NodeInfo{Range: st.Span()}, Name: st.Name, Type: baztypes.MustParse(st.Type), Init: init, IsConst: st.IsConst}, nil
 	case *ast.AssignStmt:
-		target, err := lowerExpr(st.Target)
+		target, err := l.lowerExpr(st.Target)
 		if err != nil {
 			return nil, err
 		}
-		value, err := lowerExpr(st.Value)
+		value, err := l.lowerExpr(st.Value)
 		if err != nil {
 			return nil, err
 		}
 		if st.Op != "" {
-			lhs, err := lowerExpr(st.Target)
+			lhs, err := l.lowerExpr(st.Target)
 			if err != nil {
 				return nil, err
 			}
@@ -142,27 +156,47 @@ func lowerStmt(s ast.Stmt) (Stmt, error) {
 		}
 		return &AssignStmt{NodeInfo: NodeInfo{Range: st.Span()}, Target: target, Value: value}, nil
 	case *ast.IfStmt:
-		cond, err := lowerExpr(st.Cond)
+		cond, err := l.lowerExpr(st.Cond)
 		if err != nil {
 			return nil, err
 		}
-		thenBlock, err := lowerBlock(st.Then)
+		thenBlock, err := l.lowerBlock(st.Then)
 		if err != nil {
 			return nil, err
 		}
-		elseBlock, err := lowerBlock(st.Else)
+		elseBlock, err := l.lowerBlock(st.Else)
 		if err != nil {
 			return nil, err
 		}
 		return &IfStmt{NodeInfo: NodeInfo{Range: st.Span()}, Cond: cond, Then: thenBlock, Else: elseBlock}, nil
 	case *ast.WhileStmt:
-		cond, err := lowerExpr(st.Cond)
+		savedPending := l.pending
+		l.pending = nil
+		cond, err := l.lowerExpr(st.Cond)
+		condPending := l.pending
+		l.pending = savedPending
 		if err != nil {
 			return nil, err
 		}
-		body, err := lowerBlock(st.Body)
+		body, err := l.lowerBlock(st.Body)
 		if err != nil {
 			return nil, err
+		}
+		if len(condPending) > 0 {
+			info := NodeInfo{Range: st.Span()}
+			loopStmts := make([]Stmt, 0, len(condPending)+1+len(body.Stmts))
+			loopStmts = append(loopStmts, condPending...)
+			loopStmts = append(loopStmts, &IfStmt{
+				NodeInfo: info,
+				Cond:     &UnaryExpr{NodeInfo: info, Op: "!", Right: cond},
+				Then:     &BlockStmt{NodeInfo: info, Stmts: []Stmt{&BreakStmt{NodeInfo: info}}},
+			})
+			loopStmts = append(loopStmts, body.Stmts...)
+			return &WhileStmt{
+				NodeInfo: info,
+				Cond:     &BoolExpr{NodeInfo: info, Value: true},
+				Body:     &BlockStmt{NodeInfo: body.NodeInfo, Stmts: loopStmts},
+			}, nil
 		}
 		return &WhileStmt{NodeInfo: NodeInfo{Range: st.Span()}, Cond: cond, Body: body}, nil
 	case *ast.BreakStmt:
@@ -170,19 +204,29 @@ func lowerStmt(s ast.Stmt) (Stmt, error) {
 	case *ast.ContinueStmt:
 		return &ContinueStmt{NodeInfo: NodeInfo{Range: st.Span()}}, nil
 	case *ast.ForInStmt:
-		return lowerForInStmt(st)
+		return l.lowerForInStmt(st)
 	case *ast.MatchStmt:
-		subject, err := lowerExpr(st.Subject)
+		subject, err := l.lowerExpr(st.Subject)
 		if err != nil {
 			return nil, err
 		}
 		arms := make([]MatchArm, 0, len(st.Arms))
 		for _, arm := range st.Arms {
-			guard, err := lowerOptionalExpr(arm.Guard)
+			if arm.Variant == "_" {
+				for _, v := range arm.WildcardVariants {
+					body, err := l.lowerBlock(arm.Body)
+					if err != nil {
+						return nil, err
+					}
+					arms = append(arms, MatchArm{Range: arm.Range, Variant: v, Body: body})
+				}
+				continue
+			}
+			guard, err := l.lowerOptionalExpr(arm.Guard)
 			if err != nil {
 				return nil, err
 			}
-			body, err := lowerBlock(arm.Body)
+			body, err := l.lowerBlock(arm.Body)
 			if err != nil {
 				return nil, err
 			}
@@ -190,13 +234,13 @@ func lowerStmt(s ast.Stmt) (Stmt, error) {
 		}
 		return &MatchStmt{NodeInfo: NodeInfo{Range: st.Span()}, Subject: subject, Arms: arms}, nil
 	case *ast.ReturnStmt:
-		value, err := lowerOptionalExpr(st.Value)
+		value, err := l.lowerOptionalExpr(st.Value)
 		if err != nil {
 			return nil, err
 		}
 		return &ReturnStmt{NodeInfo: NodeInfo{Range: st.Span()}, Value: value}, nil
 	case *ast.ExprStmt:
-		expr, err := lowerExpr(st.Expr)
+		expr, err := l.lowerExpr(st.Expr)
 		if err != nil {
 			return nil, err
 		}
@@ -206,19 +250,19 @@ func lowerStmt(s ast.Stmt) (Stmt, error) {
 	}
 }
 
-func lowerForInStmt(st *ast.ForInStmt) (Stmt, error) {
-	body, err := lowerBlock(st.Body)
+func (l *hirLowerer) lowerForInStmt(st *ast.ForInStmt) (Stmt, error) {
+	body, err := l.lowerBlock(st.Body)
 	if err != nil {
 		return nil, err
 	}
 	info := NodeInfo{Range: st.Span()}
 	intType := baztypes.MustParse(ast.TypeInt)
 	if st.RangeStart != nil {
-		startExpr, err := lowerExpr(st.RangeStart)
+		startExpr, err := l.lowerExpr(st.RangeStart)
 		if err != nil {
 			return nil, err
 		}
-		endExpr, err := lowerExpr(st.RangeEnd)
+		endExpr, err := l.lowerExpr(st.RangeEnd)
 		if err != nil {
 			return nil, err
 		}
@@ -261,7 +305,7 @@ func lowerForInStmt(st *ast.ForInStmt) (Stmt, error) {
 			},
 		}, nil
 	}
-	iterExpr, err := lowerExpr(st.Iterable)
+	iterExpr, err := l.lowerExpr(st.Iterable)
 	if err != nil {
 		return nil, err
 	}
@@ -318,7 +362,7 @@ func lowerForInStmt(st *ast.ForInStmt) (Stmt, error) {
 	}, nil
 }
 
-func lowerExpr(e ast.Expr) (Expr, error) {
+func (l *hirLowerer) lowerExpr(e ast.Expr) (Expr, error) {
 	switch ex := e.(type) {
 	case *ast.IdentExpr:
 		if ex.IsFuncRef {
@@ -340,30 +384,67 @@ func lowerExpr(e ast.Expr) (Expr, error) {
 	case *ast.NilExpr:
 		return &NilExpr{NodeInfo: NodeInfo{Range: ex.Span()}}, nil
 	case *ast.UnaryExpr:
-		right, err := lowerExpr(ex.Right)
+		right, err := l.lowerExpr(ex.Right)
 		if err != nil {
 			return nil, err
 		}
 		return &UnaryExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Op: ex.Op, Right: right}, nil
 	case *ast.BinaryExpr:
-		left, err := lowerExpr(ex.Left)
+		left, err := l.lowerExpr(ex.Left)
 		if err != nil {
 			return nil, err
 		}
-		right, err := lowerExpr(ex.Right)
+		if ex.Op == "&&" || ex.Op == "||" {
+			saved := l.pending
+			l.pending = nil
+			right, err := l.lowerExpr(ex.Right)
+			rhsPending := l.pending
+			l.pending = saved
+			if err != nil {
+				return nil, err
+			}
+			if len(rhsPending) > 0 {
+				l.tryCounter++
+				scName := fmt.Sprintf("__try_sc_%d", l.tryCounter)
+				info := NodeInfo{Range: ex.Span()}
+				l.pending = append(l.pending, &LetStmt{
+					NodeInfo: info,
+					Name:     scName,
+					Type:     baztypes.MustParse(ast.TypeBool),
+					Init:     left,
+				})
+				var cond Expr = &IdentExpr{NodeInfo: info, Name: scName}
+				if ex.Op == "||" {
+					cond = &UnaryExpr{NodeInfo: info, Op: "!", Right: cond}
+				}
+				thenStmts := append(rhsPending, &AssignStmt{
+					NodeInfo: info,
+					Target:   &IdentExpr{NodeInfo: info, Name: scName},
+					Value:    right,
+				})
+				l.pending = append(l.pending, &IfStmt{
+					NodeInfo: info,
+					Cond:     cond,
+					Then:     &BlockStmt{NodeInfo: info, Stmts: thenStmts},
+				})
+				return &IdentExpr{NodeInfo: info, Name: scName}, nil
+			}
+			return &BinaryExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Left: left, Op: ex.Op, Right: right}, nil
+		}
+		right, err := l.lowerExpr(ex.Right)
 		if err != nil {
 			return nil, err
 		}
 		return &BinaryExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Left: left, Op: ex.Op, Right: right}, nil
 	case *ast.CallExpr:
 		if ex.CalleeExpr != nil {
-			callee, err := lowerExpr(ex.CalleeExpr)
+			callee, err := l.lowerExpr(ex.CalleeExpr)
 			if err != nil {
 				return nil, err
 			}
 			args := make([]Expr, 0, len(ex.Args))
 			for _, arg := range ex.Args {
-				lowered, err := lowerExpr(arg)
+				lowered, err := l.lowerExpr(arg)
 				if err != nil {
 					return nil, err
 				}
@@ -381,7 +462,7 @@ func lowerExpr(e ast.Expr) (Expr, error) {
 		}
 		args := make([]Expr, 0, len(ex.Args))
 		for _, arg := range ex.Args {
-			lowered, err := lowerExpr(arg)
+			lowered, err := l.lowerExpr(arg)
 			if err != nil {
 				return nil, err
 			}
@@ -392,7 +473,7 @@ func lowerExpr(e ast.Expr) (Expr, error) {
 		if ex.ResolvedGlobal != "" {
 			return &IdentExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Name: ex.ResolvedGlobal}, nil
 		}
-		object, err := lowerExpr(ex.Object)
+		object, err := l.lowerExpr(ex.Object)
 		if err != nil {
 			return nil, err
 		}
@@ -400,7 +481,7 @@ func lowerExpr(e ast.Expr) (Expr, error) {
 	case *ast.StructLitExpr:
 		fields := make([]StructLitField, 0, len(ex.Fields))
 		for _, field := range ex.Fields {
-			value, err := lowerExpr(field.Value)
+			value, err := l.lowerExpr(field.Value)
 			if err != nil {
 				return nil, err
 			}
@@ -410,7 +491,7 @@ func lowerExpr(e ast.Expr) (Expr, error) {
 	case *ast.ArrayLitExpr:
 		elems := make([]Expr, 0, len(ex.Elements))
 		for _, el := range ex.Elements {
-			lowered, err := lowerExpr(el)
+			lowered, err := l.lowerExpr(el)
 			if err != nil {
 				return nil, err
 			}
@@ -424,11 +505,11 @@ func lowerExpr(e ast.Expr) (Expr, error) {
 	case *ast.MapLitExpr:
 		entries := make([]MapLitEntry, 0, len(ex.Entries))
 		for _, entry := range ex.Entries {
-			k, err := lowerExpr(entry.Key)
+			k, err := l.lowerExpr(entry.Key)
 			if err != nil {
 				return nil, err
 			}
-			v, err := lowerExpr(entry.Value)
+			v, err := l.lowerExpr(entry.Value)
 			if err != nil {
 				return nil, err
 			}
@@ -441,30 +522,81 @@ func lowerExpr(e ast.Expr) (Expr, error) {
 			Entries:   entries,
 		}, nil
 	case *ast.IndexExpr:
-		target, err := lowerExpr(ex.Target)
+		target, err := l.lowerExpr(ex.Target)
 		if err != nil {
 			return nil, err
 		}
-		idx, err := lowerExpr(ex.Index)
+		idx, err := l.lowerExpr(ex.Index)
 		if err != nil {
 			return nil, err
 		}
 		return &IndexExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Target: target, Index: idx}, nil
+	case *ast.TryExpr:
+		inner, err := l.lowerExpr(ex.Expr)
+		if err != nil {
+			return nil, err
+		}
+		l.tryCounter++
+		tmpName := fmt.Sprintf("__try_res_%d", l.tryCounter)
+		info := NodeInfo{Range: ex.Span()}
+		l.pending = append(l.pending, &LetStmt{
+			NodeInfo: info,
+			Name:     tmpName,
+			Type:     baztypes.MustParse(ex.ResultType),
+			Init:     inner,
+			IsConst:  true,
+		})
+		l.pending = append(l.pending, &IfStmt{
+			NodeInfo: info,
+			Cond: &UnaryExpr{
+				NodeInfo: info,
+				Op:       "!",
+				Right:    &FieldAccessExpr{NodeInfo: info, Object: &IdentExpr{NodeInfo: info, Name: tmpName}, Field: "is_ok"},
+			},
+			Then: &BlockStmt{
+				NodeInfo: info,
+				Stmts: []Stmt{
+					&ReturnStmt{
+						NodeInfo: info,
+						Value: &StructLitExpr{
+							NodeInfo: info,
+							TypeName: string(ex.ReturnType),
+							Fields: []StructLitField{
+								{Range: ex.Span(), Name: "is_ok", Value: &BoolExpr{NodeInfo: info, Value: false}},
+								{Range: ex.Span(), Name: "value", Value: &ZeroExpr{NodeInfo: info, Type: baztypes.MustParse(ex.ReturnOkType)}},
+								{Range: ex.Span(), Name: "err", Value: &FieldAccessExpr{NodeInfo: info, Object: &IdentExpr{NodeInfo: info, Name: tmpName}, Field: "err"}},
+							},
+						},
+					},
+				},
+			},
+		})
+		return &FieldAccessExpr{NodeInfo: info, Object: &IdentExpr{NodeInfo: info, Name: tmpName}, Field: "value"}, nil
 	case *ast.MatchExpr:
 		if ex.ResolvedType == ast.TypeInvalid {
 			return nil, fmt.Errorf("hir: unresolved match expression type at %d:%d", ex.Span().Start.Line, ex.Span().Start.Col)
 		}
-		subject, err := lowerExpr(ex.Subject)
+		subject, err := l.lowerExpr(ex.Subject)
 		if err != nil {
 			return nil, err
 		}
 		arms := make([]MatchExprArm, 0, len(ex.Arms))
 		for _, arm := range ex.Arms {
-			guard, err := lowerOptionalExpr(arm.Guard)
+			if arm.Variant == "_" {
+				for _, v := range arm.WildcardVariants {
+					value, err := l.lowerExpr(arm.Value)
+					if err != nil {
+						return nil, err
+					}
+					arms = append(arms, MatchExprArm{Range: arm.Range, Variant: v, Value: value})
+				}
+				continue
+			}
+			guard, err := l.lowerOptionalExpr(arm.Guard)
 			if err != nil {
 				return nil, err
 			}
-			value, err := lowerExpr(arm.Value)
+			value, err := l.lowerExpr(arm.Value)
 			if err != nil {
 				return nil, err
 			}
@@ -480,7 +612,7 @@ func lowerExpr(e ast.Expr) (Expr, error) {
 		for _, capVar := range ex.Captures {
 			captures = append(captures, CaptureVar{Name: capVar.Name, Type: baztypes.MustParse(capVar.Type)})
 		}
-		body, err := lowerBlock(ex.Body)
+		body, err := l.lowerBlock(ex.Body)
 		if err != nil {
 			return nil, err
 		}
@@ -505,11 +637,11 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func lowerOptionalExpr(e ast.Expr) (Expr, error) {
+func (l *hirLowerer) lowerOptionalExpr(e ast.Expr) (Expr, error) {
 	if e == nil {
 		return nil, nil
 	}
-	return lowerExpr(e)
+	return l.lowerExpr(e)
 }
 
 func cloneTypeMap(in map[string]ast.Type) map[string]baztypes.Type {

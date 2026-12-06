@@ -248,10 +248,11 @@ func (*ContinueStmt) node() {}
 func (*ContinueStmt) stmt() {}
 
 type MatchArm struct {
-	Range   source.Span
-	Variant string
-	Guard   Expr
-	Body    *BlockStmt
+	Range            source.Span
+	Variant          string
+	WildcardVariants []string
+	Guard            Expr
+	Body             *BlockStmt
 }
 
 type MatchStmt struct {
@@ -264,10 +265,11 @@ func (*MatchStmt) node() {}
 func (*MatchStmt) stmt() {}
 
 type MatchExprArm struct {
-	Range   source.Span
-	Variant string
-	Guard   Expr
-	Value   Expr
+	Range            source.Span
+	Variant          string
+	WildcardVariants []string
+	Guard            Expr
+	Value            Expr
 }
 
 type MatchExpr struct {
@@ -279,6 +281,19 @@ type MatchExpr struct {
 
 func (*MatchExpr) node() {}
 func (*MatchExpr) expr() {}
+
+type TryExpr struct {
+	NodeInfo
+	Expr         Expr
+	ResultType   Type
+	OkType       Type
+	ErrType      Type
+	ReturnType   Type
+	ReturnOkType Type
+}
+
+func (*TryExpr) node() {}
+func (*TryExpr) expr() {}
 
 type ReturnStmt struct {
 	NodeInfo

@@ -626,8 +626,22 @@ func (c *Checker) checkMatchStmt(st *ast.MatchStmt) error {
 		return err
 	}
 	unguarded := map[string]bool{}
+	wildcardIdx := -1
 	for i := range st.Arms {
 		arm := &st.Arms[i]
+		if wildcardIdx >= 0 {
+			return c.diagAt(arm.Range, "unreachable match arm after wildcard '_'")
+		}
+		if arm.Variant == "_" {
+			if arm.Guard != nil {
+				return c.nodeError(arm.Guard, "wildcard match arm '_' cannot have a guard")
+			}
+			wildcardIdx = i
+			if err := c.checkBlock(arm.Body); err != nil {
+				return err
+			}
+			continue
+		}
 		variant, err := c.validateMatchVariant(enumName, enumSig, unguarded, arm.Variant, arm.Guard, arm.Range)
 		if err != nil {
 			return err
@@ -644,6 +658,13 @@ func (c *Checker) checkMatchStmt(st *ast.MatchStmt) error {
 		}
 		if err := c.checkBlock(arm.Body); err != nil {
 			return err
+		}
+	}
+	if wildcardIdx >= 0 {
+		missing := collectMissingEnumVariants(enumSig.Variants, unguarded)
+		st.Arms[wildcardIdx].WildcardVariants = missing
+		for _, v := range missing {
+			unguarded[v] = true
 		}
 	}
 	if err := ensureMatchExhaustive(enumName, enumSig.Variants, unguarded); err != nil {
@@ -1106,6 +1127,28 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 		return ast.TypeInvalid, c.nodeError(ex.Target, "cannot index into non-array type %s", targetType)
 	case *ast.FuncLitExpr:
 		return c.checkFuncLitExpr(ex)
+	case *ast.TryExpr:
+		resType, err := c.exprType(ex.Expr)
+		if err != nil {
+			return ast.TypeInvalid, err
+		}
+		base, args, ok := splitGenericType(string(resType))
+		if !ok || base != "Result" || len(args) != 2 {
+			return ast.TypeInvalid, c.nodeError(ex, "'?' requires a Result[T, E] expression, got %s", resType)
+		}
+		retBase, retArgs, retOk := splitGenericType(string(c.currentFn))
+		if !retOk || retBase != "Result" || len(retArgs) != 2 {
+			return ast.TypeInvalid, c.nodeError(ex, "'?' can only be used in a function returning Result[_, %s], got %s", args[1], c.currentFn)
+		}
+		if args[1] != retArgs[1] {
+			return ast.TypeInvalid, c.nodeError(ex, "'?' error type mismatch: expression has error %s, enclosing function returns error %s", args[1], retArgs[1])
+		}
+		ex.ResultType = resType
+		ex.OkType = ast.Type(args[0])
+		ex.ErrType = ast.Type(args[1])
+		ex.ReturnType = c.currentFn
+		ex.ReturnOkType = ast.Type(retArgs[0])
+		return ex.OkType, nil
 	case *ast.MatchExpr:
 		enumName, enumSig, err := c.resolveMatchSubjectEnum(ex.Subject)
 		if err != nil {
@@ -1113,20 +1156,31 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 		}
 		unguarded := map[string]bool{}
 		armType := ast.TypeInvalid
+		wildcardIdx := -1
 		for i := range ex.Arms {
 			arm := &ex.Arms[i]
-			variant, err := c.validateMatchVariant(enumName, enumSig, unguarded, arm.Variant, arm.Guard, arm.Range)
-			if err != nil {
-				return ast.TypeInvalid, err
+			if wildcardIdx >= 0 {
+				return ast.TypeInvalid, c.diagAt(arm.Range, "unreachable match arm after wildcard '_'")
 			}
-			arm.Variant = variant
-			if arm.Guard != nil {
-				t, err := c.exprType(arm.Guard)
+			if arm.Variant == "_" {
+				if arm.Guard != nil {
+					return ast.TypeInvalid, c.nodeError(arm.Guard, "wildcard match arm '_' cannot have a guard")
+				}
+				wildcardIdx = i
+			} else {
+				variant, err := c.validateMatchVariant(enumName, enumSig, unguarded, arm.Variant, arm.Guard, arm.Range)
 				if err != nil {
 					return ast.TypeInvalid, err
 				}
-				if t != ast.TypeBool {
-					return ast.TypeInvalid, c.nodeError(arm.Guard, "match guard must be bool, got %s", t)
+				arm.Variant = variant
+				if arm.Guard != nil {
+					t, err := c.exprType(arm.Guard)
+					if err != nil {
+						return ast.TypeInvalid, err
+					}
+					if t != ast.TypeBool {
+						return ast.TypeInvalid, c.nodeError(arm.Guard, "match guard must be bool, got %s", t)
+					}
 				}
 			}
 			t, err := c.exprType(arm.Value)
@@ -1139,6 +1193,13 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 			}
 			if armType != t {
 				return ast.TypeInvalid, c.fieldError(arm.Range, "match expression arm type mismatch, expected %s got %s", armType, t)
+			}
+		}
+		if wildcardIdx >= 0 {
+			missing := collectMissingEnumVariants(enumSig.Variants, unguarded)
+			ex.Arms[wildcardIdx].WildcardVariants = missing
+			for _, v := range missing {
+				unguarded[v] = true
 			}
 		}
 		if err := ensureMatchExhaustive(enumName, enumSig.Variants, unguarded); err != nil {
@@ -1643,6 +1704,17 @@ func (c *Checker) isValidMapKeyType(t ast.Type, typeParams map[string]bool) bool
 		return true
 	}
 	return false
+}
+
+func collectMissingEnumVariants(variants map[string]bool, covered map[string]bool) []string {
+	missing := make([]string, 0, len(variants))
+	for v := range variants {
+		if !covered[v] {
+			missing = append(missing, v)
+		}
+	}
+	sort.Strings(missing)
+	return missing
 }
 
 func contains(values []string, target string) bool {

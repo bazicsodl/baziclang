@@ -52,6 +52,7 @@ const (
 	Colon     TokenKind = ":"
 	Dot       TokenKind = "."
 	DotDot    TokenKind = ".."
+	Question  TokenKind = "?"
 
 	Plus      TokenKind = "+"
 	PlusEq    TokenKind = "+="
@@ -206,6 +207,10 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 			l.advance()
 			tokens = append(tokens, l.newToken(Colon, ":", startOffset, startLine, startCol))
 			l.last = Colon
+		case '?':
+			l.advance()
+			tokens = append(tokens, l.newToken(Question, "?", startOffset, startLine, startCol))
+			l.last = Question
 		case '.':
 			l.advance()
 			if l.match('.') {
@@ -440,7 +445,7 @@ func (l *Lexer) canInsertSemicolon() bool {
 		return false
 	}
 	switch l.last {
-	case Ident, Int, Float, String, KwTrue, KwFalse, KwNil, RParen, RBracket, RBrace, KwReturn, KwBreak, KwContinue:
+	case Ident, Int, Float, String, KwTrue, KwFalse, KwNil, RParen, RBracket, RBrace, Question, KwReturn, KwBreak, KwContinue:
 		return true
 	default:
 		return false

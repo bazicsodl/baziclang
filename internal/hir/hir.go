@@ -269,6 +269,14 @@ type NilExpr struct {
 func (*NilExpr) node() {}
 func (*NilExpr) expr() {}
 
+type ZeroExpr struct {
+	NodeInfo
+	Type baztypes.Type
+}
+
+func (*ZeroExpr) node() {}
+func (*ZeroExpr) expr() {}
+
 type UnaryExpr struct {
 	NodeInfo
 	Op    string

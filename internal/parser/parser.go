@@ -1042,6 +1042,14 @@ func (p *Parser) parsePostfix() (ast.Expr, error) {
 			}
 			continue
 		}
+		if p.match(lexer.Question) {
+			qTok := p.previous()
+			expr = &ast.TryExpr{
+				NodeInfo: ast.NodeInfo{Range: source.Join(expr.Span(), qTok.Span)},
+				Expr:     expr,
+			}
+			continue
+		}
 		break
 	}
 	return expr, nil

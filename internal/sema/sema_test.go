@@ -353,6 +353,50 @@ func TestMapValidationErrors(t *testing.T) {
 	}
 }
 
+func TestTryAndWildcardValidationErrors(t *testing.T) {
+	prelude := "struct Error { message: string }\nstruct Result[T, E] { is_ok: bool\n value: T\n err: E }\n"
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "try on non-result",
+			src:  prelude + "fn f(): Result[int, Error] {\n    let x = 5?\n    return Result[int, Error] { is_ok: true, value: x, err: Error { message: \"\" } }\n}\nfn main(): void {}\n",
+			want: "'?' requires a Result[T, E] expression",
+		},
+		{
+			name: "try in non-result function",
+			src:  prelude + "fn f(): int {\n    return parse_int(\"1\")?\n}\nfn main(): void {}\n",
+			want: "'?' can only be used in a function returning Result",
+		},
+		{
+			name: "try error type mismatch",
+			src:  prelude + "fn f(r: Result[int, string]): Result[int, Error] {\n    let x = r?\n    return Result[int, Error] { is_ok: true, value: x, err: Error { message: \"\" } }\n}\nfn main(): void {}\n",
+			want: "'?' error type mismatch",
+		},
+		{
+			name: "guarded wildcard rejected",
+			src:  "enum C { R, G }\nfn f(c: C): int {\n    return match c { _ if true: 1 }\n}\nfn main(): void {}\n",
+			want: "wildcard match arm '_' cannot have a guard",
+		},
+		{
+			name: "arm after wildcard rejected",
+			src:  "enum C { R, G }\nfn f(c: C): int {\n    return match c { _: 1, R: 2 }\n}\nfn main(): void {}\n",
+			want: "unreachable match arm after wildcard '_'",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prog := parseProgramForSema(t, tc.src)
+			err := New().Check(prog)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error containing %q, got: %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func parseProgramForSema(t *testing.T, src string) *ast.Program {
 	t.Helper()
 	tokens, err := lexer.New(src).Tokenize()

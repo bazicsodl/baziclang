@@ -481,12 +481,18 @@ func (r goFuncRenderer) renderLocalDecls() string {
 			names = append(names, name)
 		}
 		sort.Strings(names)
+		readNames := collectCFGReadNames(r.plan.fn)
 		for _, name := range names {
 			b.WriteString("\tvar ")
 			b.WriteString(name)
 			b.WriteString(" ")
 			b.WriteString(mapHIRType(lets[name]))
 			b.WriteString("\n")
+			if _, read := readNames[name]; !read {
+				b.WriteString("\t_ = ")
+				b.WriteString(name)
+				b.WriteString("\n")
+			}
 		}
 	}
 	return b.String()
@@ -612,12 +618,21 @@ func renderGoCFGBlock(plan goCFGBlockRenderPlan) (string, error) {
 
 func genSingleBlockFuncMIR(block *mir.BasicBlock, deadSynthetic map[int]bool) (string, error) {
 	var b strings.Builder
+	readNames := map[string]struct{}{}
+	collectBasicBlockReadNames(readNames, block, deadSynthetic)
 	for i, instr := range block.Instrs {
 		line, err := genLinearStmtMIR(instr, deadSynthetic[i])
 		if err != nil {
 			return "", err
 		}
 		b.WriteString(line)
+		if !deadSynthetic[i] {
+			if name, _, ok := mir.NamedValueStmtBinding(instr); ok && name != "_" {
+				if _, read := readNames[name]; !read {
+					b.WriteString("_ = " + name + "\n")
+				}
+			}
+		}
 	}
 	term, err := genLinearTerminatorMIR(block.Term, nil)
 	if err != nil {
@@ -625,6 +640,48 @@ func genSingleBlockFuncMIR(block *mir.BasicBlock, deadSynthetic map[int]bool) (s
 	}
 	b.WriteString(term)
 	return b.String(), nil
+}
+
+func collectCFGReadNames(fn *mir.FuncDecl) map[string]struct{} {
+	out := map[string]struct{}{}
+	if fn == nil || fn.CFG == nil {
+		return out
+	}
+	for _, blk := range fn.CFG.Blocks {
+		collectBasicBlockReadNames(out, blk, nil)
+	}
+	return out
+}
+
+func collectBasicBlockReadNames(out map[string]struct{}, blk *mir.BasicBlock, dead map[int]bool) {
+	if blk == nil {
+		return
+	}
+	visitExpr := func(e mir.Expr) {
+		mir.WalkExpr(e, func(expr mir.Expr) {
+			if id, ok := expr.(*mir.IdentExpr); ok {
+				out[id.Name] = struct{}{}
+			}
+		})
+	}
+	for i, instr := range blk.Instrs {
+		if dead != nil && dead[i] {
+			continue
+		}
+		if info, ok := mir.LinearStmtInfo(instr); ok && info.Target != nil {
+			visitExpr(info.Value)
+			switch tgt := info.Target.(type) {
+			case *mir.FieldAccessExpr:
+				visitExpr(tgt.Object)
+			case *mir.IndexExpr:
+				visitExpr(tgt.Target)
+				visitExpr(tgt.Index)
+			}
+			continue
+		}
+		mir.WalkStmtExprs(instr, visitExpr)
+	}
+	mir.WalkTerminatorExprs(blk.Term, visitExpr)
 }
 
 func requireMIRCFG(fn *mir.FuncDecl) error {
@@ -1133,6 +1190,8 @@ func (p goAtomicExprPlan) render() (string, bool, error) {
 		return strconv.Quote(ex.Value), true, nil
 	case *mir.NilExpr:
 		return "", true, fmt.Errorf("codegen: nil literal is unsupported; semantic validation should reject it")
+	case *mir.ZeroExpr:
+		return fmt.Sprintf("*new(%s)", mapHIRType(ex.Type)), true, nil
 	default:
 		return "", false, nil
 	}

@@ -306,7 +306,7 @@ func validateStmt(ctx *typeContext, s Stmt, ret baztypes.Type) error {
 
 func validateExpr(ctx *typeContext, e Expr) error {
 	switch ex := e.(type) {
-	case *IdentExpr, *IntExpr, *FloatExpr, *BoolExpr, *StringExpr, *NilExpr:
+	case *IdentExpr, *IntExpr, *FloatExpr, *BoolExpr, *StringExpr, *NilExpr, *ZeroExpr:
 		return nil
 	case *UnaryExpr:
 		return validateExpr(ctx, ex.Right)
@@ -610,6 +610,8 @@ func (l *mirLowerer) lowerExpr(e hir.Expr) (Expr, error) {
 		return &StringExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Value: ex.Value}, nil
 	case *hir.NilExpr:
 		return &NilExpr{NodeInfo: NodeInfo{Range: ex.Span()}}, nil
+	case *hir.ZeroExpr:
+		return &ZeroExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Type: ex.Type}, nil
 	case *hir.UnaryExpr:
 		right, err := l.lowerExpr(ex.Right)
 		if err != nil {

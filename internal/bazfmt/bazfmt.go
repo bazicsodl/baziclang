@@ -444,6 +444,12 @@ func formatExpr(e ast.Expr) (string, error) {
 			return "", err
 		}
 		return target + "[" + idx + "]", nil
+	case *ast.TryExpr:
+		inner, err := formatExpr(ex.Expr)
+		if err != nil {
+			return "", err
+		}
+		return inner + "?", nil
 	case *ast.FuncLitExpr:
 		params := make([]string, 0, len(ex.Params))
 		for _, p := range ex.Params {

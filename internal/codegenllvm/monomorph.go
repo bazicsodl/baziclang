@@ -273,7 +273,7 @@ func (m *monoCtx) rewriteStmt(s ast.Stmt, mapping map[string]ast.Type, env map[s
 				guard, _ = m.rewriteExpr(arm.Guard, mapping, env)
 			}
 			body := m.rewriteBlock(arm.Body, mapping, env)
-			arms = append(arms, ast.MatchArm{Variant: arm.Variant, Guard: guard, Body: body})
+			arms = append(arms, ast.MatchArm{Range: arm.Range, Variant: arm.Variant, WildcardVariants: append([]string{}, arm.WildcardVariants...), Guard: guard, Body: body})
 		}
 		return &ast.MatchStmt{Subject: subj, Arms: arms}
 	default:
@@ -445,6 +445,22 @@ func (m *monoCtx) rewriteExpr(e ast.Expr, mapping map[string]ast.Type, env map[s
 			Body:       body,
 			Captures:   captures,
 		}, baztypes.Func(rawParamTypes, rawRet)
+	case *ast.TryExpr:
+		inner, _ := m.rewriteExpr(ex.Expr, mapping, env)
+		rawRes := substituteType(ex.ResultType, mapping)
+		rawOk := substituteType(ex.OkType, mapping)
+		rawErr := substituteType(ex.ErrType, mapping)
+		rawRet := substituteType(ex.ReturnType, mapping)
+		rawRetOk := substituteType(ex.ReturnOkType, mapping)
+		return &ast.TryExpr{
+			NodeInfo:     ex.NodeInfo,
+			Expr:         inner,
+			ResultType:   m.normalizeType(rawRes),
+			OkType:       m.normalizeType(rawOk),
+			ErrType:      m.normalizeType(rawErr),
+			ReturnType:   m.normalizeType(rawRet),
+			ReturnOkType: m.normalizeType(rawRetOk),
+		}, rawOk
 	case *ast.MatchExpr:
 		subj, _ := m.rewriteExpr(ex.Subject, mapping, env)
 		arms := make([]ast.MatchExprArm, 0, len(ex.Arms))
@@ -454,7 +470,7 @@ func (m *monoCtx) rewriteExpr(e ast.Expr, mapping map[string]ast.Type, env map[s
 				guard, _ = m.rewriteExpr(arm.Guard, mapping, env)
 			}
 			val, _ := m.rewriteExpr(arm.Value, mapping, env)
-			arms = append(arms, ast.MatchExprArm{Variant: arm.Variant, Guard: guard, Value: val})
+			arms = append(arms, ast.MatchExprArm{Range: arm.Range, Variant: arm.Variant, WildcardVariants: append([]string{}, arm.WildcardVariants...), Guard: guard, Value: val})
 		}
 		raw := substituteType(ex.ResolvedType, mapping)
 		norm := m.normalizeType(raw)
