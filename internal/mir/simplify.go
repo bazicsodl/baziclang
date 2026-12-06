@@ -134,6 +134,7 @@ func simplifyStmt(ctx *typeContext, s Stmt, consts map[string]Expr) Stmt {
 		if out, ok := MapStmtControl[Stmt](info,
 			func(block *Block) Stmt {
 				simplifyBlock(ctx, block, consts)
+				invalidateBlockMutatedConsts(block, consts)
 				return s
 			},
 			func(cond Expr, then, els *Block) Stmt {
@@ -147,6 +148,7 @@ func simplifyStmt(ctx *typeContext, s Stmt, consts map[string]Expr) Stmt {
 				return s
 			},
 			func(cond Expr, body *Block) Stmt {
+				invalidateBlockMutatedConsts(body, consts)
 				RewriteStmtExprs(s, func(expr Expr) Expr {
 					return simplifyExprWithConsts(ctx, expr, consts)
 				})
@@ -233,6 +235,30 @@ func invalidateAssignTargetConsts(consts map[string]Expr, target Expr) {
 	case *FieldAccessExpr:
 		invalidateAssignTargetConsts(consts, ex.Object)
 	}
+}
+
+func invalidateBlockMutatedConsts(b *Block, consts map[string]Expr) {
+	if b == nil || len(consts) == 0 {
+		return
+	}
+	for _, stmt := range b.Stmts {
+		invalidateStmtMutatedConsts(stmt, consts)
+	}
+}
+
+func invalidateStmtMutatedConsts(s Stmt, consts map[string]Expr) {
+	if s == nil || len(consts) == 0 {
+		return
+	}
+	if assign, ok := s.(*AssignStmt); ok {
+		invalidateAssignTargetConsts(consts, assign.Target)
+	}
+	if name, ok := ValueStmtBindingName(s); ok && name != "" && name != "_" {
+		delete(consts, name)
+	}
+	WalkStmtChildBlocks(s, func(child *Block) {
+		invalidateBlockMutatedConsts(child, consts)
+	})
 }
 
 func rebuildValueStmt(s Stmt, typ baztypes.Type, expr Expr) Stmt {

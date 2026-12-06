@@ -186,9 +186,16 @@ func Sync(root string) error {
 		GeneratedAtRFC3339: time.Now().UTC().Format(time.RFC3339),
 		Deps:               map[string]LockedDep{},
 	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		return err
+	}
 	for alias, src := range m.Deps {
 		if err := validateAlias(alias); err != nil {
 			return err
+		}
+		if !filepath.IsAbs(src) {
+			src = filepath.Clean(filepath.Join(rootAbs, src))
 		}
 		src, err = filepath.Abs(src)
 		if err != nil {
@@ -205,9 +212,10 @@ func Sync(root string) error {
 		if err != nil {
 			return fmt.Errorf("checksum %s: %w", alias, err)
 		}
+		provenancePath := formatProvenanceSourcePath(rootAbs, src)
 		dep := LockedDep{
 			Provenance: Provenance{
-				SourcePath: filepath.Clean(src),
+				SourcePath: provenancePath,
 				SourceKind: "local_path",
 			},
 			Integrity: Integrity{
@@ -291,7 +299,8 @@ func Verify(root string) error {
 		if err != nil {
 			return err
 		}
-		if locked.Provenance.SourcePath != "" && !sourcePathsEquivalent(locked.Provenance.SourcePath, src) {
+		lockedSrc := resolveProvenanceSourcePath(root, locked.Provenance.SourcePath)
+		if lockedSrc != "" && !sourcePathsEquivalent(lockedSrc, src) {
 			return fmt.Errorf("source path mismatch for package '%s': manifest '%s' vs lock '%s'; run 'bazc pkg sync'", alias, src, locked.Provenance.SourcePath)
 		}
 		if locked.Provenance.SourceKind == "local_path" {
@@ -308,6 +317,43 @@ func Verify(root string) error {
 		}
 	}
 	return nil
+}
+
+func formatProvenanceSourcePath(rootAbs, srcAbs string) string {
+	rel, err := filepath.Rel(rootAbs, srcAbs)
+	if err == nil && rel != "" && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.ToSlash(rel)
+	}
+	return filepath.Clean(srcAbs)
+}
+
+func resolveProvenanceSourcePath(root, stored string) string {
+	stored = strings.TrimSpace(stored)
+	if stored == "" {
+		return ""
+	}
+	if isAbsoluteProvenancePath(stored) {
+		return stored
+	}
+	rootAbs, err := filepath.Abs(root)
+	if err != nil {
+		rootAbs = root
+	}
+	return filepath.Clean(filepath.Join(rootAbs, filepath.FromSlash(stored)))
+}
+
+func isAbsoluteProvenancePath(p string) bool {
+	if filepath.IsAbs(p) {
+		return true
+	}
+	norm := strings.ReplaceAll(p, "\\", "/")
+	if strings.HasPrefix(norm, "/") {
+		return true
+	}
+	if len(norm) >= 3 && isASCIILetter(norm[0]) && norm[1] == ':' && norm[2] == '/' {
+		return true
+	}
+	return false
 }
 
 func sourcePathsEquivalent(a, b string) bool {

@@ -3520,6 +3520,49 @@ func exprContains(e Expr, pred func(Expr) bool) bool {
 	return false
 }
 
+func TestLowerDoesNotFoldLoopMutatedConditionOrIncrement(t *testing.T) {
+	src := `fn main(): void {
+	let i = 0
+	let j = 0
+	while i < 2 {
+		j = 0
+		while j < 2 {
+			j = j + 1
+		}
+		i = i + 1
+	}
+	println(j)
+}`
+	prog := parseAndCheck(t, src)
+	hp, err := hir.Lower(prog)
+	if err != nil {
+		t.Fatalf("hir lower: %v", err)
+	}
+	mp, err := Lower(hp)
+	if err != nil {
+		t.Fatalf("mir lower: %v", err)
+	}
+	var fn *FuncDecl
+	for _, decl := range mp.Decls {
+		if f, ok := decl.(*FuncDecl); ok && f.Name == "main" {
+			fn = f
+			break
+		}
+	}
+	if fn == nil || fn.CFG == nil {
+		t.Fatalf("expected MIR CFG for main")
+	}
+	condCount := 0
+	for _, block := range fn.CFG.Blocks {
+		if _, ok := block.Term.(*CondTerminator); ok {
+			condCount++
+		}
+	}
+	if condCount < 2 {
+		t.Fatalf("expected both outer and inner while loop conditions to remain conditional, got %d cond terminators", condCount)
+	}
+}
+
 func parseAndCheck(t *testing.T, src string) *ast.Program {
 	t.Helper()
 	tokens, err := lexer.New(src).Tokenize()

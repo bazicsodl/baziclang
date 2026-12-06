@@ -2,6 +2,7 @@ package codegenllvm
 
 import (
 	"fmt"
+	"math"
 	"runtime"
 	"strconv"
 	"strings"
@@ -2926,13 +2927,24 @@ func emitAtomicExprMIRLLVM(ctx *funcCtx, e mir.Expr) (string, string, ast.Type, 
 	return llvmAtomicExprEmitPlan{ctx: ctx, expr: e}.emit()
 }
 
+func formatLLVMFloat(v float64) string {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return fmt.Sprintf("0x%016X", math.Float64bits(v))
+	}
+	s := strconv.FormatFloat(v, 'f', -1, 64)
+	if !strings.Contains(s, ".") {
+		s += ".0"
+	}
+	return s
+}
+
 func (p llvmAtomicExprEmitPlan) emit() (string, string, ast.Type, bool) {
 	ctx := p.ctx
 	switch ex := p.expr.(type) {
 	case *mir.IntExpr:
 		return "", strconv.FormatInt(ex.Value, 10), ast.TypeInt, true
 	case *mir.FloatExpr:
-		return "", strconv.FormatFloat(ex.Value, 'f', -1, 64), ast.TypeFloat, true
+		return "", formatLLVMFloat(ex.Value), ast.TypeFloat, true
 	case *mir.BoolExpr:
 		if ex.Value {
 			return "", "1", ast.TypeBool, true

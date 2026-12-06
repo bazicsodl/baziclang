@@ -1,30 +1,30 @@
 {
   "name": "baziclang",
   "version": 2,
-  "signing_public_key": "hchZfXqjD9m5U1qo5H9jmVXkXfBMZxd9i8RxdAOvHQI=",
+  "signing_public_key": "gv7V3cBWvRi78KhmIOhfKKWMNVLIhs4vB7MeEjXkZKw=",
   "deps": {
     "std": {
       "provenance": {
-        "source_path": "C:\\Users\\Ipeh\\Documents\\baziclang\\std",
+        "source_path": "std",
         "source_kind": "local_path"
       },
       "integrity": {
         "algorithm": "sha256",
-        "checksum": "7170e22d7533b13463c3c2017e9a57aebef327e05c9e3d577e137f82ea2f8c5a"
+        "checksum": "b0bcf5e4502c38e4028139654abd3e5c416d1cc6cb48a32ba78ac41db28828e9"
       },
-      "signature": "tNVt+86nN9CTXiCHK4+rLOz5LNsJRvUBvwAoo8q81yLT4f3jGzRtEtMAj/4Ll6Db8qzuZ4TKOYIflBjxPfgYDg=="
+      "signature": "I0CqVdOZcvCkIxofTYPrA8Y79ahSegHBLkvkrQSUdM7bUdT0QOrbfeBwFjIt+MsA+MgcfBiufe1wZXipTNBqCA=="
     },
     "stdutil": {
       "provenance": {
-        "source_path": "C:\\Users\\Ipeh\\Documents\\baziclang\\examples\\packages\\stdutil",
+        "source_path": "examples/packages/stdutil",
         "source_kind": "local_path"
       },
       "integrity": {
         "algorithm": "sha256",
-        "checksum": "8d152c0a12e9c003da6c0b668da58605992159de94e60317c95f74cd91829e20"
+        "checksum": "253f3a82179916fd9a987ce942df848331570b2cfbb614a642d167e7bb18d21e"
       },
-      "signature": "7j9F5uFJi86YDpnkfvs6aJpLcubILyAEXdx4SxkS3SFGpAeFjNdrwAw9LM+HL8v2n/wbziGpXZvSViBYRyvPDA=="
+      "signature": "u6XRx/1ZgoNSgTIARCDf/2nsebeF0/rWRqdh/rAmWePanHF6gKK3ayfJyCOjtIXd+JRshqpRU0KMWz5/+2vADA=="
     }
   },
-  "generated_at": "2026-05-22T00:38:22Z"
+  "generated_at": "2026-12-06T07:48:54Z"
 }

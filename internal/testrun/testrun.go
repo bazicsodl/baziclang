@@ -134,6 +134,7 @@ func runFile(file string, opts Options) (FileResult, error) {
 	}
 	cmd := exec.Command(exePath)
 	var stdout, stderr bytes.Buffer
+	cmd.Stdin = strings.NewReader("")
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

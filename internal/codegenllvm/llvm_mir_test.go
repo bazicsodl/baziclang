@@ -827,6 +827,18 @@ func TestLLVMMetadataCollectorsUseMIRDecls(t *testing.T) {
 	}
 }
 
+func TestFormatLLVMFloatAlwaysEmitsValidIRLiteral(t *testing.T) {
+	if got := formatLLVMFloat(2.0); got != "2.0" {
+		t.Fatalf("expected 2.0, got %q", got)
+	}
+	if got := formatLLVMFloat(0.0); got != "0.0" {
+		t.Fatalf("expected 0.0, got %q", got)
+	}
+	if got := formatLLVMFloat(-3.25); got != "-3.25" {
+		t.Fatalf("expected -3.25, got %q", got)
+	}
+}
+
 func parseAndCheckLLVM(t *testing.T, src string) *ast.Program {
 	t.Helper()
 	tokens, err := lexer.New(src).Tokenize()

@@ -255,3 +255,36 @@ func TestWriteSBOM(t *testing.T) {
 		t.Fatalf("expected sbom to include util dep, got:\n%s", got)
 	}
 }
+
+func TestSyncStoresPortableRelativeSourcePathForInRepoDep(t *testing.T) {
+	root := t.TempDir()
+	depRoot := filepath.Join(root, "deps", "util")
+	if err := os.MkdirAll(depRoot, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(depRoot, "main.bz"), []byte(`fn helper(): int { return 1; }`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Init(root, "demo"); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	if err := SaveManifest(root, &Manifest{
+		Name: "demo",
+		Deps: map[string]string{"util": "./deps/util"},
+	}); err != nil {
+		t.Fatalf("save manifest: %v", err)
+	}
+	if err := Sync(root); err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	lock, err := LoadLockfile(root)
+	if err != nil {
+		t.Fatalf("load lockfile: %v", err)
+	}
+	if got := lock.Deps["util"].Provenance.SourcePath; got != "deps/util" {
+		t.Fatalf("expected portable relative provenance path 'deps/util', got %q", got)
+	}
+	if err := Verify(root); err != nil {
+		t.Fatalf("verify failed for portable relative provenance path: %v", err)
+	}
+}
