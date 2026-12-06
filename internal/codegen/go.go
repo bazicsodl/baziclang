@@ -28,12 +28,18 @@ func GenerateGo(p *ast.Program) (string, error) {
 }
 
 func GenerateGoFromMIR(mp *mir.Program) (string, error) {
-	renderer := goProgramRenderer{plan: backendmeta.CollectGoProgramPlan(mp, os.Getenv("BAZIC_TARGET"))}
+	renderer := goProgramRenderer{
+		plan:       backendmeta.CollectGoProgramPlan(mp, os.Getenv("BAZIC_TARGET")),
+		needMapHas: mir.ProgramUsesCall(mp, func(name string) bool { return name == "has" }),
+		needMapKey: mir.ProgramUsesCall(mp, func(name string) bool { return name == "keys" }),
+	}
 	return renderer.render()
 }
 
 type goProgramRenderer struct {
-	plan backendmeta.GoProgramPlan
+	plan       backendmeta.GoProgramPlan
+	needMapHas bool
+	needMapKey bool
 }
 
 type goTypeDeclRenderPlan struct {
@@ -178,6 +184,12 @@ func (r goProgramRenderer) render() (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString(r.renderPrelude())
+	if r.needMapHas {
+		b.WriteString("func __bazic_map_has[K comparable, V any](m map[K]V, k K) bool {\n\t_, ok := m[k]\n\treturn ok\n}\n\n")
+	}
+	if r.needMapKey {
+		b.WriteString("func __bazic_map_keys[K comparable, V any](m map[K]V) []K {\n\tout := make([]K, 0, len(m))\n\tfor k := range m {\n\t\tout = append(out, k)\n\t}\n\treturn out\n}\n\n")
+	}
 	b.WriteString(typeDecls)
 	b.WriteString(globals)
 	shape := r.plan.Shape
@@ -657,11 +669,20 @@ func (p goCallExprPlan) render() (string, error) {
 		}
 		parts = append(parts, s)
 	}
-	if p.funcName == "__arr_len" && len(parts) == 1 {
+	if (p.funcName == "__arr_len" || p.funcName == "__map_len") && len(parts) == 1 {
 		return fmt.Sprintf("int64(len(%s))", parts[0]), nil
 	}
 	if p.funcName == "push" && len(parts) == 2 {
 		return fmt.Sprintf("append(%s, %s)", parts[0], parts[1]), nil
+	}
+	if p.funcName == "has" && len(parts) == 2 {
+		return fmt.Sprintf("__bazic_map_has(%s, %s)", parts[0], parts[1]), nil
+	}
+	if p.funcName == "delete" && len(parts) == 2 {
+		return fmt.Sprintf("delete(%s, %s)", parts[0], parts[1]), nil
+	}
+	if p.funcName == "keys" && len(parts) == 1 {
+		return fmt.Sprintf("__bazic_map_keys(%s)", parts[0]), nil
 	}
 	target := p.funcName
 	if spec, ok := intrinsics.LookupLoweredBuiltin(p.funcName); ok && spec.GoTarget != "" {
@@ -1142,6 +1163,20 @@ func (p goExprRenderPlan) render() (string, error) {
 			elems = append(elems, s)
 		}
 		return fmt.Sprintf("[]%s{%s}", mapHIRType(ex.ElemType), strings.Join(elems, ", ")), nil
+	case *mir.MapLitExpr:
+		entries := make([]string, 0, len(ex.Entries))
+		for _, entry := range ex.Entries {
+			k, err := genExprMIR(entry.Key)
+			if err != nil {
+				return "", err
+			}
+			v, err := genExprMIR(entry.Value)
+			if err != nil {
+				return "", err
+			}
+			entries = append(entries, fmt.Sprintf("%s: %s", k, v))
+		}
+		return fmt.Sprintf("map[%s]%s{%s}", mapHIRType(ex.KeyType), mapHIRType(ex.ValueType), strings.Join(entries, ", ")), nil
 	case *mir.IndexExpr:
 		target, err := genExprMIR(ex.Target)
 		if err != nil {
@@ -1296,6 +1331,9 @@ func mapType(t ast.Type) string {
 		if base, args, ok := baztypes.SplitGenericTypeStrings(string(t)); ok {
 			if base == "Array" && len(args) == 1 {
 				return "[]" + mapType(ast.Type(args[0]))
+			}
+			if base == "Map" && len(args) == 2 {
+				return fmt.Sprintf("map[%s]%s", mapType(ast.Type(args[0])), mapType(ast.Type(args[1])))
 			}
 			mapped := make([]string, 0, len(args))
 			for _, a := range args {

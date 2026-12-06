@@ -311,6 +311,48 @@ func TestClosureValidationErrors(t *testing.T) {
 	}
 }
 
+func TestMapValidationErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "non-hashable map key",
+			src:  "fn main(): void {\n    let m = Map[[]int, int]{}\n    println(len(m))\n}\n",
+			want: "map key type 'Array[int]' must be int, float, bool, string, or enum",
+		},
+		{
+			name: "map key mismatch on index",
+			src:  "fn main(): void {\n    let m = Map[string, int]{}\n    println(m[123])\n}\n",
+			want: "map key expected string, got int",
+		},
+		{
+			name: "map value mismatch on literal",
+			src:  "fn main(): void {\n    let m = Map[string, int] { \"a\": \"bad\" }\n    println(len(m))\n}\n",
+			want: "map value expected int, got string",
+		},
+		{
+			name: "map equality rejected",
+			src:  "fn main(): void {\n    let a = Map[string, int]{}\n    let b = Map[string, int]{}\n    let _ = (a == b)\n}\n",
+			want: "maps cannot be compared",
+		},
+		{
+			name: "direct map struct field mutation rejected",
+			src:  "struct P { x: int }\nfn main(): void {\n    let m = Map[string, P] { \"a\": P { x: 1 } }\n    m[\"a\"].x = 2\n}\n",
+			want: "cannot assign directly to struct field of map entry",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := New().Check(parseProgramForSema(t, tc.src))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error containing %q, got: %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func parseProgramForSema(t *testing.T, src string) *ast.Program {
 	t.Helper()
 	tokens, err := lexer.New(src).Tokenize()

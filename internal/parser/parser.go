@@ -1097,7 +1097,7 @@ func (p *Parser) parsePrimary() (ast.Expr, error) {
 			name += "." + part.Lexeme
 			nameSpan = source.Join(nameSpan, part.Span)
 		}
-		if p.allowStructLiteral && p.check(lexer.LBracket) && p.looksLikeGenericStructLiteral() {
+		if p.allowStructLiteral && p.check(lexer.LBracket) && p.looksLikeGenericStructLiteral(!qualified && name == "Map") {
 			p.pos++ // consume '['
 			args := make([]string, 0, 2)
 			for {
@@ -1112,6 +1112,50 @@ func (p *Parser) parsePrimary() (ast.Expr, error) {
 			}
 			if _, err := p.consume(lexer.RBracket, "expected ']' after generic type args"); err != nil {
 				return nil, err
+			}
+			if !qualified && name == "Map" && p.check(lexer.LBrace) {
+				if len(args) != 2 {
+					return nil, p.errorAtCurrent("Map literal requires exactly 2 type arguments: Map[K, V]{...}")
+				}
+				p.pos++ // consume '{'
+				entries := make([]ast.MapLitEntry, 0, 4)
+				if !p.check(lexer.RBrace) {
+					for {
+						kExpr, err := p.parseExpr()
+						if err != nil {
+							return nil, err
+						}
+						if _, err := p.consume(lexer.Colon, "expected ':' after map literal key"); err != nil {
+							return nil, err
+						}
+						vExpr, err := p.parseExpr()
+						if err != nil {
+							return nil, err
+						}
+						entries = append(entries, ast.MapLitEntry{
+							Range: source.Join(kExpr.Span(), vExpr.Span()),
+							Key:   kExpr,
+							Value: vExpr,
+						})
+						p.optionalSemicolons()
+						if p.match(lexer.Comma) || p.match(lexer.Semicolon) {
+							if p.check(lexer.RBrace) {
+								break
+							}
+							continue
+						}
+						break
+					}
+				}
+				if _, err := p.consume(lexer.RBrace, "expected '}' after map literal"); err != nil {
+					return nil, err
+				}
+				return &ast.MapLitExpr{
+					NodeInfo:  ast.NodeInfo{Range: source.Join(nameSpan, p.previous().Span)},
+					KeyType:   ast.Type(args[0]),
+					ValueType: ast.Type(args[1]),
+					Entries:   entries,
+				}, nil
 			}
 			name = fmt.Sprintf("%s[%s]", name, strings.Join(args, ","))
 			nameSpan = source.Join(nameSpan, p.previous().Span)
@@ -1417,7 +1461,7 @@ func (p *Parser) looksLikeStructLiteral() bool {
 	return p.tokens[p.pos+2].Kind == lexer.Colon
 }
 
-func (p *Parser) looksLikeGenericStructLiteral() bool {
+func (p *Parser) looksLikeGenericStructLiteral(isMap bool) bool {
 	if !p.check(lexer.LBracket) {
 		return false
 	}
@@ -1436,6 +1480,9 @@ func (p *Parser) looksLikeGenericStructLiteral() bool {
 	}
 	if depth != 0 || i >= len(p.tokens) || p.tokens[i].Kind != lexer.LBrace {
 		return false
+	}
+	if isMap {
+		return true
 	}
 	if i+1 >= len(p.tokens) {
 		return false

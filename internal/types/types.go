@@ -102,6 +102,23 @@ func FuncParts(t ast.Type) ([]ast.Type, ast.Type, bool) {
 	return params, ret, true
 }
 
+func Map(k, v ast.Type) ast.Type {
+	return ast.Type("Map[" + string(k) + "," + string(v) + "]")
+}
+
+func IsMap(t ast.Type) bool {
+	_, _, ok := MapParts(t)
+	return ok
+}
+
+func MapParts(t ast.Type) (ast.Type, ast.Type, bool) {
+	parsed, err := Parse(t)
+	if err != nil || parsed.Name != "Map" || len(parsed.Args) != 2 {
+		return ast.TypeInvalid, ast.TypeInvalid, false
+	}
+	return ToAST(parsed.Args[0]), ToAST(parsed.Args[1]), true
+}
+
 func Base(t ast.Type) (string, bool) {
 	parsed, err := Parse(t)
 	if err != nil || len(parsed.Args) == 0 {

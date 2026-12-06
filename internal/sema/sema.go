@@ -580,7 +580,14 @@ func (c *Checker) typeOfAssignTarget(target ast.Expr) (ast.Type, error) {
 			return ast.TypeInvalid, c.nodeError(t, "unknown variable '%s'%s", t.Name, c.suggestVisibleName(t.Name))
 		}
 		return typ, nil
-	case *ast.FieldAccessExpr, *ast.IndexExpr:
+	case *ast.FieldAccessExpr:
+		if idx, isIdx := t.Object.(*ast.IndexExpr); isIdx {
+			if targetType, err := c.exprType(idx.Target); err == nil && baztypes.IsMap(targetType) {
+				return ast.TypeInvalid, c.nodeError(t, "cannot assign directly to struct field of map entry; copy, modify, and reassign the map entry")
+			}
+		}
+		return c.exprType(t)
+	case *ast.IndexExpr:
 		return c.exprType(t)
 	default:
 		return ast.TypeInvalid, c.nodeError(target, "invalid assignment target")
@@ -847,6 +854,9 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 			if baztypes.IsArray(l) {
 				return ast.TypeInvalid, c.nodeError(ex, "arrays cannot be compared directly with '%s'", ex.Op)
 			}
+			if baztypes.IsMap(l) {
+				return ast.TypeInvalid, c.nodeError(ex, "maps cannot be compared directly with '%s'", ex.Op)
+			}
 			if baztypes.IsFunc(l) {
 				return ast.TypeInvalid, c.nodeError(ex, "functions cannot be compared directly with '%s'", ex.Op)
 			}
@@ -933,10 +943,57 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 			if err != nil {
 				return ast.TypeInvalid, err
 			}
-			if baztypes.IsArray(argType) || argType == ast.TypeString {
+			if baztypes.IsArray(argType) || baztypes.IsMap(argType) || argType == ast.TypeString {
 				return ast.TypeInt, nil
 			}
-			return ast.TypeInvalid, c.nodeError(ex.Args[0], "len expects string or array, got %s", argType)
+			return ast.TypeInvalid, c.nodeError(ex.Args[0], "len expects string, array, or map, got %s", argType)
+		}
+		if ex.Callee == "has" && len(ex.Args) == 2 {
+			mapType, err := c.exprType(ex.Args[0])
+			if err != nil {
+				return ast.TypeInvalid, err
+			}
+			kType, _, ok := baztypes.MapParts(mapType)
+			if !ok {
+				return ast.TypeInvalid, c.nodeError(ex.Args[0], "has expects map as first argument, got %s", mapType)
+			}
+			keyArgType, err := c.exprTypeWithExpected(ex.Args[1], kType)
+			if err != nil {
+				return ast.TypeInvalid, err
+			}
+			if keyArgType != kType {
+				return ast.TypeInvalid, c.nodeError(ex.Args[1], "has key expected %s, got %s", kType, keyArgType)
+			}
+			return ast.TypeBool, nil
+		}
+		if ex.Callee == "delete" && len(ex.Args) == 2 {
+			mapType, err := c.exprType(ex.Args[0])
+			if err != nil {
+				return ast.TypeInvalid, err
+			}
+			kType, _, ok := baztypes.MapParts(mapType)
+			if !ok {
+				return ast.TypeInvalid, c.nodeError(ex.Args[0], "delete expects map as first argument, got %s", mapType)
+			}
+			keyArgType, err := c.exprTypeWithExpected(ex.Args[1], kType)
+			if err != nil {
+				return ast.TypeInvalid, err
+			}
+			if keyArgType != kType {
+				return ast.TypeInvalid, c.nodeError(ex.Args[1], "delete key expected %s, got %s", kType, keyArgType)
+			}
+			return ast.TypeVoid, nil
+		}
+		if ex.Callee == "keys" && len(ex.Args) == 1 {
+			mapType, err := c.exprType(ex.Args[0])
+			if err != nil {
+				return ast.TypeInvalid, err
+			}
+			kType, _, ok := baztypes.MapParts(mapType)
+			if !ok {
+				return ast.TypeInvalid, c.nodeError(ex.Args[0], "keys expects map, got %s", mapType)
+			}
+			return baztypes.Array(kType), nil
 		}
 		if varType, ok := c.resolve(ex.Callee, true); ok {
 			if !baztypes.IsFunc(varType) {
@@ -990,23 +1047,63 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 		}
 		ex.ElemType = elemType
 		return baztypes.Array(elemType), nil
+	case *ast.MapLitExpr:
+		kType, err := c.canonicalizeTypeRef(ex.KeyType, c.fnTypes, false)
+		if err != nil {
+			return ast.TypeInvalid, err
+		}
+		if !c.isValidMapKeyType(kType, c.fnTypes) {
+			return ast.TypeInvalid, c.nodeError(ex, "map key type '%s' must be int, float, bool, string, or enum", kType)
+		}
+		vType, err := c.canonicalizeTypeRef(ex.ValueType, c.fnTypes, false)
+		if err != nil {
+			return ast.TypeInvalid, err
+		}
+		ex.KeyType = kType
+		ex.ValueType = vType
+		for i := range ex.Entries {
+			kt, err := c.exprTypeWithExpected(ex.Entries[i].Key, kType)
+			if err != nil {
+				return ast.TypeInvalid, err
+			}
+			if kt != kType {
+				return ast.TypeInvalid, c.nodeError(ex.Entries[i].Key, "map key expected %s, got %s", kType, kt)
+			}
+			vt, err := c.exprTypeWithExpected(ex.Entries[i].Value, vType)
+			if err != nil {
+				return ast.TypeInvalid, err
+			}
+			if vt != vType {
+				return ast.TypeInvalid, c.nodeError(ex.Entries[i].Value, "map value expected %s, got %s", vType, vt)
+			}
+		}
+		return baztypes.Map(kType, vType), nil
 	case *ast.IndexExpr:
 		targetType, err := c.exprType(ex.Target)
 		if err != nil {
 			return ast.TypeInvalid, err
 		}
-		elemType, ok := baztypes.ArrayElem(targetType)
-		if !ok {
-			return ast.TypeInvalid, c.nodeError(ex.Target, "cannot index into non-array type %s", targetType)
+		if elemType, ok := baztypes.ArrayElem(targetType); ok {
+			idxType, err := c.exprType(ex.Index)
+			if err != nil {
+				return ast.TypeInvalid, err
+			}
+			if idxType != ast.TypeInt {
+				return ast.TypeInvalid, c.nodeError(ex.Index, "array index must be int, got %s", idxType)
+			}
+			return elemType, nil
 		}
-		idxType, err := c.exprType(ex.Index)
-		if err != nil {
-			return ast.TypeInvalid, err
+		if kType, vType, ok := baztypes.MapParts(targetType); ok {
+			keyType, err := c.exprTypeWithExpected(ex.Index, kType)
+			if err != nil {
+				return ast.TypeInvalid, err
+			}
+			if keyType != kType {
+				return ast.TypeInvalid, c.nodeError(ex.Index, "map key expected %s, got %s", kType, keyType)
+			}
+			return vType, nil
 		}
-		if idxType != ast.TypeInt {
-			return ast.TypeInvalid, c.nodeError(ex.Index, "array index must be int, got %s", idxType)
-		}
-		return elemType, nil
+		return ast.TypeInvalid, c.nodeError(ex.Target, "cannot index into non-array type %s", targetType)
 	case *ast.FuncLitExpr:
 		return c.checkFuncLitExpr(ex)
 	case *ast.MatchExpr:
@@ -1350,6 +1447,23 @@ func (c *Checker) canonicalizeTypeRef(t ast.Type, typeParams map[string]bool, al
 			}
 			return baztypes.Array(canonElem), nil
 		}
+		if base == "Map" {
+			if len(args) != 2 {
+				return "", fmt.Errorf("type error: Map expects 2 type arguments, got %d", len(args))
+			}
+			canonKey, err := c.canonicalizeTypeRef(ast.Type(args[0]), typeParams, false)
+			if err != nil {
+				return "", err
+			}
+			if !c.isValidMapKeyType(canonKey, typeParams) {
+				return "", fmt.Errorf("type error: map key type '%s' must be int, float, bool, string, or enum", canonKey)
+			}
+			canonVal, err := c.canonicalizeTypeRef(ast.Type(args[1]), typeParams, false)
+			if err != nil {
+				return "", err
+			}
+			return baztypes.Map(canonKey, canonVal), nil
+		}
 		if base == "Fn" {
 			if len(args) < 1 {
 				return "", fmt.Errorf("type error: invalid function type")
@@ -1515,6 +1629,20 @@ func isBuiltin(t ast.Type) bool {
 	default:
 		return false
 	}
+}
+
+func (c *Checker) isValidMapKeyType(t ast.Type, typeParams map[string]bool) bool {
+	if typeParams != nil && typeParams[string(t)] {
+		return true
+	}
+	switch t {
+	case ast.TypeInt, ast.TypeFloat, ast.TypeBool, ast.TypeString:
+		return true
+	}
+	if _, ok := c.enums[string(t)]; ok {
+		return true
+	}
+	return false
 }
 
 func contains(values []string, target string) bool {

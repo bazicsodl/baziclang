@@ -330,6 +330,22 @@ type ArrayLitExpr struct {
 func (*ArrayLitExpr) node() {}
 func (*ArrayLitExpr) expr() {}
 
+type MapLitEntry struct {
+	Range source.Span
+	Key   Expr
+	Value Expr
+}
+
+type MapLitExpr struct {
+	NodeInfo
+	KeyType   baztypes.Type
+	ValueType baztypes.Type
+	Entries   []MapLitEntry
+}
+
+func (*MapLitExpr) node() {}
+func (*MapLitExpr) expr() {}
+
 type IndexExpr struct {
 	NodeInfo
 	Target Expr

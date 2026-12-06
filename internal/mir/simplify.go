@@ -301,8 +301,13 @@ func simplifyExprWithConsts(ctx *typeContext, e Expr, consts map[string]Expr) Ex
 		case *CallExpr:
 			ex.Func = intrinsics.CanonicalRuntimeCallName(ex.Func)
 			if ex.Func == "len" && len(ex.Args) == 1 && ctx != nil {
-				if argType, ok := ctx.inferExprType(ex.Args[0]); ok && baztypes.IsArray(baztypes.ToAST(argType)) {
-					return &CallExpr{NodeInfo: ex.NodeInfo, Func: "__arr_len", Args: ex.Args}
+				if argType, ok := ctx.inferExprType(ex.Args[0]); ok {
+					if baztypes.IsArray(baztypes.ToAST(argType)) {
+						return &CallExpr{NodeInfo: ex.NodeInfo, Func: "__arr_len", Args: ex.Args}
+					}
+					if baztypes.IsMap(baztypes.ToAST(argType)) {
+						return &CallExpr{NodeInfo: ex.NodeInfo, Func: "__map_len", Args: ex.Args}
+					}
 				}
 			}
 			if out, ok := foldCallExpr(ex); ok {

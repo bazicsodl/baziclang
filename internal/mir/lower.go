@@ -344,6 +344,15 @@ func validateExpr(ctx *typeContext, e Expr) error {
 				return err
 			}
 		}
+	case *MapLitExpr:
+		for _, entry := range ex.Entries {
+			if err := validateExpr(ctx, entry.Key); err != nil {
+				return err
+			}
+			if err := validateExpr(ctx, entry.Value); err != nil {
+				return err
+			}
+		}
 	case *IndexExpr:
 		if err := validateExpr(ctx, ex.Target); err != nil {
 			return err
@@ -647,6 +656,22 @@ func (l *mirLowerer) lowerExpr(e hir.Expr) (Expr, error) {
 			return nil, err
 		}
 		return &ArrayLitExpr{NodeInfo: NodeInfo{Range: ex.Span()}, ElemType: ex.ElemType, Elements: elems}, nil
+	case *hir.MapLitExpr:
+		entries, err := mapSliceE(ex.Entries, func(entry hir.MapLitEntry) (MapLitEntry, error) {
+			k, err := l.lowerExpr(entry.Key)
+			if err != nil {
+				return MapLitEntry{}, err
+			}
+			v, err := l.lowerExpr(entry.Value)
+			if err != nil {
+				return MapLitEntry{}, err
+			}
+			return MapLitEntry{Range: entry.Range, Key: k, Value: v}, nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &MapLitExpr{NodeInfo: NodeInfo{Range: ex.Span()}, KeyType: ex.KeyType, ValueType: ex.ValueType, Entries: entries}, nil
 	case *hir.IndexExpr:
 		target, err := l.lowerExpr(ex.Target)
 		if err != nil {

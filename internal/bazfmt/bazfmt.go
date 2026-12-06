@@ -417,6 +417,23 @@ func formatExpr(e ast.Expr) (string, error) {
 			parts = append(parts, s)
 		}
 		return "[" + strings.Join(parts, ", ") + "]", nil
+	case *ast.MapLitExpr:
+		if len(ex.Entries) == 0 {
+			return fmt.Sprintf("Map[%s, %s]{}", ex.KeyType, ex.ValueType), nil
+		}
+		parts := make([]string, 0, len(ex.Entries))
+		for _, entry := range ex.Entries {
+			k, err := formatExpr(entry.Key)
+			if err != nil {
+				return "", err
+			}
+			v, err := formatExpr(entry.Value)
+			if err != nil {
+				return "", err
+			}
+			parts = append(parts, k+": "+v)
+		}
+		return fmt.Sprintf("Map[%s, %s] { %s }", ex.KeyType, ex.ValueType, strings.Join(parts, ", ")), nil
 	case *ast.IndexExpr:
 		target, err := formatExpr(ex.Target)
 		if err != nil {

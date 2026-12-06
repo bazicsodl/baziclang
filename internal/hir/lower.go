@@ -421,6 +421,25 @@ func lowerExpr(e ast.Expr) (Expr, error) {
 			ElemType: baztypes.MustParse(ex.ElemType),
 			Elements: elems,
 		}, nil
+	case *ast.MapLitExpr:
+		entries := make([]MapLitEntry, 0, len(ex.Entries))
+		for _, entry := range ex.Entries {
+			k, err := lowerExpr(entry.Key)
+			if err != nil {
+				return nil, err
+			}
+			v, err := lowerExpr(entry.Value)
+			if err != nil {
+				return nil, err
+			}
+			entries = append(entries, MapLitEntry{Range: entry.Range, Key: k, Value: v})
+		}
+		return &MapLitExpr{
+			NodeInfo:  NodeInfo{Range: ex.Span()},
+			KeyType:   baztypes.MustParse(ex.KeyType),
+			ValueType: baztypes.MustParse(ex.ValueType),
+			Entries:   entries,
+		}, nil
 	case *ast.IndexExpr:
 		target, err := lowerExpr(ex.Target)
 		if err != nil {

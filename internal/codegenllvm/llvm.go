@@ -505,7 +505,14 @@ func (p llvmDeclPreludePlan) render() (string, error) {
 	b.WriteString("%BazicClosure = type { ptr, ptr }\n")
 	b.WriteString("declare ptr @__bazic_arr_alloc(i64, i64)\n")
 	b.WriteString("declare void @__bazic_arr_bounds_check(i64, i64)\n")
-	b.WriteString("declare void @__bazic_arr_grow(ptr, i64)\n\n")
+	b.WriteString("declare void @__bazic_arr_grow(ptr, i64)\n")
+	b.WriteString("declare ptr @__bazic_map_new(i64, i64)\n")
+	b.WriteString("declare i64 @__bazic_map_len(ptr)\n")
+	b.WriteString("declare i8 @__bazic_map_has(ptr, i64)\n")
+	b.WriteString("declare i8 @__bazic_map_get(ptr, i64, ptr)\n")
+	b.WriteString("declare void @__bazic_map_set(ptr, i64, ptr)\n")
+	b.WriteString("declare void @__bazic_map_delete(ptr, i64)\n")
+	b.WriteString("declare void @__bazic_map_keys(ptr, ptr, i64)\n\n")
 	return b.String(), nil
 }
 
@@ -2522,6 +2529,24 @@ func (p llvmCallEmitPlan) emit() (string, string, ast.Type, bool) {
 		code += fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 1\n", tmp, val)
 		return code, tmp, ast.TypeInt, true
 	}
+	if st.Func == "__map_len" && len(st.Args) == 1 {
+		code, val, t, ok := emitExprMIRLLVM(ctx, st.Args[0], funcs)
+		if !ok || !baztypes.IsMap(t) {
+			return "", "", ast.TypeInvalid, false
+		}
+		tmp := ctx.ir.nextTmp()
+		code += fmt.Sprintf("  %s = call i64 @__bazic_map_len(ptr %s)\n", tmp, val)
+		return code, tmp, ast.TypeInt, true
+	}
+	if st.Func == "has" && len(st.Args) == 2 {
+		return emitMapHasMIRLLVM(ctx, st.Args[0], st.Args[1], funcs)
+	}
+	if st.Func == "delete" && len(st.Args) == 2 {
+		return emitMapDeleteMIRLLVM(ctx, st.Args[0], st.Args[1], funcs)
+	}
+	if st.Func == "keys" && len(st.Args) == 1 {
+		return emitMapKeysMIRLLVM(ctx, st.Args[0], funcs)
+	}
 	if st.Func == "push" && len(st.Args) == 2 {
 		return emitArrayPushMIRLLVM(ctx, st.Args[0], st.Args[1], funcs)
 	}
@@ -2929,6 +2954,11 @@ func (p llvmCFGInstrEmitPlan) emitInto(b *strings.Builder) bool {
 		return false
 	}
 	if info.Target != nil {
+		if idxTarget, isIdx := info.Target.(*mir.IndexExpr); isIdx {
+			if handled, ok := emitMapIndexAssignMIRLLVM(b, p.ctx, idxTarget, info.Value, p.funcs); handled {
+				return ok
+			}
+		}
 		ptrCode, ptr, targetType, ok := emitAssignTargetPtrMIRLLVM(p.ctx, info.Target, p.funcs)
 		if !ok {
 			return false
@@ -3146,6 +3176,8 @@ func (p llvmExprEmitPlan) emit() (string, string, ast.Type, bool) {
 		return emitStructLitValueStmtMIRLLVM(p.ctx, &mir.StructLitStmt{NodeInfo: ex.NodeInfo, TypeName: ex.TypeName, Fields: ex.Fields}, p.funcs)
 	case *mir.ArrayLitExpr:
 		return emitArrayLitMIRLLVM(p.ctx, ex, p.funcs)
+	case *mir.MapLitExpr:
+		return emitMapLitMIRLLVM(p.ctx, ex, p.funcs)
 	case *mir.IndexExpr:
 		return emitIndexExprMIRLLVM(p.ctx, ex, p.funcs)
 	case *mir.MatchExpr:
@@ -3375,6 +3407,9 @@ func emitIndexPtrMIRLLVM(ctx *funcCtx, target mir.Expr, index mir.Expr, funcs ma
 }
 
 func emitIndexExprMIRLLVM(ctx *funcCtx, ex *mir.IndexExpr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {
+	if code, val, valType, ok, handled := emitMapGetMIRLLVM(ctx, ex.Target, ex.Index, funcs); handled {
+		return code, val, valType, ok
+	}
 	ptrCode, elemPtr, elemType, ok := emitIndexPtrMIRLLVM(ctx, ex.Target, ex.Index, funcs)
 	if !ok {
 		return "", "", ast.TypeInvalid, false
@@ -3384,6 +3419,274 @@ func emitIndexExprMIRLLVM(ctx *funcCtx, ex *mir.IndexExpr, funcs map[string]llvm
 		return "", "", ast.TypeInvalid, false
 	}
 	return ptrCode + loadCode, val, valType, true
+}
+
+func emitMapKeyBitsLLVM(ctx *funcCtx, keyType ast.Type, keyVal string) (int64, string, string, bool) {
+	norm := normalizeLLVMType(keyType)
+	switch norm {
+	case ast.TypeString:
+		bits := ctx.ir.nextTmp()
+		return 1, fmt.Sprintf("  %s = ptrtoint ptr %s to i64\n", bits, keyVal), bits, true
+	case ast.TypeInt:
+		return 2, "", keyVal, true
+	case ast.TypeBool:
+		bits := ctx.ir.nextTmp()
+		return 2, fmt.Sprintf("  %s = zext i8 %s to i64\n", bits, keyVal), bits, true
+	case ast.TypeFloat:
+		bits := ctx.ir.nextTmp()
+		return 3, fmt.Sprintf("  %s = bitcast double %s to i64\n", bits, keyVal), bits, true
+	default:
+		if ctx.enums.enumTypes[string(norm)] {
+			return 2, "", keyVal, true
+		}
+		return 0, "", "", false
+	}
+}
+
+func mapKeyKindLLVM(ctx *funcCtx, keyType ast.Type) (int64, bool) {
+	norm := normalizeLLVMType(keyType)
+	switch norm {
+	case ast.TypeString:
+		return 1, true
+	case ast.TypeInt, ast.TypeBool:
+		return 2, true
+	case ast.TypeFloat:
+		return 3, true
+	default:
+		if ctx.enums.enumTypes[string(norm)] {
+			return 2, true
+		}
+		return 0, false
+	}
+}
+
+func emitMapLitMIRLLVM(ctx *funcCtx, ex *mir.MapLitExpr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {
+	kType := normalizeLLVMType(baztypes.ToAST(ex.KeyType))
+	vType := normalizeLLVMType(baztypes.ToAST(ex.ValueType))
+	mapType := baztypes.Map(kType, vType)
+	keyKind, ok := mapKeyKindLLVM(ctx, kType)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	valABI, ok := ctx.abi().valueABI(vType)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	var b strings.Builder
+	sizeCode, sizeVal := emitLLVMTypeSizeOf(ctx, valABI.LLVMType)
+	b.WriteString(sizeCode)
+	mapPtr := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_map_new(i64 %d, i64 %s)\n", mapPtr, keyKind, sizeVal))
+	if len(ex.Entries) > 0 {
+		valSlot := ctx.ir.nextTmp()
+		b.WriteString(fmt.Sprintf("  %s = alloca %s, align 8\n", valSlot, valABI.LLVMType))
+		for _, entry := range ex.Entries {
+			kCode, kVal, kTyp, ok := emitExprMIRLLVM(ctx, entry.Key, funcs)
+			if !ok {
+				return "", "", ast.TypeInvalid, false
+			}
+			b.WriteString(kCode)
+			kCoerce, kCoerced, _, ok := ctx.coerceTypedLLVMValue(kType, kVal, kTyp)
+			if !ok {
+				return "", "", ast.TypeInvalid, false
+			}
+			b.WriteString(kCoerce)
+			_, bitsCode, keyBits, ok := emitMapKeyBitsLLVM(ctx, kType, kCoerced)
+			if !ok {
+				return "", "", ast.TypeInvalid, false
+			}
+			b.WriteString(bitsCode)
+			vCode, vVal, vTyp, ok := emitExprMIRLLVM(ctx, entry.Value, funcs)
+			if !ok {
+				return "", "", ast.TypeInvalid, false
+			}
+			b.WriteString(vCode)
+			vCoerce, vCoerced, _, ok := ctx.coerceTypedLLVMValue(vType, vVal, vTyp)
+			if !ok {
+				return "", "", ast.TypeInvalid, false
+			}
+			b.WriteString(vCoerce)
+			b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", valABI.LLVMType, vCoerced, valSlot))
+			b.WriteString(fmt.Sprintf("  call void @__bazic_map_set(ptr %s, i64 %s, ptr %s)\n", mapPtr, keyBits, valSlot))
+		}
+	}
+	return b.String(), mapPtr, mapType, true
+}
+
+func emitMapGetMIRLLVM(ctx *funcCtx, target mir.Expr, keyExpr mir.Expr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool, bool) {
+	mapCode, mapVal, mapType, ok := emitExprMIRLLVM(ctx, target, funcs)
+	if !ok {
+		return "", "", ast.TypeInvalid, false, false
+	}
+	kType, vType, isMap := baztypes.MapParts(mapType)
+	if !isMap {
+		return "", "", ast.TypeInvalid, false, false
+	}
+	kType = normalizeLLVMType(kType)
+	vType = normalizeLLVMType(vType)
+	valStorage, ok := ctx.abi().storageABI(vType)
+	if !ok {
+		return "", "", ast.TypeInvalid, false, true
+	}
+	kCode, kVal, kTyp, ok := emitExprMIRLLVM(ctx, keyExpr, funcs)
+	if !ok {
+		return "", "", ast.TypeInvalid, false, true
+	}
+	kCoerce, kCoerced, _, ok := ctx.coerceTypedLLVMValue(kType, kVal, kTyp)
+	if !ok {
+		return "", "", ast.TypeInvalid, false, true
+	}
+	_, bitsCode, keyBits, ok := emitMapKeyBitsLLVM(ctx, kType, kCoerced)
+	if !ok {
+		return "", "", ast.TypeInvalid, false, true
+	}
+	var b strings.Builder
+	b.WriteString(mapCode)
+	b.WriteString(kCode)
+	b.WriteString(kCoerce)
+	b.WriteString(bitsCode)
+	outSlot := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = alloca %s, align 8\n", outSlot, valStorage.LLVMType))
+	if vType == ast.TypeString {
+		emptyPtr := ctx.ir.nextTmp()
+		emptyName := ctx.strs.names[""]
+		b.WriteString(fmt.Sprintf("  %s = %s\n", emptyPtr, stringGEP(emptyName, 1)))
+		b.WriteString(fmt.Sprintf("  store ptr %s, ptr %s\n", emptyPtr, outSlot))
+	} else {
+		b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", valStorage.LLVMType, valStorage.DefaultValue, outSlot))
+	}
+	found := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = call i8 @__bazic_map_get(ptr %s, i64 %s, ptr %s)\n", found, mapVal, keyBits, outSlot))
+	res := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = load %s, ptr %s\n", res, valStorage.LLVMType, outSlot))
+	return b.String(), res, vType, true, true
+}
+
+func emitMapIndexAssignMIRLLVM(b *strings.Builder, ctx *funcCtx, idxTarget *mir.IndexExpr, valExpr mir.Expr, funcs map[string]llvmFuncSig) (bool, bool) {
+	mapCode, mapVal, mapType, ok := emitExprMIRLLVM(ctx, idxTarget.Target, funcs)
+	if !ok {
+		return false, false
+	}
+	kType, vType, isMap := baztypes.MapParts(mapType)
+	if !isMap {
+		return false, false
+	}
+	kType = normalizeLLVMType(kType)
+	vType = normalizeLLVMType(vType)
+	valABI, ok := ctx.abi().valueABI(vType)
+	if !ok {
+		return true, false
+	}
+	kCode, kVal, kTyp, ok := emitExprMIRLLVM(ctx, idxTarget.Index, funcs)
+	if !ok {
+		return true, false
+	}
+	kCoerce, kCoerced, _, ok := ctx.coerceTypedLLVMValue(kType, kVal, kTyp)
+	if !ok {
+		return true, false
+	}
+	_, bitsCode, keyBits, ok := emitMapKeyBitsLLVM(ctx, kType, kCoerced)
+	if !ok {
+		return true, false
+	}
+	vCode, vVal, vTyp, ok := emitExprMIRLLVM(ctx, valExpr, funcs)
+	if !ok {
+		return true, false
+	}
+	vCoerce, vCoerced, _, ok := ctx.coerceTypedLLVMValue(vType, vVal, vTyp)
+	if !ok {
+		return true, false
+	}
+	b.WriteString(mapCode)
+	b.WriteString(kCode)
+	b.WriteString(kCoerce)
+	b.WriteString(bitsCode)
+	b.WriteString(vCode)
+	b.WriteString(vCoerce)
+	valSlot := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = alloca %s, align 8\n", valSlot, valABI.LLVMType))
+	b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", valABI.LLVMType, vCoerced, valSlot))
+	b.WriteString(fmt.Sprintf("  call void @__bazic_map_set(ptr %s, i64 %s, ptr %s)\n", mapVal, keyBits, valSlot))
+	return true, true
+}
+
+func emitMapHasMIRLLVM(ctx *funcCtx, mapExpr mir.Expr, keyExpr mir.Expr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {
+	mapCode, mapVal, mapType, ok := emitExprMIRLLVM(ctx, mapExpr, funcs)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	kType, _, isMap := baztypes.MapParts(mapType)
+	if !isMap {
+		return "", "", ast.TypeInvalid, false
+	}
+	kType = normalizeLLVMType(kType)
+	kCode, kVal, kTyp, ok := emitExprMIRLLVM(ctx, keyExpr, funcs)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	kCoerce, kCoerced, _, ok := ctx.coerceTypedLLVMValue(kType, kVal, kTyp)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	_, bitsCode, keyBits, ok := emitMapKeyBitsLLVM(ctx, kType, kCoerced)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	res := ctx.ir.nextTmp()
+	code := mapCode + kCode + kCoerce + bitsCode + fmt.Sprintf("  %s = call i8 @__bazic_map_has(ptr %s, i64 %s)\n", res, mapVal, keyBits)
+	return code, res, ast.TypeBool, true
+}
+
+func emitMapDeleteMIRLLVM(ctx *funcCtx, mapExpr mir.Expr, keyExpr mir.Expr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {
+	mapCode, mapVal, mapType, ok := emitExprMIRLLVM(ctx, mapExpr, funcs)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	kType, _, isMap := baztypes.MapParts(mapType)
+	if !isMap {
+		return "", "", ast.TypeInvalid, false
+	}
+	kType = normalizeLLVMType(kType)
+	kCode, kVal, kTyp, ok := emitExprMIRLLVM(ctx, keyExpr, funcs)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	kCoerce, kCoerced, _, ok := ctx.coerceTypedLLVMValue(kType, kVal, kTyp)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	_, bitsCode, keyBits, ok := emitMapKeyBitsLLVM(ctx, kType, kCoerced)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	code := mapCode + kCode + kCoerce + bitsCode + fmt.Sprintf("  call void @__bazic_map_delete(ptr %s, i64 %s)\n", mapVal, keyBits)
+	return code, "", ast.TypeVoid, true
+}
+
+func emitMapKeysMIRLLVM(ctx *funcCtx, mapExpr mir.Expr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {
+	mapCode, mapVal, mapType, ok := emitExprMIRLLVM(ctx, mapExpr, funcs)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	kType, _, isMap := baztypes.MapParts(mapType)
+	if !isMap {
+		return "", "", ast.TypeInvalid, false
+	}
+	kType = normalizeLLVMType(kType)
+	kABI, ok := ctx.abi().valueABI(kType)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	var b strings.Builder
+	b.WriteString(mapCode)
+	sizeCode, sizeVal := emitLLVMTypeSizeOf(ctx, kABI.LLVMType)
+	b.WriteString(sizeCode)
+	outSlot := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = alloca %%BazicArray, align 8\n", outSlot))
+	b.WriteString(fmt.Sprintf("  call void @__bazic_map_keys(ptr %s, ptr %s, i64 %s)\n", mapVal, outSlot, sizeVal))
+	res := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = load %%BazicArray, ptr %s\n", res, outSlot))
+	return b.String(), res, baztypes.Array(kType), true
 }
 
 func emitArrayPushMIRLLVM(ctx *funcCtx, arrExpr mir.Expr, valExpr mir.Expr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {

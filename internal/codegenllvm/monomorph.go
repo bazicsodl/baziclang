@@ -345,11 +345,33 @@ func (m *monoCtx) rewriteExpr(e ast.Expr, mapping map[string]ast.Type, env map[s
 		}
 		elemNorm := m.normalizeType(elemRaw)
 		return &ast.ArrayLitExpr{NodeInfo: ex.NodeInfo, ElemType: elemNorm, Elements: elems}, baztypes.Array(elemRaw)
+	case *ast.MapLitExpr:
+		kRaw := substituteType(ex.KeyType, mapping)
+		vRaw := substituteType(ex.ValueType, mapping)
+		kNorm := m.normalizeType(kRaw)
+		vNorm := m.normalizeType(vRaw)
+		entries := make([]ast.MapLitEntry, 0, len(ex.Entries))
+		for _, entry := range ex.Entries {
+			rk, _ := m.rewriteExpr(entry.Key, mapping, env)
+			rv, _ := m.rewriteExpr(entry.Value, mapping, env)
+			entries = append(entries, ast.MapLitEntry{Range: entry.Range, Key: rk, Value: rv})
+		}
+		return &ast.MapLitExpr{
+			NodeInfo:  ex.NodeInfo,
+			KeyType:   kNorm,
+			ValueType: vNorm,
+			Entries:   entries,
+		}, baztypes.Map(kRaw, vRaw)
 	case *ast.IndexExpr:
 		target, targetType := m.rewriteExpr(ex.Target, mapping, env)
 		idx, _ := m.rewriteExpr(ex.Index, mapping, env)
-		elemType, _ := baztypes.ArrayElem(targetType)
-		return &ast.IndexExpr{NodeInfo: ex.NodeInfo, Target: target, Index: idx}, elemType
+		if elemType, ok := baztypes.ArrayElem(targetType); ok {
+			return &ast.IndexExpr{NodeInfo: ex.NodeInfo, Target: target, Index: idx}, elemType
+		}
+		if _, valType, ok := baztypes.MapParts(targetType); ok {
+			return &ast.IndexExpr{NodeInfo: ex.NodeInfo, Target: target, Index: idx}, valType
+		}
+		return &ast.IndexExpr{NodeInfo: ex.NodeInfo, Target: target, Index: idx}, ast.TypeInvalid
 	case *ast.CallExpr:
 		args := make([]ast.Expr, 0, len(ex.Args))
 		argTypes := make([]ast.Type, 0, len(ex.Args))
@@ -373,6 +395,17 @@ func (m *monoCtx) rewriteExpr(e ast.Expr, mapping map[string]ast.Type, env map[s
 		}
 		if name == "push" && len(argTypes) == 2 {
 			return &ast.CallExpr{Callee: name, Args: args}, argTypes[0]
+		}
+		if name == "has" && len(argTypes) == 2 {
+			return &ast.CallExpr{Callee: name, Args: args}, ast.TypeBool
+		}
+		if name == "delete" && len(argTypes) == 2 {
+			return &ast.CallExpr{Callee: name, Args: args}, ast.TypeVoid
+		}
+		if name == "keys" && len(argTypes) == 1 {
+			if kType, _, ok := baztypes.MapParts(argTypes[0]); ok {
+				return &ast.CallExpr{Callee: name, Args: args}, baztypes.Array(kType)
+			}
 		}
 		if gfn, ok := m.genericFuncs[name]; ok {
 			mapping := m.inferTypeArgs(gfn, argTypes)
@@ -529,6 +562,9 @@ func (m *monoCtx) normalizeType(t ast.Type) ast.Type {
 		}
 		if base == "Array" && len(args) == 1 {
 			return baztypes.Array(ast.Type(args[0]))
+		}
+		if base == "Map" && len(args) == 2 {
+			return baztypes.Map(ast.Type(args[0]), ast.Type(args[1]))
 		}
 		if base == "Fn" && len(args) >= 1 {
 			params := make([]ast.Type, 0, len(args)-1)

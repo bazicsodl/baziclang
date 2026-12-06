@@ -143,7 +143,7 @@ FloatLit        = float literal token ;
 
 ## 4. Types and Values
 1. Builtin types are `int`, `float`, `bool`, `string`, `void`, `any`.
-2. Native array types are written `[]T` (canonical `Array[T]`) and function types are written `fn(P1, P2): R` (canonical `Fn[R, P1, P2]`).
+2. Native array types are written `[]T` (canonical `Array[T]`), native hash map types are `Map[K, V]` (with key types `int`, `float`, `bool`, `string`, or enum; builtins `len`, `has`, `delete`, `keys`), and function types are written `fn(P1, P2): R` (canonical `Fn[R, P1, P2]`).
 3. User types are struct and enum names.
 4. Generic type parameters are allowed only in generic struct/function declarations and are bound by instantiation.
 5. Type parameters may be bounded by an interface: `T: InterfaceName`. All instantiations must satisfy the bound.

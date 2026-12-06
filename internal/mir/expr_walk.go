@@ -79,6 +79,26 @@ func (e *ArrayLitExpr) rewriteExprChildren(rewrite func(Expr) Expr) {
 	})
 }
 
+func (e *MapLitExpr) walkExprChildren(visit func(Expr) bool) bool {
+	for _, entry := range e.Entries {
+		if !walkExpr(entry.Key, visit) {
+			return false
+		}
+		if !walkExpr(entry.Value, visit) {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *MapLitExpr) rewriteExprChildren(rewrite func(Expr) Expr) {
+	e.Entries = mapSlice(e.Entries, func(entry MapLitEntry) MapLitEntry {
+		entry.Key = RewriteExpr(entry.Key, rewrite)
+		entry.Value = RewriteExpr(entry.Value, rewrite)
+		return entry
+	})
+}
+
 func (e *IndexExpr) walkExprChildren(visit func(Expr) bool) bool {
 	return walkExpr(e.Target, visit) && walkExpr(e.Index, visit)
 }

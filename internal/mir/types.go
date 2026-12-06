@@ -160,8 +160,21 @@ func (ctx *typeContext) inferExprType(e Expr) (baztypes.Type, bool) {
 		}
 		return baztypes.Type{}, false
 	case *CallExpr:
-		if ex.Func == "__arr_len" {
+		if ex.Func == "__arr_len" || ex.Func == "__map_len" {
 			return baztypes.MustParse(ast.TypeInt), true
+		}
+		if ex.Func == "has" && len(ex.Args) == 2 {
+			return baztypes.MustParse(ast.TypeBool), true
+		}
+		if ex.Func == "delete" && len(ex.Args) == 2 {
+			return baztypes.MustParse(ast.TypeVoid), true
+		}
+		if ex.Func == "keys" && len(ex.Args) == 1 {
+			if mapType, ok := ctx.inferExprType(ex.Args[0]); ok {
+				if kType, _, ok := baztypes.MapParts(baztypes.ToAST(mapType)); ok {
+					return baztypes.MustParse(baztypes.Array(kType)), true
+				}
+			}
 		}
 		if ex.Func == "push" && len(ex.Args) == 2 {
 			return ctx.inferExprType(ex.Args[0])
@@ -191,6 +204,11 @@ func (ctx *typeContext) inferExprType(e Expr) (baztypes.Type, bool) {
 			}
 		}
 		return baztypes.Type{}, false
+	case *MapLitExpr:
+		if ex.KeyType.Kind != baztypes.KindInvalid && ex.ValueType.Kind != baztypes.KindInvalid {
+			return baztypes.MustParse(baztypes.Map(baztypes.ToAST(ex.KeyType), baztypes.ToAST(ex.ValueType))), true
+		}
+		return baztypes.Type{}, false
 	case *IndexExpr:
 		targetType, ok := ctx.inferExprType(ex.Target)
 		if !ok {
@@ -198,6 +216,9 @@ func (ctx *typeContext) inferExprType(e Expr) (baztypes.Type, bool) {
 		}
 		if elemType, ok := baztypes.ArrayElem(baztypes.ToAST(targetType)); ok {
 			return baztypes.MustParse(elemType), true
+		}
+		if _, valType, ok := baztypes.MapParts(baztypes.ToAST(targetType)); ok {
+			return baztypes.MustParse(valType), true
 		}
 		return baztypes.Type{}, false
 	case *MatchExpr:

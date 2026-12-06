@@ -697,3 +697,43 @@ fn test_closure_void_callback(): bool {
     noop(123)
     return true
 }
+
+
+fn map_insert_helper(m: Map[string, int], k: string, v: int): void {
+    m[k] = v
+}
+
+
+fn test_map_string_int_basics(): bool {
+    let m = Map[string, int] { "a": 1, "b": 2 }
+    m["c"] = 3
+    m["a"] += 9
+    let missing = m["nope"]
+    return (((((len(m) == 3) && (m["a"] == 10)) && (m["c"] == 3)) && (missing == 0)) && has(m, "b") && !has(m, "nope"))
+}
+
+
+fn test_map_delete_rehash_and_keys(): bool {
+    let m = Map[int, string]{}
+    for i in 0..20 {
+        m[i] = ("v" + str(i))
+    }
+    delete(m, 5)
+    delete(m, 10)
+    let ks = keys(m)
+    let sum = 0
+    for k in ks {
+        sum += k
+    }
+    let expected = (190 - 15)
+    return ((((len(m) == 18) && !has(m, 5)) && (m[5] == "")) && (m[7] == "v7") && (len(ks) == 18) && (sum == expected))
+}
+
+
+fn test_map_reference_semantics_and_nested(): bool {
+    let scores = Map[string, int]{}
+    map_insert_helper(scores, "alice", 42)
+    let groups = Map[string, []int] { "odd": [1, 3, 5] }
+    groups["even"] = [2, 4]
+    return ((((scores["alice"] == 42) && (len(groups["odd"]) == 3)) && (groups["even"][1] == 4)) && (len(groups) == 2))
+}

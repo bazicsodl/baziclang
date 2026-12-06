@@ -166,6 +166,11 @@ func toHIRExpr(e Expr) hir.Expr {
 		return &hir.StructLitExpr{NodeInfo: hir.NodeInfo{Range: ex.Span()}, TypeName: ex.TypeName, Fields: fields}
 	case *ArrayLitExpr:
 		return &hir.ArrayLitExpr{NodeInfo: hir.NodeInfo{Range: ex.Span()}, ElemType: ex.ElemType, Elements: mapSlice(ex.Elements, toHIRExpr)}
+	case *MapLitExpr:
+		entries := mapSlice(ex.Entries, func(entry MapLitEntry) hir.MapLitEntry {
+			return hir.MapLitEntry{Range: entry.Range, Key: toHIRExpr(entry.Key), Value: toHIRExpr(entry.Value)}
+		})
+		return &hir.MapLitExpr{NodeInfo: hir.NodeInfo{Range: ex.Span()}, KeyType: ex.KeyType, ValueType: ex.ValueType, Entries: entries}
 	case *IndexExpr:
 		return &hir.IndexExpr{NodeInfo: hir.NodeInfo{Range: ex.Span()}, Target: toHIRExpr(ex.Target), Index: toHIRExpr(ex.Index)}
 	case *MatchExpr:
@@ -288,6 +293,11 @@ func toASTExpr(e Expr) ast.Expr {
 		return &ast.StructLitExpr{NodeInfo: ast.NodeInfo{Range: ex.Span()}, TypeName: ex.TypeName, Fields: fields}
 	case *ArrayLitExpr:
 		return &ast.ArrayLitExpr{NodeInfo: ast.NodeInfo{Range: ex.Span()}, ElemType: baztypes.ToAST(ex.ElemType), Elements: mapSlice(ex.Elements, toASTExpr)}
+	case *MapLitExpr:
+		entries := mapSlice(ex.Entries, func(entry MapLitEntry) ast.MapLitEntry {
+			return ast.MapLitEntry{Range: entry.Range, Key: toASTExpr(entry.Key), Value: toASTExpr(entry.Value)}
+		})
+		return &ast.MapLitExpr{NodeInfo: ast.NodeInfo{Range: ex.Span()}, KeyType: baztypes.ToAST(ex.KeyType), ValueType: baztypes.ToAST(ex.ValueType), Entries: entries}
 	case *IndexExpr:
 		return &ast.IndexExpr{NodeInfo: ast.NodeInfo{Range: ex.Span()}, Target: toASTExpr(ex.Target), Index: toASTExpr(ex.Index)}
 	case *MatchExpr:

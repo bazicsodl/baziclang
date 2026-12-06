@@ -5864,3 +5864,275 @@ Result_bool_Error __std_open_url(char *url) {
 	return err_bool("open_url: failed");
 #endif
 }
+
+/* Native hash map runtime for Map[K, V] */
+#define BAZIC_MAP_KEY_STRING 1
+#define BAZIC_MAP_KEY_INT    2
+#define BAZIC_MAP_KEY_FLOAT  3
+
+typedef struct {
+	void *data;
+	int64_t len;
+	int64_t cap;
+} BazicMapKeysArray;
+
+typedef struct {
+	int64_t key_kind;
+	int64_t val_size;
+	int64_t len;
+	int64_t used;
+	int64_t cap;
+	uint8_t *states; /* 0 = empty, 1 = occupied, 2 = tombstone */
+	uint64_t *keys;
+	uint8_t *vals;
+} BazicMap;
+
+static uint64_t bazic_splitmix64(uint64_t x) {
+	x += 0x9e3779b97f4a7c15ULL;
+	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+	return x ^ (x >> 31);
+}
+
+static uint64_t bazic_map_hash_key(int64_t key_kind, uint64_t key_bits) {
+	if (key_kind == BAZIC_MAP_KEY_STRING) {
+		const unsigned char *s = (const unsigned char *)(uintptr_t)key_bits;
+		if (!s) {
+			s = (const unsigned char *)"";
+		}
+		uint64_t h = 14695981039346656037ULL;
+		while (*s) {
+			h ^= (uint64_t)(*s++);
+			h *= 1099511628211ULL;
+		}
+		return h;
+	}
+	if (key_kind == BAZIC_MAP_KEY_FLOAT) {
+		double d = 0.0;
+		memcpy(&d, &key_bits, sizeof(double));
+		if (d == 0.0) {
+			key_bits = 0;
+		}
+		return bazic_splitmix64(key_bits);
+	}
+	return bazic_splitmix64(key_bits);
+}
+
+static bool bazic_map_keys_equal(int64_t key_kind, uint64_t a, uint64_t b) {
+	if (key_kind == BAZIC_MAP_KEY_STRING) {
+		const char *sa = (const char *)(uintptr_t)a;
+		const char *sb = (const char *)(uintptr_t)b;
+		if (!sa) sa = "";
+		if (!sb) sb = "";
+		return strcmp(sa, sb) == 0;
+	}
+	if (key_kind == BAZIC_MAP_KEY_FLOAT) {
+		double da = 0.0, db = 0.0;
+		memcpy(&da, &a, sizeof(double));
+		memcpy(&db, &b, sizeof(double));
+		return da == db;
+	}
+	return a == b;
+}
+
+static void bazic_map_rehash(BazicMap *m, int64_t new_cap) {
+	if (new_cap < 8) {
+		new_cap = 8;
+	}
+	size_t val_sz = (size_t)(m->val_size > 0 ? m->val_size : 1);
+	uint8_t *new_states = (uint8_t *)calloc((size_t)new_cap, sizeof(uint8_t));
+	uint64_t *new_keys = (uint64_t *)calloc((size_t)new_cap, sizeof(uint64_t));
+	uint8_t *new_vals = (uint8_t *)calloc((size_t)new_cap, val_sz);
+	if (!new_states || !new_keys || !new_vals) {
+		fprintf(stderr, "bazic runtime error: map out of memory\n");
+		exit(1);
+	}
+	uint64_t mask = (uint64_t)(new_cap - 1);
+	for (int64_t i = 0; i < m->cap; i++) {
+		if (m->states[i] != 1) {
+			continue;
+		}
+		uint64_t k = m->keys[i];
+		uint64_t idx = bazic_map_hash_key(m->key_kind, k) & mask;
+		while (new_states[idx] == 1) {
+			idx = (idx + 1) & mask;
+		}
+		new_states[idx] = 1;
+		new_keys[idx] = k;
+		memcpy(new_vals + idx * val_sz, m->vals + (size_t)i * val_sz, val_sz);
+	}
+	free(m->states);
+	free(m->keys);
+	free(m->vals);
+	m->states = new_states;
+	m->keys = new_keys;
+	m->vals = new_vals;
+	m->cap = new_cap;
+	m->used = m->len;
+}
+
+void *__bazic_map_new(int64_t key_kind, int64_t val_size) {
+	BazicMap *m = (BazicMap *)calloc(1, sizeof(BazicMap));
+	if (!m) {
+		fprintf(stderr, "bazic runtime error: map out of memory\n");
+		exit(1);
+	}
+	m->key_kind = key_kind;
+	m->val_size = val_size > 0 ? val_size : 1;
+	return (void *)m;
+}
+
+int64_t __bazic_map_len(void *mp) {
+	BazicMap *m = (BazicMap *)mp;
+	if (!m) {
+		return 0;
+	}
+	return m->len;
+}
+
+int8_t __bazic_map_has(void *mp, uint64_t key_bits) {
+	BazicMap *m = (BazicMap *)mp;
+	if (!m || m->cap == 0 || m->len == 0) {
+		return 0;
+	}
+	uint64_t mask = (uint64_t)(m->cap - 1);
+	uint64_t idx = bazic_map_hash_key(m->key_kind, key_bits) & mask;
+	for (int64_t step = 0; step < m->cap; step++) {
+		uint8_t st = m->states[idx];
+		if (st == 0) {
+			return 0;
+		}
+		if (st == 1 && bazic_map_keys_equal(m->key_kind, m->keys[idx], key_bits)) {
+			return 1;
+		}
+		idx = (idx + 1) & mask;
+	}
+	return 0;
+}
+
+int8_t __bazic_map_get(void *mp, uint64_t key_bits, void *out_val) {
+	BazicMap *m = (BazicMap *)mp;
+	if (!m || m->cap == 0 || m->len == 0) {
+		return 0;
+	}
+	uint64_t mask = (uint64_t)(m->cap - 1);
+	uint64_t idx = bazic_map_hash_key(m->key_kind, key_bits) & mask;
+	for (int64_t step = 0; step < m->cap; step++) {
+		uint8_t st = m->states[idx];
+		if (st == 0) {
+			return 0;
+		}
+		if (st == 1 && bazic_map_keys_equal(m->key_kind, m->keys[idx], key_bits)) {
+			memcpy(out_val, m->vals + (size_t)idx * (size_t)m->val_size, (size_t)m->val_size);
+			return 1;
+		}
+		idx = (idx + 1) & mask;
+	}
+	return 0;
+}
+
+void __bazic_map_set(void *mp, uint64_t key_bits, const void *val_ptr) {
+	BazicMap *m = (BazicMap *)mp;
+	if (!m) {
+		fprintf(stderr, "bazic runtime error: assignment to uninitialized map\n");
+		exit(1);
+	}
+	if (m->cap == 0 || (m->used + 1) * 10 >= m->cap * 7) {
+		int64_t next_cap = m->cap == 0 ? 8 : (m->len * 2 < m->cap ? m->cap : m->cap * 2);
+		bazic_map_rehash(m, next_cap);
+	}
+	uint64_t mask = (uint64_t)(m->cap - 1);
+	uint64_t idx = bazic_map_hash_key(m->key_kind, key_bits) & mask;
+	int64_t first_tomb = -1;
+	for (int64_t step = 0; step < m->cap; step++) {
+		uint8_t st = m->states[idx];
+		if (st == 0) {
+			int64_t dst = first_tomb >= 0 ? first_tomb : (int64_t)idx;
+			if (first_tomb < 0) {
+				m->used++;
+			}
+			m->states[dst] = 1;
+			if (m->key_kind == BAZIC_MAP_KEY_STRING) {
+				const char *ks = (const char *)(uintptr_t)key_bits;
+				char *dup = bazic_strdup(ks ? ks : "");
+				m->keys[dst] = (uint64_t)(uintptr_t)dup;
+			} else {
+				m->keys[dst] = key_bits;
+			}
+			memcpy(m->vals + (size_t)dst * (size_t)m->val_size, val_ptr, (size_t)m->val_size);
+			m->len++;
+			return;
+		}
+		if (st == 1 && bazic_map_keys_equal(m->key_kind, m->keys[idx], key_bits)) {
+			memcpy(m->vals + (size_t)idx * (size_t)m->val_size, val_ptr, (size_t)m->val_size);
+			return;
+		}
+		if (st == 2 && first_tomb < 0) {
+			first_tomb = (int64_t)idx;
+		}
+		idx = (idx + 1) & mask;
+	}
+}
+
+void __bazic_map_delete(void *mp, uint64_t key_bits) {
+	BazicMap *m = (BazicMap *)mp;
+	if (!m || m->cap == 0 || m->len == 0) {
+		return;
+	}
+	uint64_t mask = (uint64_t)(m->cap - 1);
+	uint64_t idx = bazic_map_hash_key(m->key_kind, key_bits) & mask;
+	for (int64_t step = 0; step < m->cap; step++) {
+		uint8_t st = m->states[idx];
+		if (st == 0) {
+			return;
+		}
+		if (st == 1 && bazic_map_keys_equal(m->key_kind, m->keys[idx], key_bits)) {
+			if (m->key_kind == BAZIC_MAP_KEY_STRING) {
+				free((void *)(uintptr_t)m->keys[idx]);
+			}
+			m->states[idx] = 2;
+			m->keys[idx] = 0;
+			m->len--;
+			return;
+		}
+		idx = (idx + 1) & mask;
+	}
+}
+
+void __bazic_map_keys(void *mp, void *out_arr_ptr, int64_t key_elem_size) {
+	BazicMapKeysArray *out = (BazicMapKeysArray *)out_arr_ptr;
+	BazicMap *m = (BazicMap *)mp;
+	if (!m || m->len == 0) {
+		out->data = NULL;
+		out->len = 0;
+		out->cap = 0;
+		return;
+	}
+	size_t elem_sz = (size_t)(key_elem_size > 0 ? key_elem_size : 8);
+	uint8_t *buf = (uint8_t *)calloc((size_t)m->len, elem_sz);
+	if (!buf) {
+		fprintf(stderr, "bazic runtime error: map keys out of memory\n");
+		exit(1);
+	}
+	int64_t pos = 0;
+	for (int64_t i = 0; i < m->cap && pos < m->len; i++) {
+		if (m->states[i] != 1) {
+			continue;
+		}
+		if (m->key_kind == BAZIC_MAP_KEY_STRING) {
+			const char *ks = (const char *)(uintptr_t)m->keys[i];
+			char *dup = bazic_strdup(ks ? ks : "");
+			memcpy(buf + (size_t)pos * elem_sz, &dup, sizeof(char *));
+		} else if (elem_sz == 1) {
+			uint8_t b = (uint8_t)(m->keys[i] & 0xFF);
+			buf[pos] = b;
+		} else {
+			uint64_t k = m->keys[i];
+			memcpy(buf + (size_t)pos * elem_sz, &k, elem_sz <= sizeof(uint64_t) ? elem_sz : sizeof(uint64_t));
+		}
+		pos++;
+	}
+	out->data = buf;
+	out->len = pos;
+	out->cap = pos;
+}

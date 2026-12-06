@@ -428,6 +428,31 @@ func (n *localNormalizer) anormalizeExprInPlace(ctx *typeContext, e Expr) ([]Stm
 			}
 		}
 		return prefix, ex
+	case *MapLitExpr:
+		prefix := []Stmt{}
+		for i := range ex.Entries {
+			kPrefix, kVal := n.anormalizeExprInPlace(ctx, ex.Entries[i].Key)
+			prefix = append(prefix, kPrefix...)
+			ex.Entries[i].Key = kVal
+			if !isAtomicExpr(ex.Entries[i].Key) {
+				if kType, ok := ctx.inferExprType(ex.Entries[i].Key); ok {
+					tmp, ident := n.newTempBinding(ctx, "mkey", kType, ex.Entries[i].Key, ex.Entries[i].Key.Span())
+					prefix = append(prefix, tmp)
+					ex.Entries[i].Key = ident
+				}
+			}
+			vPrefix, vVal := n.anormalizeExprInPlace(ctx, ex.Entries[i].Value)
+			prefix = append(prefix, vPrefix...)
+			ex.Entries[i].Value = vVal
+			if !isAtomicExpr(ex.Entries[i].Value) {
+				if vType, ok := ctx.inferExprType(ex.Entries[i].Value); ok {
+					tmp, ident := n.newTempBinding(ctx, "mval", vType, ex.Entries[i].Value, ex.Entries[i].Value.Span())
+					prefix = append(prefix, tmp)
+					ex.Entries[i].Value = ident
+				}
+			}
+		}
+		return prefix, ex
 	case *IndexExpr:
 		prefix, target := n.anormalizeExprInPlace(ctx, ex.Target)
 		ex.Target = target
