@@ -57,13 +57,16 @@ const LockfileFile = "bazic.lock.json"
 func FindProjectRoot(start string) (string, error) {
 	dir := start
 	for {
+		if _, err := os.Stat(filepath.Join(dir, AxiomManifestFile)); err == nil {
+			return dir, nil
+		}
 		candidate := filepath.Join(dir, ManifestFile)
 		if _, err := os.Stat(candidate); err == nil {
 			return dir, nil
 		}
 		next := filepath.Dir(dir)
 		if next == dir {
-			return "", fmt.Errorf("could not find %s", ManifestFile)
+			return "", fmt.Errorf("could not find %s or %s", AxiomManifestFile, ManifestFile)
 		}
 		dir = next
 	}
@@ -247,6 +250,11 @@ func ResolveImport(root, importerDir, importPath string) (string, error) {
 }
 
 func Verify(root string) error {
+	if HasAxiomManifest(root) {
+		if _, err := os.Stat(filepath.Join(root, ManifestFile)); os.IsNotExist(err) {
+			return AxiomVerify(root)
+		}
+	}
 	m, err := LoadManifest(root)
 	if err != nil {
 		return err
