@@ -1,6 +1,8 @@
 package compiler
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 
 	"baziclang/internal/ast"
 	"baziclang/internal/codegen"
@@ -30,6 +33,7 @@ type BuildOptions struct {
 	Target    string
 	KeepGoSrc bool
 	Backend   string
+	Debug     bool
 }
 
 func CompileToGo(src string) (string, error) {
@@ -73,11 +77,22 @@ func CheckEntry(entry string) error {
 }
 
 func CompileEntryToLLVM(entry string) (string, error) {
+	return CompileEntryToLLVMWithOptions(entry, codegenllvm.Options{SourceFile: entry})
+}
+
+func CompileEntryToLLVMWithOptions(entry string, opts codegenllvm.Options) (string, error) {
 	merged, err := loadCheckedEntryProgram(entry)
 	if err != nil {
 		return "", err
 	}
-	return codegenllvm.GenerateLLVMIR(merged)
+	if opts.SourceFile == "" {
+		if abs, err := filepath.Abs(entry); err == nil {
+			opts.SourceFile = abs
+		} else {
+			opts.SourceFile = entry
+		}
+	}
+	return codegenllvm.GenerateLLVMIRWithOptions(merged, opts)
 }
 
 func loadCheckedEntryProgram(entry string) (*ast.Program, error) {
@@ -171,6 +186,9 @@ func buildGo(opts BuildOptions) error {
 	}
 
 	args := buildArgs(opts.Out, goFile)
+	if opts.Debug {
+		args = append([]string{"build", "-gcflags=all=-N -l"}, args[1:]...)
+	}
 	cmd := exec.Command("go", args...)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -183,8 +201,14 @@ func buildGo(opts BuildOptions) error {
 	return nil
 }
 
+var clangProbeCache sync.Map
+
 func buildLLVM(opts BuildOptions) error {
-	ir, err := CompileEntryToLLVM(opts.Input)
+	entryAbs, _ := filepath.Abs(opts.Input)
+	ir, err := CompileEntryToLLVMWithOptions(opts.Input, codegenllvm.Options{
+		Debug:      opts.Debug,
+		SourceFile: entryAbs,
+	})
 	if err != nil {
 		return err
 	}
@@ -195,43 +219,73 @@ func buildLLVM(opts BuildOptions) error {
 	if err != nil {
 		return err
 	}
-	if err := ensureClangVersion(clangPath); err != nil {
-		return err
+	if _, ok := clangProbeCache.Load("ver:" + clangPath); !ok {
+		if err := ensureClangVersion(clangPath); err != nil {
+			return err
+		}
+		clangProbeCache.Store("ver:"+clangPath, true)
 	}
-	if triple, err := clangTargetTriple(clangPath); err == nil && triple != "" {
+	var triple string
+	if cached, ok := clangProbeCache.Load("triple:" + clangPath); ok {
+		triple, _ = cached.(string)
+	} else if t, err := clangTargetTriple(clangPath); err == nil && t != "" {
+		triple = t
+		clangProbeCache.Store("triple:"+clangPath, t)
+	}
+	if triple != "" {
 		ir = injectTargetTriple(ir, triple)
 	}
 	tmpDir, err := os.MkdirTemp("", "bazic-llvm-*")
 	if err != nil {
 		return fmt.Errorf("create temp dir: %w", err)
 	}
+	defer os.RemoveAll(tmpDir)
 	irFile := filepath.Join(tmpDir, "main.ll")
 	if err := os.WriteFile(irFile, []byte(ir), 0644); err != nil {
 		return fmt.Errorf("write generated llvm: %w", err)
 	}
 	if runtime.GOOS == "windows" {
-		if err := ensureClangStdHeaders(clangPath); err != nil {
-			return err
+		if _, ok := clangProbeCache.Load("hdr:" + clangPath); !ok {
+			if err := ensureClangStdHeaders(clangPath); err != nil {
+				return err
+			}
+			clangProbeCache.Store("hdr:"+clangPath, true)
 		}
 	}
 	runtimeFile, err := resolveRuntimeFile(opts.Input)
 	if err != nil {
 		return err
 	}
-	args := []string{"-O2", "-std=c11", "-w", "-o", opts.Out}
+	optFlag := "-O2"
+	if opts.Debug {
+		optFlag = "-O0"
+	}
+	var extraFlags []string
 	if v := strings.TrimSpace(os.Getenv("BAZIC_CLANG_FLAGS")); v != "" {
-		args = append(args, strings.Fields(v)...)
+		extraFlags = strings.Fields(v)
 	}
-	if strings.TrimSpace(os.Getenv("BAZIC_SQLITE")) != "" {
-		args = append(args, "-DBAZIC_SQLITE")
+	sqliteEnabled := strings.TrimSpace(os.Getenv("BAZIC_SQLITE")) != ""
+	runtimeInput := compileOrReuseRuntimeObject(clangPath, runtimeFile, optFlag, opts.Debug, extraFlags, sqliteEnabled)
+
+	args := []string{optFlag}
+	if opts.Debug {
+		args = append(args, "-g")
 	}
-	args = append(args, irFile, runtimeFile)
+	args = append(args, "-w", "-o", opts.Out)
+	if runtimeInput == runtimeFile {
+		args = append(args, "-std=c11")
+		if sqliteEnabled {
+			args = append(args, "-DBAZIC_SQLITE")
+		}
+	}
+	args = append(args, extraFlags...)
+	args = append(args, irFile, runtimeInput)
 	if runtime.GOOS == "windows" {
 		args = append(args, "-lwinhttp", "-lws2_32", "-lbcrypt")
 	} else {
 		args = append(args, "-lcurl")
 	}
-	if strings.TrimSpace(os.Getenv("BAZIC_SQLITE")) != "" {
+	if sqliteEnabled {
 		args = append(args, "-lsqlite3")
 	}
 	cmd := exec.Command(clangPath, args...)
@@ -241,6 +295,49 @@ func buildLLVM(opts BuildOptions) error {
 		return fmt.Errorf("clang failed: %w", err)
 	}
 	return nil
+}
+
+func compileOrReuseRuntimeObject(clangPath, runtimeFile, optFlag string, debug bool, extraFlags []string, sqliteEnabled bool) string {
+	src, err := os.ReadFile(runtimeFile)
+	if err != nil {
+		return runtimeFile
+	}
+	h := sha256.New()
+	h.Write(src)
+	h.Write([]byte("|" + clangPath + "|" + optFlag + "|" + strconv.FormatBool(debug) + "|" + strings.Join(extraFlags, " ") + "|" + strconv.FormatBool(sqliteEnabled) + "|" + runtime.GOOS + "|" + runtime.GOARCH))
+	key := hex.EncodeToString(h.Sum(nil))[:24]
+	cacheDir := filepath.Join(os.TempDir(), "bazic-rt-cache")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		return runtimeFile
+	}
+	objPath := filepath.Join(cacheDir, "rt-"+key+".o")
+	if info, err := os.Stat(objPath); err == nil && info.Size() > 0 {
+		return objPath
+	}
+	tmpObj := filepath.Join(cacheDir, fmt.Sprintf("rt-%s-%d.tmp.o", key, os.Getpid()))
+	args := []string{"-c", optFlag}
+	if debug {
+		args = append(args, "-g")
+	}
+	args = append(args, "-std=c11", "-w")
+	if sqliteEnabled {
+		args = append(args, "-DBAZIC_SQLITE")
+	}
+	args = append(args, extraFlags...)
+	args = append(args, "-o", tmpObj, runtimeFile)
+	cmd := exec.Command(clangPath, args...)
+	if err := cmd.Run(); err != nil {
+		_ = os.Remove(tmpObj)
+		return runtimeFile
+	}
+	if err := os.Rename(tmpObj, objPath); err != nil {
+		_ = os.Remove(tmpObj)
+		if info, statErr := os.Stat(objPath); statErr == nil && info.Size() > 0 {
+			return objPath
+		}
+		return runtimeFile
+	}
+	return objPath
 }
 
 func rejectUnsupportedLLVM(ir string) error {
@@ -409,6 +506,7 @@ type RunOptions struct {
 	Input   string
 	Backend string
 	Args    []string
+	Debug   bool
 }
 
 func RunWithOptions(opts RunOptions) error {
@@ -416,8 +514,9 @@ func RunWithOptions(opts RunOptions) error {
 	if err != nil {
 		return fmt.Errorf("create temp dir: %w", err)
 	}
+	defer os.RemoveAll(tmpDir)
 	tmpExe := filepath.Join(tmpDir, "bazic-run.exe")
-	if err := Build(BuildOptions{Input: opts.Input, Out: tmpExe, Target: "native", Backend: opts.Backend}); err != nil {
+	if err := Build(BuildOptions{Input: opts.Input, Out: tmpExe, Target: "native", Backend: opts.Backend, Debug: opts.Debug}); err != nil {
 		return err
 	}
 	cmd := exec.Command(tmpExe, opts.Args...)

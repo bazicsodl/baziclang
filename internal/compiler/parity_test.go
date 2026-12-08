@@ -415,13 +415,26 @@ func projectRoot() (string, error) {
 	return "", os.ErrNotExist
 }
 
+var parityBazcPath string
+
 func runBazic(file string, backend string) (string, error) {
 	root, err := projectRoot()
 	if err != nil {
 		return "", err
 	}
 	parityPkgSyncOnce.Do(func() {
-		cmd := exec.Command("go", "run", "./cmd/bazc", "pkg", "sync")
+		binName := "bazc_parity_test"
+		if os.PathSeparator == '\\' {
+			binName += ".exe"
+		}
+		parityBazcPath = filepath.Join(os.TempDir(), binName)
+		buildCmd := exec.Command("go", "build", "-o", parityBazcPath, "./cmd/bazc")
+		buildCmd.Dir = root
+		if out, err := buildCmd.CombinedOutput(); err != nil {
+			parityPkgSyncErr = &paritySyncError{msg: strings.TrimSpace(string(out))}
+			return
+		}
+		cmd := exec.Command(parityBazcPath, "pkg", "sync")
 		cmd.Dir = root
 		cmd.Env = append(os.Environ(), "BAZIC_HOME="+root)
 		if out, err := cmd.CombinedOutput(); err != nil {
@@ -435,8 +448,7 @@ func runBazic(file string, backend string) (string, error) {
 	if parityPkgSyncErr != nil {
 		return "", parityPkgSyncErr
 	}
-	args := []string{"run", "--backend", backend, file}
-	cmd := exec.Command("go", append([]string{"run", "./cmd/bazc"}, args...)...)
+	cmd := exec.Command(parityBazcPath, "run", "--backend", backend, file)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), "BAZIC_HOME="+root)
 	out, err := cmd.CombinedOutput()

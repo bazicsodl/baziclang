@@ -162,6 +162,7 @@ type llvmStoreEmitPlan struct {
 	targetType ast.Type
 	value      string
 	valueType  ast.Type
+	ownedFresh bool
 }
 
 type llvmLoadValuePlan struct {
@@ -501,8 +502,12 @@ func (p llvmDeclPreludePlan) render() (string, error) {
 	}
 
 	b.WriteString("%Any = type { i64, ptr }\n")
-	b.WriteString("%BazicArray = type { ptr, i64, i64 }\n")
+	b.WriteString("%BazicArray = type { ptr, i64, i64, ptr }\n")
 	b.WriteString("%BazicClosure = type { ptr, ptr }\n")
+	b.WriteString("declare ptr @__bazic_rc_alloc_raw(i64, i32)\n")
+	b.WriteString("declare void @__bazic_rc_retain(ptr)\n")
+	b.WriteString("declare void @__bazic_rc_release(ptr)\n")
+	b.WriteString("declare ptr @__bazic_closure_env_alloc(i64)\n")
 	b.WriteString("declare ptr @__bazic_arr_alloc(i64, i64)\n")
 	b.WriteString("declare void @__bazic_arr_bounds_check(i64, i64)\n")
 	b.WriteString("declare void @__bazic_arr_grow(ptr, i64)\n")
@@ -1248,7 +1253,7 @@ func (p llvmStringGlobalItemPlan) render() string {
 func emitStringGlobal(name string, value string) string {
 	escaped := escapeLLVMString(value)
 	length := len([]byte(value)) + 1
-	return fmt.Sprintf("@%s = private unnamed_addr constant [%d x i8] c\"%s\\00\"\n", name, length, escaped)
+	return fmt.Sprintf("@%s = private unnamed_addr constant { i64, i64, i32, i32, ptr, [%d x i8] } { i64 4774317865260585539, i64 -1, i32 1, i32 0, ptr null, [%d x i8] c\"%s\\00\" }, align 8\n", name, length, length, escaped)
 }
 
 func escapeLLVMString(s string) string {
@@ -1283,11 +1288,11 @@ func stringGlobalRef(strs stringPool, lit string) (string, int) {
 }
 
 func stringGEP(name string, length int) string {
-	return fmt.Sprintf("getelementptr inbounds [%d x i8], ptr @%s, i64 0, i64 0", length, name)
+	return fmt.Sprintf("getelementptr inbounds { i64, i64, i32, i32, ptr, [%d x i8] }, ptr @%s, i32 0, i32 5, i64 0", length, name)
 }
 
 func stringGEPConst(name string, length int) string {
-	return fmt.Sprintf("getelementptr inbounds ([%d x i8], ptr @%s, i64 0, i64 0)", length, name)
+	return fmt.Sprintf("getelementptr inbounds ({ i64, i64, i32, i32, ptr, [%d x i8] }, ptr @%s, i32 0, i32 5, i64 0)", length, name)
 }
 
 func emitNormalizedRuntimeStringPtr(b *strings.Builder, strs stringPool, dst string, src string) {
@@ -1337,7 +1342,7 @@ func emitStringRuntime(strs stringPool) string {
 	b.WriteString("  br i1 %aempty, label %dup_b, label %check_b\n")
 	b.WriteString("dup_b:\n")
 	b.WriteString("  %dupBTotal = add i64 %lenB, 1\n")
-	b.WriteString("  %dupB = call ptr @malloc(i64 %dupBTotal)\n")
+	b.WriteString("  %dupB = call ptr @__bazic_rc_alloc_raw(i64 %dupBTotal, i32 1)\n")
 	b.WriteString("  %dupBNull = icmp eq ptr %dupB, null\n")
 	b.WriteString("  br i1 %dupBNull, label %oom, label %dup_b_copy\n")
 	b.WriteString("dup_b_copy:\n")
@@ -1350,7 +1355,7 @@ func emitStringRuntime(strs stringPool) string {
 	b.WriteString("  br i1 %bempty, label %dup_a, label %cont\n")
 	b.WriteString("dup_a:\n")
 	b.WriteString("  %dupATotal = add i64 %lenA, 1\n")
-	b.WriteString("  %dupA = call ptr @malloc(i64 %dupATotal)\n")
+	b.WriteString("  %dupA = call ptr @__bazic_rc_alloc_raw(i64 %dupATotal, i32 1)\n")
 	b.WriteString("  %dupANull = icmp eq ptr %dupA, null\n")
 	b.WriteString("  br i1 %dupANull, label %oom, label %dup_a_copy\n")
 	b.WriteString("dup_a_copy:\n")
@@ -1361,7 +1366,7 @@ func emitStringRuntime(strs stringPool) string {
 	b.WriteString("cont:\n")
 	b.WriteString("  %sum = add i64 %lenA, %lenB\n")
 	b.WriteString("  %total = add i64 %sum, 1\n")
-	b.WriteString("  %buf = call ptr @malloc(i64 %total)\n")
+	b.WriteString("  %buf = call ptr @__bazic_rc_alloc_raw(i64 %total, i32 1)\n")
 	b.WriteString("  %bufNull = icmp eq ptr %buf, null\n")
 	b.WriteString("  br i1 %bufNull, label %oom, label %cont_copy\n")
 	b.WriteString("cont_copy:\n")
@@ -1472,7 +1477,7 @@ func emitCaseTransform(name string, fn string, strs stringPool) string {
 	emitNormalizedRuntimeStringPtr(&b, strs, "s_safe", "s")
 	b.WriteString("  %len = call i64 @strlen(ptr %s_safe)\n")
 	b.WriteString("  %total = add i64 %len, 1\n")
-	b.WriteString("  %buf = call ptr @malloc(i64 %total)\n")
+	b.WriteString("  %buf = call ptr @__bazic_rc_alloc_raw(i64 %total, i32 1)\n")
 	b.WriteString("  %bufNull = icmp eq ptr %buf, null\n")
 	b.WriteString("  br i1 %bufNull, label %oom, label %loop\n")
 	b.WriteString("loop:\n")
@@ -1551,7 +1556,7 @@ func emitTrimSpace(strs stringPool) string {
 	b.WriteString("  %newLen = sub i64 %endVal, %startVal\n")
 	b.WriteString("  %newLen2 = add i64 %newLen, 1\n")
 	b.WriteString("  %total = add i64 %newLen2, 1\n")
-	b.WriteString("  %buf = call ptr @malloc(i64 %total)\n")
+	b.WriteString("  %buf = call ptr @__bazic_rc_alloc_raw(i64 %total, i32 1)\n")
 	b.WriteString("  %bufNull = icmp eq ptr %buf, null\n")
 	b.WriteString("  br i1 %bufNull, label %allspace, label %copy\n")
 	b.WriteString("copy:\n")
@@ -1590,7 +1595,7 @@ func emitRepeat(strs stringPool) string {
 	b.WriteString("cont_work:\n")
 	b.WriteString("  %total = mul i64 %len, %count\n")
 	b.WriteString("  %alloc = add i64 %total, 1\n")
-	b.WriteString("  %buf = call ptr @malloc(i64 %alloc)\n")
+	b.WriteString("  %buf = call ptr @__bazic_rc_alloc_raw(i64 %alloc, i32 1)\n")
 	b.WriteString("  %bufNull = icmp eq ptr %buf, null\n")
 	b.WriteString("  br i1 %bufNull, label %repeat_empty, label %loop\n")
 	b.WriteString("loop:\n")
@@ -1653,7 +1658,7 @@ func emitReplace(strs stringPool) string {
 	b.WriteString("  %extra = mul i64 %diff, %cfinal\n")
 	b.WriteString("  %newLen = add i64 %lenS, %extra\n")
 	b.WriteString("  %total = add i64 %newLen, 1\n")
-	b.WriteString("  %buf = call ptr @malloc(i64 %total)\n")
+	b.WriteString("  %buf = call ptr @__bazic_rc_alloc_raw(i64 %total, i32 1)\n")
 	b.WriteString("  %bufNull = icmp eq ptr %buf, null\n")
 	b.WriteString("  br i1 %bufNull, label %oom, label %alloc_ok\n")
 	b.WriteString("alloc_ok:\n")
@@ -1705,7 +1710,7 @@ func emitIntToStr(strs stringPool) string {
 	b.WriteString("  %len32 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr null, i64 0, ptr %fmt, i64 %v)\n")
 	b.WriteString("  %len = sext i32 %len32 to i64\n")
 	b.WriteString("  %total = add i64 %len, 1\n")
-	b.WriteString("  %buf = call ptr @malloc(i64 %total)\n")
+	b.WriteString("  %buf = call ptr @__bazic_rc_alloc_raw(i64 %total, i32 1)\n")
 	b.WriteString("  %bufNull = icmp eq ptr %buf, null\n")
 	b.WriteString("  br i1 %bufNull, label %oom, label %format\n")
 	b.WriteString("format:\n")
@@ -1728,7 +1733,7 @@ func emitFloatToStr(strs stringPool) string {
 	b.WriteString("  %len32 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr null, i64 0, ptr %fmt, double %v)\n")
 	b.WriteString("  %len = sext i32 %len32 to i64\n")
 	b.WriteString("  %total = add i64 %len, 1\n")
-	b.WriteString("  %buf = call ptr @malloc(i64 %total)\n")
+	b.WriteString("  %buf = call ptr @__bazic_rc_alloc_raw(i64 %total, i32 1)\n")
 	b.WriteString("  %bufNull = icmp eq ptr %buf, null\n")
 	b.WriteString("  br i1 %bufNull, label %oom, label %format\n")
 	b.WriteString("format:\n")
@@ -1853,6 +1858,7 @@ func renderLLVMMainPrelude(b *strings.Builder, hasGlobals bool) {
 
 func renderLLVMMainFinalizer(b *strings.Builder, ctx *funcCtx) {
 	if !ctx.terminated {
+		emitARCReleaseAllLocals(b, ctx)
 		b.WriteString("  ret i32 0\n")
 	}
 }
@@ -1897,6 +1903,7 @@ func renderLLVMFunctionFinalizer(b *strings.Builder, ctx *funcCtx, plan llvmFunc
 			return err
 		}
 	}
+	emitARCReleaseAllLocals(b, ctx)
 	b.WriteString(intrinsics.FormatLLVMDefaultReturn(ctx.returnType, plan.abi.LLVMRetType, storageABI.DefaultValue))
 	return nil
 }
@@ -1930,6 +1937,7 @@ func renderLLVMFunctionBody(plan llvmFuncRenderPlan, funcs map[string]llvmFuncSi
 				return "", err
 			}
 			b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", cABI.LLVMType, capVal, ptr))
+			emitARCRetainValue(&b, ctx, cABI.NormalizedType, capVal)
 			ctx.vars[c.Name] = varSlot{ptr: ptr, typ: cABI.NormalizedType}
 		}
 	}
@@ -1939,6 +1947,7 @@ func renderLLVMFunctionBody(plan llvmFuncRenderPlan, funcs map[string]llvmFuncSi
 			return "", err
 		}
 		b.WriteString(fmt.Sprintf("  store %s %%%s, ptr %s\n", p.LLVMType, p.Name, ptr))
+		emitARCRetainValue(&b, ctx, p.NormalizedType, "%"+p.Name)
 		ctx.vars[p.Name] = varSlot{ptr: ptr, typ: p.NormalizedType}
 	}
 	if err := emitFunctionBodyMIR(&b, ctx, plan.fn, funcs); err != nil {
@@ -2253,6 +2262,9 @@ func renderLLVMFuncLocalAllocas(b *strings.Builder, ctx *funcCtx, localABIs []in
 	for _, local := range localABIs {
 		ptr := ctx.ir.nextTmp()
 		b.WriteString(fmt.Sprintf("  %s = alloca %s, align 8\n", ptr, local.Storage.LLVMType))
+		if isARCManagedType(ctx, local.Storage.NormalizedType) {
+			b.WriteString(fmt.Sprintf("  store %s zeroinitializer, ptr %s\n", local.Storage.LLVMType, ptr))
+		}
 		ctx.vars[local.Name] = varSlot{ptr: ptr, typ: local.Storage.NormalizedType}
 	}
 }
@@ -2770,6 +2782,11 @@ func (p llvmStructLitEmitPlan) emit() (string, string, ast.Type, bool) {
 			return "", "", ast.TypeInvalid, false
 		}
 		code += fcode
+		if !isOwnedFreshExpr(f.Value) && isARCManagedType(ctx, fieldRef.Info.Type) {
+			var rb strings.Builder
+			emitARCRetainValue(&rb, ctx, fieldRef.Info.Type, fval)
+			code += rb.String()
+		}
 		insertCode, next := ctx.emitAggregateFieldInsert(structType, curr, fieldRef, fval)
 		code += insertCode
 		curr = next
@@ -2877,7 +2894,11 @@ func (p llvmValueCoercionPlan) emit() (string, string, ast.Type, bool) {
 }
 
 func emitStoreLLVMValue(b *strings.Builder, ctx *funcCtx, ptr string, targetType ast.Type, value string, valueType ast.Type) bool {
-	return llvmStoreEmitPlan{ctx: ctx, ptr: ptr, targetType: targetType, value: value, valueType: valueType}.emitInto(b)
+	return emitStoreLLVMValueOwned(b, ctx, ptr, targetType, value, valueType, false)
+}
+
+func emitStoreLLVMValueOwned(b *strings.Builder, ctx *funcCtx, ptr string, targetType ast.Type, value string, valueType ast.Type, ownedFresh bool) bool {
+	return llvmStoreEmitPlan{ctx: ctx, ptr: ptr, targetType: targetType, value: value, valueType: valueType, ownedFresh: ownedFresh}.emitInto(b)
 }
 
 func (p llvmStoreEmitPlan) emitInto(b *strings.Builder) bool {
@@ -2887,6 +2908,16 @@ func (p llvmStoreEmitPlan) emitInto(b *strings.Builder) bool {
 		return false
 	}
 	b.WriteString(code)
+	if isARCManagedType(ctx, abi.NormalizedType) {
+		if !p.ownedFresh {
+			emitARCRetainValue(b, ctx, abi.NormalizedType, coerced)
+		}
+		oldVal := ctx.ir.nextTmp()
+		b.WriteString(fmt.Sprintf("  %s = load %s, ptr %s\n", oldVal, abi.LLVMType, p.ptr))
+		b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", abi.LLVMType, coerced, p.ptr))
+		emitARCReleaseValue(b, ctx, abi.NormalizedType, oldVal)
+		return true
+	}
 	b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", abi.LLVMType, coerced, p.ptr))
 	return true
 }
@@ -2894,9 +2925,12 @@ func (p llvmStoreEmitPlan) emitInto(b *strings.Builder) bool {
 func emitCFGInstrMIRLLVM(b *strings.Builder, ctx *funcCtx, s mir.Stmt, funcs map[string]llvmFuncSig) bool {
 	if name, ok := mir.ValueStmtBindingName(s); ok && name == "_" {
 		if expr, ok := mir.ValueStmtExpr(s); ok {
-			code, _, _, ok := emitExprMIRLLVM(ctx, expr, funcs)
+			code, val, typ, ok := emitExprMIRLLVM(ctx, expr, funcs)
 			if ok {
 				b.WriteString(code)
+				if isOwnedFreshExpr(expr) && isARCManagedType(ctx, typ) {
+					emitARCReleaseValue(b, ctx, typ, val)
+				}
 				return true
 			}
 		}
@@ -2933,19 +2967,23 @@ func (p llvmValueStmtEmitPlan) emitExpr() (string, string, ast.Type, bool) {
 }
 
 func (p llvmValueStmtEmitPlan) emitInto(b *strings.Builder) bool {
+	expr, _ := mir.ValueStmtExpr(p.stmt)
 	code, value, outType, ok := p.emitExpr()
 	if !ok {
 		return false
 	}
 	b.WriteString(code)
 	if p.name == "_" {
+		if isOwnedFreshExpr(expr) && isARCManagedType(p.ctx, outType) {
+			emitARCReleaseValue(b, p.ctx, outType, value)
+		}
 		return true
 	}
 	slot, ok := p.ctx.vars[p.name]
 	if !ok {
 		return false
 	}
-	return emitStoreLLVMValue(b, p.ctx, slot.ptr, slot.typ, value, outType)
+	return emitStoreLLVMValueOwned(b, p.ctx, slot.ptr, slot.typ, value, outType, isOwnedFreshExpr(expr))
 }
 
 func buildLLVMCFGInstrEmitPlan(ctx *funcCtx, s mir.Stmt, funcs map[string]llvmFuncSig) (llvmCFGInstrEmitPlan, bool) {
@@ -2976,9 +3014,9 @@ func (p llvmCFGInstrEmitPlan) emitInto(b *strings.Builder) bool {
 		}
 		b.WriteString(ptrCode)
 		b.WriteString(code)
-		return emitStoreLLVMValue(b, p.ctx, ptr, targetType, value, t)
+		return emitStoreLLVMValueOwned(b, p.ctx, ptr, targetType, value, t, isOwnedFreshExpr(info.Value))
 	}
-	code, _, _, ok := emitExprMIRLLVM(p.ctx, info.Value, p.funcs)
+	code, val, typ, ok := emitExprMIRLLVM(p.ctx, info.Value, p.funcs)
 	if !ok {
 		if !mir.StmtMayHaveSideEffects(p.stmt) {
 			return true
@@ -2986,6 +3024,9 @@ func (p llvmCFGInstrEmitPlan) emitInto(b *strings.Builder) bool {
 		return false
 	}
 	b.WriteString(code)
+	if isOwnedFreshExpr(info.Value) && isARCManagedType(p.ctx, typ) {
+		emitARCReleaseValue(b, p.ctx, typ, val)
+	}
 	return true
 }
 
@@ -3023,11 +3064,13 @@ func (p llvmTerminatorEmitPlan) emitReturn(b *strings.Builder) bool {
 		if p.value != nil {
 			return false
 		}
+		emitARCReleaseAllLocals(b, p.ctx)
 		b.WriteString("  ret i32 0\n")
 		p.ctx.terminated = true
 		return true
 	}
 	if p.value == nil {
+		emitARCReleaseAllLocals(b, p.ctx)
 		b.WriteString("  ret void\n")
 		p.ctx.terminated = true
 		return true
@@ -3037,7 +3080,18 @@ func (p llvmTerminatorEmitPlan) emitReturn(b *strings.Builder) bool {
 		return false
 	}
 	b.WriteString(code)
-	return p.ctx.emitTypedReturn(b, emittedValue, retType)
+	coerceCode, coerced, abi, ok := p.ctx.coerceTypedLLVMValue(p.ctx.returnType, emittedValue, retType)
+	if !ok {
+		return false
+	}
+	b.WriteString(coerceCode)
+	if !isOwnedFreshExpr(p.value) && isARCManagedType(p.ctx, abi.NormalizedType) {
+		emitARCRetainValue(b, p.ctx, abi.NormalizedType, coerced)
+	}
+	emitARCReleaseAllLocals(b, p.ctx)
+	b.WriteString(fmt.Sprintf("  ret %s %s\n", abi.LLVMType, coerced))
+	p.ctx.terminated = true
+	return true
 }
 
 func (p llvmTerminatorEmitPlan) emitJump(b *strings.Builder) bool {
@@ -3279,6 +3333,9 @@ func emitArrayLitMIRLLVM(ctx *funcCtx, ex *mir.ArrayLitExpr, funcs map[string]ll
 			return "", "", ast.TypeInvalid, false
 		}
 		b.WriteString(coerceCode)
+		if !isOwnedFreshExpr(el) && isARCManagedType(ctx, elemType) {
+			emitARCRetainValue(&b, ctx, elemType, coerced)
+		}
 		slot := ctx.ir.nextTmp()
 		b.WriteString(fmt.Sprintf("  %s = getelementptr %s, ptr %s, i64 %d\n", slot, elemABI.LLVMType, dataPtr, i))
 		b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", elemABI.LLVMType, coerced, slot))
@@ -3286,10 +3343,12 @@ func emitArrayLitMIRLLVM(ctx *funcCtx, ex *mir.ArrayLitExpr, funcs map[string]ll
 	s1 := ctx.ir.nextTmp()
 	s2 := ctx.ir.nextTmp()
 	s3 := ctx.ir.nextTmp()
+	s4 := ctx.ir.nextTmp()
 	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray zeroinitializer, ptr %s, 0\n", s1, dataPtr))
 	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %d, 1\n", s2, s1, n))
 	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %d, 2\n", s3, s2, n))
-	return b.String(), s3, arrType, true
+	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, ptr %s, 3\n", s4, s3, dataPtr))
+	return b.String(), s4, arrType, true
 }
 
 func emitFuncRefMIRLLVM(ctx *funcCtx, ex *mir.FuncRefExpr) (string, string, ast.Type, bool) {
@@ -3324,7 +3383,7 @@ func emitClosureMIRLLVM(ctx *funcCtx, ex *mir.ClosureExpr, funcs map[string]llvm
 	sizeCode, sizeVal := emitLLVMTypeSizeOf(ctx, envStructType)
 	b.WriteString(sizeCode)
 	envPtr := ctx.ir.nextTmp()
-	b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_arr_alloc(i64 %s, i64 1)\n", envPtr, sizeVal))
+	b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_closure_env_alloc(i64 %s)\n", envPtr, sizeVal))
 	for i, capExpr := range ex.Captures {
 		capCode, capVal, capTyp, ok := emitExprMIRLLVM(ctx, capExpr, funcs)
 		if !ok {
@@ -3336,6 +3395,9 @@ func emitClosureMIRLLVM(ctx *funcCtx, ex *mir.ClosureExpr, funcs map[string]llvm
 			return "", "", ast.TypeInvalid, false
 		}
 		b.WriteString(coerceCode)
+		if !isOwnedFreshExpr(capExpr) && isARCManagedType(ctx, capABIs[i].NormalizedType) {
+			emitARCRetainValue(&b, ctx, capABIs[i].NormalizedType, coerced)
+		}
 		fieldPtr := ctx.ir.nextTmp()
 		b.WriteString(fmt.Sprintf("  %s = getelementptr %s, ptr %s, i32 0, i32 %d\n", fieldPtr, envStructType, envPtr, i))
 		b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", capABIs[i].LLVMType, coerced, fieldPtr))
@@ -3484,9 +3546,11 @@ func emitSliceExprMIRLLVM(ctx *funcCtx, ex *mir.SliceExpr, funcs map[string]llvm
 	dataPtr := ctx.ir.nextTmp()
 	lenVal := ctx.ir.nextTmp()
 	capVal := ctx.ir.nextTmp()
+	ownerPtr := ctx.ir.nextTmp()
 	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 0\n", dataPtr, targetVal))
 	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 1\n", lenVal, targetVal))
 	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 2\n", capVal, targetVal))
+	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 3\n", ownerPtr, targetVal))
 	endVal := lenVal
 	if ex.End != nil {
 		eCode, eVal, eTyp, ok := emitExprMIRLLVM(ctx, ex.End, funcs)
@@ -3503,19 +3567,24 @@ func emitSliceExprMIRLLVM(ctx *funcCtx, ex *mir.SliceExpr, funcs map[string]llvm
 	newData := ctx.ir.nextTmp()
 	safeData := ctx.ir.nextTmp()
 	safeCap := ctx.ir.nextTmp()
+	safeOwner := ctx.ir.nextTmp()
 	b.WriteString(fmt.Sprintf("  %s = sub i64 %s, %s\n", newLen, endVal, startVal))
 	b.WriteString(fmt.Sprintf("  %s = sub i64 %s, %s\n", newCap, capVal, startVal))
 	b.WriteString(fmt.Sprintf("  %s = icmp eq i64 %s, 0\n", isEmpty, newLen))
 	b.WriteString(fmt.Sprintf("  %s = getelementptr %s, ptr %s, i64 %s\n", newData, elemABI.LLVMType, dataPtr, startVal))
 	b.WriteString(fmt.Sprintf("  %s = select i1 %s, ptr null, ptr %s\n", safeData, isEmpty, newData))
 	b.WriteString(fmt.Sprintf("  %s = select i1 %s, i64 0, i64 %s\n", safeCap, isEmpty, newCap))
+	b.WriteString(fmt.Sprintf("  %s = select i1 %s, ptr null, ptr %s\n", safeOwner, isEmpty, ownerPtr))
+	b.WriteString(fmt.Sprintf("  call void @__bazic_rc_retain(ptr %s)\n", safeOwner))
 	s1 := ctx.ir.nextTmp()
 	s2 := ctx.ir.nextTmp()
 	s3 := ctx.ir.nextTmp()
+	s4 := ctx.ir.nextTmp()
 	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray zeroinitializer, ptr %s, 0\n", s1, safeData))
 	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %s, 1\n", s2, s1, newLen))
 	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %s, 2\n", s3, s2, safeCap))
-	return b.String(), s3, targetType, true
+	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, ptr %s, 3\n", s4, s3, safeOwner))
+	return b.String(), s4, targetType, true
 }
 
 func emitMapKeyBitsLLVM(ctx *funcCtx, keyType ast.Type, keyVal string) (int64, string, string, bool) {
@@ -3603,6 +3672,9 @@ func emitMapLitMIRLLVM(ctx *funcCtx, ex *mir.MapLitExpr, funcs map[string]llvmFu
 				return "", "", ast.TypeInvalid, false
 			}
 			b.WriteString(vCoerce)
+			if !isOwnedFreshExpr(entry.Value) && isARCManagedType(ctx, vType) {
+				emitARCRetainValue(&b, ctx, vType, vCoerced)
+			}
 			b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", valABI.LLVMType, vCoerced, valSlot))
 			b.WriteString(fmt.Sprintf("  call void @__bazic_map_set(ptr %s, i64 %s, ptr %s)\n", mapPtr, keyBits, valSlot))
 		}
@@ -3700,6 +3772,9 @@ func emitMapIndexAssignMIRLLVM(b *strings.Builder, ctx *funcCtx, idxTarget *mir.
 	b.WriteString(bitsCode)
 	b.WriteString(vCode)
 	b.WriteString(vCoerce)
+	if !isOwnedFreshExpr(valExpr) && isARCManagedType(ctx, vType) {
+		emitARCRetainValue(b, ctx, vType, vCoerced)
+	}
 	valSlot := ctx.ir.nextTmp()
 	b.WriteString(fmt.Sprintf("  %s = alloca %s, align 8\n", valSlot, valABI.LLVMType))
 	b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", valABI.LLVMType, vCoerced, valSlot))
@@ -3812,6 +3887,9 @@ func emitArrayPushMIRLLVM(ctx *funcCtx, arrExpr mir.Expr, valExpr mir.Expr, func
 	b.WriteString(arrCode)
 	b.WriteString(valCode)
 	b.WriteString(coerceCode)
+	if !isOwnedFreshExpr(valExpr) && isARCManagedType(ctx, elemType) {
+		emitARCRetainValue(&b, ctx, elemType, coercedVal)
+	}
 	slot := ctx.ir.nextTmp()
 	b.WriteString(fmt.Sprintf("  %s = alloca %%BazicArray, align 8\n", slot))
 	b.WriteString(fmt.Sprintf("  store %%BazicArray %s, ptr %s\n", arrVal, slot))
@@ -3868,6 +3946,9 @@ func (p llvmGuardedMatchValuePlan) emit() ([]string, bool) {
 			return nil, false
 		}
 		p.b.WriteString(valCode)
+		if !isOwnedFreshExpr(p.arms[unguarded].Value) && isARCManagedType(p.ctx, p.resolved) {
+			emitARCRetainValue(p.b, p.ctx, p.resolved, val)
+		}
 		p.b.WriteString(fmt.Sprintf("  br label %%%s\n", p.mergeLabel))
 		phiVals = append(phiVals, fmt.Sprintf("[ %s, %%%s ]", val, p.caseLabel))
 		return phiVals, true
@@ -3910,6 +3991,9 @@ func (p llvmGuardedMatchValuePlan) emit() ([]string, bool) {
 			return nil, false
 		}
 		p.b.WriteString(valCode)
+		if !isOwnedFreshExpr(arm.Value) && isARCManagedType(p.ctx, p.resolved) {
+			emitARCRetainValue(p.b, p.ctx, p.resolved, val)
+		}
 		p.b.WriteString(fmt.Sprintf("  br label %%%s\n", p.mergeLabel))
 		phiVals = append(phiVals, fmt.Sprintf("[ %s, %%%s ]", val, thenLabel))
 		p.b.WriteString(fmt.Sprintf("%s:\n", nextLabel))
@@ -3926,6 +4010,9 @@ func (p llvmGuardedMatchValuePlan) emit() ([]string, bool) {
 			return nil, false
 		}
 		p.b.WriteString(valCode)
+		if !isOwnedFreshExpr(p.arms[unguarded].Value) && isARCManagedType(p.ctx, p.resolved) {
+			emitARCRetainValue(p.b, p.ctx, p.resolved, val)
+		}
 		p.b.WriteString(fmt.Sprintf("  br label %%%s\n", p.mergeLabel))
 		phiVals = append(phiVals, fmt.Sprintf("[ %s, %%%s ]", val, unguardedLabel))
 	}
@@ -4240,6 +4327,9 @@ func boxToAny(ctx *funcCtx, value string, t ast.Type) (string, string, bool) {
 		return "", "", false
 	}
 	var code strings.Builder
+	if isARCManagedType(ctx, t) {
+		emitARCRetainValue(&code, ctx, t, value)
+	}
 	payload := value
 
 	switch class.Payload {
@@ -4483,4 +4573,118 @@ func mapFloatCmpOp(op string) (string, bool) {
 
 func normalizeLLVMType(t ast.Type) ast.Type {
 	return intrinsics.NormalizeLLVMType(t)
+}
+
+func isOwnedFreshExpr(e mir.Expr) bool {
+	if e == nil {
+		return true
+	}
+	switch e.(type) {
+	case *mir.IdentExpr, *mir.FieldAccessExpr, *mir.IndexExpr:
+		return false
+	default:
+		return true
+	}
+}
+
+func isARCManagedType(ctx *funcCtx, t ast.Type) bool {
+	return isARCManagedTypeVisited(ctx, t, map[string]bool{})
+}
+
+func isARCManagedTypeVisited(ctx *funcCtx, t ast.Type, visited map[string]bool) bool {
+	norm := normalizeLLVMType(t)
+	if norm == ast.TypeString || baztypes.IsArray(norm) || baztypes.IsMap(norm) || baztypes.IsFunc(norm) {
+		return true
+	}
+	if ctx == nil {
+		return false
+	}
+	name := string(norm)
+	if visited[name] {
+		return false
+	}
+	st, ok := ctx.structs.byName[name]
+	if !ok {
+		return false
+	}
+	visited[name] = true
+	for _, f := range st.Fields {
+		if isARCManagedTypeVisited(ctx, f.Type, visited) {
+			return true
+		}
+	}
+	return false
+}
+
+func emitARCRetainValue(b *strings.Builder, ctx *funcCtx, t ast.Type, val string) {
+	emitARCOpValue(b, ctx, t, val, "__bazic_rc_retain", map[string]bool{})
+}
+
+func emitARCReleaseValue(b *strings.Builder, ctx *funcCtx, t ast.Type, val string) {
+	emitARCOpValue(b, ctx, t, val, "__bazic_rc_release", map[string]bool{})
+}
+
+func emitARCOpValue(b *strings.Builder, ctx *funcCtx, t ast.Type, val string, rcFn string, visited map[string]bool) {
+	if ctx == nil || val == "" || val == "null" || val == "zeroinitializer" || val == "undef" {
+		return
+	}
+	norm := normalizeLLVMType(t)
+	if norm == ast.TypeString || baztypes.IsMap(norm) {
+		b.WriteString(fmt.Sprintf("  call void @%s(ptr %s)\n", rcFn, val))
+		return
+	}
+	if baztypes.IsArray(norm) {
+		owner := ctx.ir.nextTmp()
+		b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 3\n", owner, val))
+		b.WriteString(fmt.Sprintf("  call void @%s(ptr %s)\n", rcFn, owner))
+		return
+	}
+	if baztypes.IsFunc(norm) {
+		env := ctx.ir.nextTmp()
+		b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicClosure %s, 1\n", env, val))
+		b.WriteString(fmt.Sprintf("  call void @%s(ptr %s)\n", rcFn, env))
+		return
+	}
+	name := string(norm)
+	if visited[name] {
+		return
+	}
+	st, ok := ctx.structs.byName[name]
+	if !ok {
+		return
+	}
+	visited[name] = true
+	defer delete(visited, name)
+	for i, f := range st.Fields {
+		if !isARCManagedType(ctx, f.Type) {
+			continue
+		}
+		fval := ctx.ir.nextTmp()
+		b.WriteString(fmt.Sprintf("  %s = extractvalue %%%s %s, %d\n", fval, name, val, i))
+		emitARCOpValue(b, ctx, f.Type, fval, rcFn, visited)
+	}
+}
+
+func emitARCReleaseAllLocals(b *strings.Builder, ctx *funcCtx) {
+	if ctx == nil || len(ctx.vars) == 0 {
+		return
+	}
+	names := make([]string, 0, len(ctx.vars))
+	for name := range ctx.vars {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		slot := ctx.vars[name]
+		if !isARCManagedType(ctx, slot.typ) {
+			continue
+		}
+		abi, ok := ctx.abi().valueABI(slot.typ)
+		if !ok {
+			continue
+		}
+		val := ctx.ir.nextTmp()
+		b.WriteString(fmt.Sprintf("  %s = load %s, ptr %s\n", val, abi.LLVMType, slot.ptr))
+		emitARCReleaseValue(b, ctx, slot.typ, val)
+	}
 }

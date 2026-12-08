@@ -16,6 +16,7 @@ import (
 
 	"baziclang/internal/bazfmt"
 	"baziclang/internal/bazlint"
+	"baziclang/internal/codegenllvm"
 	"baziclang/internal/compiler"
 	"baziclang/internal/pkgm"
 	"baziclang/internal/releasecontract"
@@ -150,16 +151,21 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 		"--target":  true,
 		"--backend": true,
 		"--keep-go": false,
+		"-g":        false,
+		"--debug":   false,
 	})
 	fs := flag.NewFlagSet("build", flag.ExitOnError)
 	out := fs.String("o", "", "output binary path")
 	target := fs.String("target", "native", "build target: native|wasm")
 	backend := fs.String("backend", defaultBackend, "backend: go|llvm")
 	keepGo := fs.Bool("keep-go", false, "also write generated Go source")
+	debugShort := fs.Bool("g", false, "emit debug information (DWARF for LLVM)")
+	debugLong := fs.Bool("debug", false, "emit debug information (DWARF for LLVM)")
 	_ = fs.Parse(args)
+	debugInfo := *debugShort || *debugLong
 	input, err := defaultInputIfMissing(fs.NArg(), fs.Arg(0))
 	if err != nil {
-		return die(fmt.Sprintf("usage: %s build [--backend go|llvm] [--target native|wasm] [-o output] [--keep-go] <file.bz|dir>", binaryName))
+		return die(fmt.Sprintf("usage: %s build [--backend go|llvm] [--target native|wasm] [-o output] [-g|--debug] [--keep-go] <file.bz|dir>", binaryName))
 	}
 	if *target == "wasm" && !backendProvided {
 		*backend = "go"
@@ -177,7 +183,7 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 		}
 		output = defaultOutputPath(input, *target)
 	}
-	if err := compiler.Build(compiler.BuildOptions{Input: input, Out: output, Target: *target, KeepGoSrc: *keepGo, Backend: *backend}); err != nil {
+	if err := compiler.Build(compiler.BuildOptions{Input: input, Out: output, Target: *target, KeepGoSrc: *keepGo, Backend: *backend, Debug: debugInfo}); err != nil {
 		return die(err.Error())
 	}
 	fmt.Printf("Built %s\n", output)
@@ -187,18 +193,20 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 func runCmd(binaryName string, defaultBackend string, args []string) int {
 	runArgs, progArgs := splitRunArgs(args)
 	backendProvided := hasBackendArg(runArgs)
-	runArgs = normalizeArgs(runArgs, map[string]bool{"--backend": true})
+	runArgs = normalizeArgs(runArgs, map[string]bool{"--backend": true, "-g": false, "--debug": false})
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	backend := fs.String("backend", defaultBackend, "backend: go|llvm")
+	debugShort := fs.Bool("g", false, "emit debug information")
+	debugLong := fs.Bool("debug", false, "emit debug information")
 	_ = fs.Parse(runArgs)
 	input, err := defaultInputIfMissing(fs.NArg(), fs.Arg(0))
 	if err != nil {
-		return die(fmt.Sprintf("usage: %s run [--backend go|llvm] <file.bz|dir> [-- args...]", binaryName))
+		return die(fmt.Sprintf("usage: %s run [--backend go|llvm] [-g|--debug] <file.bz|dir> [-- args...]", binaryName))
 	}
 	if !backendProvided && *backend == "llvm" && !runtimeAvailableForInput(input) {
 		*backend = "go"
 	}
-	if err := compiler.RunWithOptions(compiler.RunOptions{Input: input, Backend: *backend, Args: progArgs}); err != nil {
+	if err := compiler.RunWithOptions(compiler.RunOptions{Input: input, Backend: *backend, Args: progArgs, Debug: *debugShort || *debugLong}); err != nil {
 		return die(err.Error())
 	}
 	return 0
@@ -528,16 +536,18 @@ func checkCmd(binaryName string, args []string) int {
 }
 
 func emitLLVMCmd(binaryName string, args []string) int {
-	args = normalizeArgs(args, map[string]bool{"-o": true})
+	args = normalizeArgs(args, map[string]bool{"-o": true, "--check": false, "-g": false, "--debug": false})
 	fs := flag.NewFlagSet("emit-llvm", flag.ExitOnError)
 	out := fs.String("o", "", "output LLVM IR file path")
 	check := fs.Bool("check", false, "fail if unsupported LLVM features are detected")
+	debugShort := fs.Bool("g", false, "emit LLVM DWARF debug metadata")
+	debugLong := fs.Bool("debug", false, "emit LLVM DWARF debug metadata")
 	_ = fs.Parse(args)
 	input, err := defaultInputIfMissing(fs.NArg(), fs.Arg(0))
 	if err != nil {
-		return die(fmt.Sprintf("usage: %s emit-llvm [-o out.ll] [--check] <file.bz|dir>", binaryName))
+		return die(fmt.Sprintf("usage: %s emit-llvm [-o out.ll] [--check] [-g|--debug] <file.bz|dir>", binaryName))
 	}
-	ir, err := compiler.CompileEntryToLLVM(input)
+	ir, err := compiler.CompileEntryToLLVMWithOptions(input, codegenllvm.Options{Debug: *debugShort || *debugLong, SourceFile: input})
 	if err != nil {
 		return die(err.Error())
 	}

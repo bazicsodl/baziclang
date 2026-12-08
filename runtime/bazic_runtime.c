@@ -213,6 +213,115 @@ static char *bazic_strndup(const char *s, size_t n) {
 	return out;
 }
 
+/* ===== Deterministic Automatic Reference Counting (ARC) Runtime ===== */
+#define BAZIC_ARC_MAGIC 0x42415A4943415243ULL
+#define BAZIC_ARC_STRING  1
+#define BAZIC_ARC_ARRAY   2
+#define BAZIC_ARC_MAP     3
+#define BAZIC_ARC_CLOSURE 4
+
+typedef void (*BazicDropFn)(void *payload);
+
+typedef struct {
+	uint64_t magic;
+	int64_t refcount; /* atomic; -1 = immortal static literal */
+	uint32_t kind;
+	uint32_t flags;
+	BazicDropFn drop_fn;
+} BazicArcHeader;
+
+static int64_t bazic_arc_live_objects = 0;
+static int64_t bazic_arc_freed_objects = 0;
+
+void *__bazic_rc_alloc(int64_t size, int32_t kind, BazicDropFn drop_fn) {
+	size_t payload_sz = (size > 0) ? (size_t)size : 1;
+	BazicArcHeader *h = (BazicArcHeader *)calloc(1, sizeof(BazicArcHeader) + payload_sz);
+	if (!h) {
+		fprintf(stderr, "bazic runtime error: out of memory in ARC allocator\n");
+		abort();
+	}
+	h->magic = BAZIC_ARC_MAGIC;
+	h->refcount = 1;
+	h->kind = (uint32_t)kind;
+	h->flags = 0;
+	h->drop_fn = drop_fn;
+	__atomic_fetch_add(&bazic_arc_live_objects, 1, __ATOMIC_RELAXED);
+	return (void *)(h + 1);
+}
+
+void *__bazic_rc_alloc_raw(int64_t size, int32_t kind) {
+	return __bazic_rc_alloc(size, kind, NULL);
+}
+
+void __bazic_rc_retain(void *p) {
+	if (!p) {
+		return;
+	}
+	BazicArcHeader *h = ((BazicArcHeader *)p) - 1;
+	if (h->magic != BAZIC_ARC_MAGIC || h->refcount < 0) {
+		return;
+	}
+	__atomic_fetch_add(&h->refcount, 1, __ATOMIC_RELAXED);
+}
+
+void __bazic_rc_release(void *p) {
+	if (!p) {
+		return;
+	}
+	BazicArcHeader *h = ((BazicArcHeader *)p) - 1;
+	if (h->magic != BAZIC_ARC_MAGIC || h->refcount < 0) {
+		return;
+	}
+	if (__atomic_sub_fetch(&h->refcount, 1, __ATOMIC_ACQ_REL) == 0) {
+		h->magic = 0;
+		if (h->drop_fn) {
+			h->drop_fn(p);
+		}
+		__atomic_fetch_sub(&bazic_arc_live_objects, 1, __ATOMIC_RELAXED);
+		__atomic_fetch_add(&bazic_arc_freed_objects, 1, __ATOMIC_RELAXED);
+		free(h);
+	}
+}
+
+int64_t __bazic_arc_live_count(void) {
+	return __atomic_load_n(&bazic_arc_live_objects, __ATOMIC_ACQUIRE);
+}
+
+int64_t __bazic_arc_freed_count(void) {
+	return __atomic_load_n(&bazic_arc_freed_objects, __ATOMIC_ACQUIRE);
+}
+
+static char *bazic_arc_strdup(const char *s) {
+	size_t n = s ? strlen(s) : 0;
+	char *out = (char *)__bazic_rc_alloc_raw((int64_t)(n + 1), BAZIC_ARC_STRING);
+	if (n > 0) {
+		memcpy(out, s, n);
+	}
+	out[n] = '\0';
+	return out;
+}
+
+static char *bazic_arc_strndup(const char *s, size_t n) {
+	if (!s) {
+		return bazic_arc_strdup("");
+	}
+	char *out = (char *)__bazic_rc_alloc_raw((int64_t)(n + 1), BAZIC_ARC_STRING);
+	if (n > 0) {
+		memcpy(out, s, n);
+	}
+	out[n] = '\0';
+	return out;
+}
+
+static char *bazic_arc_take_cstr(char *s) {
+	if (!s) {
+		return bazic_arc_strdup("");
+	}
+	char *out = bazic_arc_strdup(s);
+	free(s);
+	return out;
+}
+
 char *__std_strcat3(char *a, char *b, char *c) {
 	const char *as = a ? a : "";
 	const char *bs = b ? b : "";
@@ -220,10 +329,7 @@ char *__std_strcat3(char *a, char *b, char *c) {
 	size_t alen = strlen(as);
 	size_t blen = strlen(bs);
 	size_t clen = strlen(cs);
-	char *out = (char *)malloc(alen + blen + clen + 1);
-	if (!out) {
-		return bazic_strdup("");
-	}
+	char *out = (char *)__bazic_rc_alloc_raw((int64_t)(alen + blen + clen + 1), BAZIC_ARC_STRING);
 	memcpy(out, as, alen);
 	memcpy(out + alen, bs, blen);
 	memcpy(out + alen + blen, cs, clen);
@@ -295,18 +401,21 @@ typedef struct {
 	void *data;
 	int64_t len;
 	int64_t cap;
+	void *owner;
 } BazicArray;
 
 void *__bazic_arr_alloc(int64_t elem_size, int64_t count) {
 	if (count <= 0 || elem_size <= 0) {
 		return NULL;
 	}
-	void *p = calloc((size_t)count, (size_t)elem_size);
-	if (!p) {
-		fprintf(stderr, "bazic runtime error: out of memory allocating array\n");
-		abort();
+	return __bazic_rc_alloc_raw(count * elem_size, BAZIC_ARC_ARRAY);
+}
+
+void *__bazic_closure_env_alloc(int64_t size) {
+	if (size <= 0) {
+		return NULL;
 	}
-	return p;
+	return __bazic_rc_alloc_raw(size, BAZIC_ARC_CLOSURE);
 }
 
 void __bazic_arr_bounds_check(int64_t idx, int64_t len) {
@@ -321,29 +430,40 @@ void __bazic_arr_grow(BazicArray *arr, int64_t elem_size) {
 	if (!arr || elem_size <= 0) {
 		return;
 	}
-	if (arr->len < arr->cap) {
+	bool can_reuse = false;
+	if (arr->owner != NULL && arr->data == arr->owner && arr->len < arr->cap) {
+		BazicArcHeader *h = ((BazicArcHeader *)arr->owner) - 1;
+		if (h->magic == BAZIC_ARC_MAGIC && __atomic_load_n(&h->refcount, __ATOMIC_ACQUIRE) == 1) {
+			can_reuse = true;
+		}
+	}
+	if (can_reuse) {
+		__bazic_rc_retain(arr->owner);
 		return;
 	}
 	int64_t new_cap = arr->cap > 0 ? arr->cap * 2 : 4;
-	void *new_data = realloc(arr->data, (size_t)new_cap * (size_t)elem_size);
-	if (!new_data) {
-		fprintf(stderr, "bazic runtime error: out of memory growing array\n");
-		abort();
+	if (new_cap <= arr->len) {
+		new_cap = arr->len + 1;
+	}
+	void *new_data = __bazic_rc_alloc_raw(new_cap * elem_size, BAZIC_ARC_ARRAY);
+	if (arr->len > 0 && arr->data != NULL) {
+		memcpy(new_data, arr->data, (size_t)(arr->len * elem_size));
 	}
 	arr->data = new_data;
+	arr->owner = new_data;
 	arr->cap = new_cap;
 }
 
 static Error bazic_error(const char *msg) {
 	Error e;
-	e.message = bazic_strdup(msg ? msg : "");
+	e.message = bazic_arc_strdup(msg ? msg : "");
 	return e;
 }
 
 static Result_string_Error ok_string(const char *s) {
 	Result_string_Error r;
 	r.is_ok = true;
-	r.value = bazic_strdup(s ? s : "");
+	r.value = bazic_arc_strdup(s ? s : "");
 	r.err = bazic_error("");
 	return r;
 }
@@ -351,7 +471,7 @@ static Result_string_Error ok_string(const char *s) {
 static Result_string_Error ok_string_owned(char *s) {
 	Result_string_Error r;
 	r.is_ok = true;
-	r.value = s ? s : bazic_strdup("");
+	r.value = bazic_arc_take_cstr(s);
 	r.err = bazic_error("");
 	return r;
 }
@@ -368,43 +488,70 @@ static Result_string_Error err_string(const char *msg) {
 }
 
 typedef struct BazicStringBuilderEntry {
-	char *handle;
+	char handle[32];
 	char *buf;
 	size_t len;
 	size_t cap;
-	struct BazicStringBuilderEntry *next;
 } BazicStringBuilderEntry;
 
-static BazicStringBuilderEntry *bazic_sb_head = NULL;
+static BazicStringBuilderEntry **bazic_sb_table = NULL;
+static size_t bazic_sb_table_cap = 0;
 static uint64_t bazic_sb_seq = 0;
 
-static BazicStringBuilderEntry *bazic_sb_find(const char *handle) {
-	for (BazicStringBuilderEntry *cur = bazic_sb_head; cur != NULL; cur = cur->next) {
-		if (cur->handle && handle && strcmp(cur->handle, handle) == 0) {
-			return cur;
-		}
+static uint64_t bazic_sb_parse_id(const char *handle) {
+	if (!handle || handle[0] == '\0') {
+		return 0;
 	}
-	return NULL;
+	char *endp = NULL;
+	unsigned long long id = strtoull(handle, &endp, 10);
+	if (!endp || *endp != '\0') {
+		return 0;
+	}
+	return (uint64_t)id;
 }
 
-static BazicStringBuilderEntry *bazic_sb_create_with_handle(const char *handle) {
+static BazicStringBuilderEntry *bazic_sb_find(const char *handle) {
+	uint64_t id = bazic_sb_parse_id(handle);
+	if (id == 0 || id >= (uint64_t)bazic_sb_table_cap) {
+		return NULL;
+	}
+	return bazic_sb_table[id];
+}
+
+static BazicStringBuilderEntry *bazic_sb_create_id(uint64_t id) {
+	if (id >= (uint64_t)bazic_sb_table_cap) {
+		size_t nextCap = bazic_sb_table_cap ? bazic_sb_table_cap * 2 : 64;
+		while ((uint64_t)nextCap <= id) {
+			nextCap *= 2;
+		}
+		BazicStringBuilderEntry **nextTbl = (BazicStringBuilderEntry **)realloc(
+			bazic_sb_table, nextCap * sizeof(BazicStringBuilderEntry *));
+		if (!nextTbl) {
+			return NULL;
+		}
+		memset(nextTbl + bazic_sb_table_cap, 0, (nextCap - bazic_sb_table_cap) * sizeof(BazicStringBuilderEntry *));
+		bazic_sb_table = nextTbl;
+		bazic_sb_table_cap = nextCap;
+	}
 	BazicStringBuilderEntry *entry = (BazicStringBuilderEntry *)calloc(1, sizeof(BazicStringBuilderEntry));
 	if (!entry) {
 		return NULL;
 	}
-	entry->handle = bazic_strdup(handle ? handle : "");
+	snprintf(entry->handle, sizeof(entry->handle), "%llu", (unsigned long long)id);
 	entry->cap = 64;
 	entry->buf = (char *)malloc(entry->cap);
-	if (!entry->handle || !entry->buf) {
-		free(entry->handle);
-		free(entry->buf);
+	if (!entry->buf) {
 		free(entry);
 		return NULL;
 	}
 	entry->buf[0] = '\0';
-	entry->next = bazic_sb_head;
-	bazic_sb_head = entry;
+	bazic_sb_table[id] = entry;
 	return entry;
+}
+
+static BazicStringBuilderEntry *bazic_sb_new_entry(void) {
+	bazic_sb_seq++;
+	return bazic_sb_create_id(bazic_sb_seq);
 }
 
 static BazicStringBuilderEntry *bazic_sb_get(const char *handle) {
@@ -415,14 +562,14 @@ static BazicStringBuilderEntry *bazic_sb_get(const char *handle) {
 	if (entry) {
 		return entry;
 	}
-	return bazic_sb_create_with_handle(handle);
-}
-
-static BazicStringBuilderEntry *bazic_sb_new_entry(void) {
-	char handle[32];
-	bazic_sb_seq++;
-	snprintf(handle, sizeof(handle), "%llu", (unsigned long long)bazic_sb_seq);
-	return bazic_sb_create_with_handle(handle);
+	uint64_t id = bazic_sb_parse_id(handle);
+	if (id == 0) {
+		return bazic_sb_new_entry();
+	}
+	if (id > bazic_sb_seq) {
+		bazic_sb_seq = id;
+	}
+	return bazic_sb_create_id(id);
 }
 
 static bool bazic_sb_append_bytes(BazicStringBuilderEntry *entry, const char *s) {
@@ -451,9 +598,9 @@ static bool bazic_sb_append_bytes(BazicStringBuilderEntry *entry, const char *s)
 char *__std_sb_new(void) {
 	BazicStringBuilderEntry *entry = bazic_sb_new_entry();
 	if (!entry) {
-		return bazic_strdup("");
+		return bazic_arc_strdup("");
 	}
-	return bazic_strdup(entry->handle);
+	return bazic_arc_strdup(entry->handle);
 }
 
 char *__std_sb_append(char *handle, char *s) {
@@ -464,23 +611,21 @@ char *__std_sb_append(char *handle, char *s) {
 		entry = bazic_sb_get(handle);
 	}
 	if (!entry) {
-		return bazic_strdup("");
+		return bazic_arc_strdup("");
 	}
-	if (!bazic_sb_append_bytes(entry, s ? s : "")) {
-		return bazic_strdup(entry->handle);
-	}
-	return bazic_strdup(entry->handle);
+	bazic_sb_append_bytes(entry, s ? s : "");
+	return bazic_arc_strdup(entry->handle);
 }
 
 char *__std_sb_string(char *handle) {
 	if (!handle || handle[0] == '\0') {
-		return bazic_strdup("");
+		return bazic_arc_strdup("");
 	}
 	BazicStringBuilderEntry *entry = bazic_sb_find(handle);
 	if (!entry || !entry->buf) {
-		return bazic_strdup("");
+		return bazic_arc_strdup("");
 	}
-	return bazic_strdup(entry->buf);
+	return bazic_arc_strdup(entry->buf);
 }
 
 int64_t __std_sb_len(char *handle) {
@@ -500,11 +645,11 @@ char *__std_sb_clear(char *handle) {
 	}
 	BazicStringBuilderEntry *entry = bazic_sb_get(handle);
 	if (!entry || !entry->buf) {
-		return bazic_strdup("");
+		return bazic_arc_strdup("");
 	}
 	entry->len = 0;
 	entry->buf[0] = '\0';
-	return bazic_strdup(entry->handle);
+	return bazic_arc_strdup(entry->handle);
 }
 
 static Result_bool_Error ok_bool(bool v) {
@@ -559,8 +704,8 @@ static Result_HttpResponse_Error ok_http_response(int64_t status, char *headers,
 	Result_HttpResponse_Error r;
 	r.is_ok = true;
 	r.value.status = status;
-	r.value.headers = headers ? headers : bazic_strdup("");
-	r.value.body = body ? body : bazic_strdup("");
+	r.value.headers = bazic_arc_take_cstr(headers);
+	r.value.body = bazic_arc_take_cstr(body);
 	r.err = bazic_error("");
 	return r;
 }
@@ -569,8 +714,8 @@ static Result_HttpResponse_Error err_http_response(const char *msg) {
 	Result_HttpResponse_Error r;
 	r.is_ok = false;
 	r.value.status = 0;
-	r.value.headers = bazic_strdup("");
-	r.value.body = bazic_strdup("");
+	r.value.headers = bazic_arc_strdup("");
+	r.value.body = bazic_arc_strdup("");
 	r.err = bazic_error(msg ? msg : "error");
 	return r;
 }
@@ -1071,7 +1216,7 @@ char *__std_now_rfc3339(void) {
 	snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02dZ",
 		tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
 		tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
-	return bazic_strdup(buf);
+	return bazic_arc_strdup(buf);
 }
 
 static time_t bazic_timegm(struct tm *tm) {
@@ -1142,14 +1287,11 @@ Result_string_Error __std_time_add_days(char *rfc3339, int64_t days) {
 
 char *__std_json_escape(char *s) {
 	if (!s) {
-		return bazic_strdup("");
+		return bazic_arc_strdup("");
 	}
 	size_t n = strlen(s);
 	size_t cap = n * 6 + 1;
-	char *out = (char *)malloc(cap);
-	if (!out) {
-		return bazic_strdup("");
-	}
+	char *out = (char *)__bazic_rc_alloc_raw((int64_t)cap, BAZIC_ARC_STRING);
 	size_t j = 0;
 	for (size_t i = 0; i < n; i++) {
 		unsigned char c = (unsigned char)s[i];
@@ -4136,15 +4278,23 @@ Result_bool_Error __std_http_serve_app(char *addr) {
 			if (route->method && strcmp(route->method, method) == 0) {
 				if (bazic_match_route(path, route->path ? route->path : "", &params_out)) {
 					ServerRequest req;
-					req.method = method;
-					req.path = path;
-					req.query = query;
-					req.headers = headers;
-					req.body = body;
-					req.remote_addr = remote_addr ? remote_addr : bazic_strdup("");
-					req.cookies = cookies;
-					req.params = params_out ? params_out : bazic_strdup("");
+					req.method = bazic_arc_strdup(method);
+					req.path = bazic_arc_strdup(path);
+					req.query = bazic_arc_strdup(query);
+					req.headers = bazic_arc_strdup(headers);
+					req.body = bazic_arc_strdup(body);
+					req.remote_addr = bazic_arc_strdup(remote_addr ? remote_addr : "");
+					req.cookies = bazic_arc_strdup(cookies);
+					req.params = bazic_arc_strdup(params_out ? params_out : "");
 					resp = route->handler(req);
+					__bazic_rc_release(req.method);
+					__bazic_rc_release(req.path);
+					__bazic_rc_release(req.query);
+					__bazic_rc_release(req.headers);
+					__bazic_rc_release(req.body);
+					__bazic_rc_release(req.remote_addr);
+					__bazic_rc_release(req.cookies);
+					__bazic_rc_release(req.params);
 					handled = 1;
 					break;
 				}
@@ -4486,15 +4636,23 @@ Result_bool_Error __std_http_serve_app(char *addr) {
 			if (route->method && strcmp(route->method, method) == 0) {
 				if (bazic_match_route(path, route->path ? route->path : "", &params_out)) {
 					ServerRequest req;
-					req.method = method;
-					req.path = path;
-					req.query = query;
-					req.headers = headers;
-					req.body = body;
-					req.remote_addr = remote_addr ? remote_addr : bazic_strdup("");
-					req.cookies = cookies;
-					req.params = params_out ? params_out : bazic_strdup("");
+					req.method = bazic_arc_strdup(method);
+					req.path = bazic_arc_strdup(path);
+					req.query = bazic_arc_strdup(query);
+					req.headers = bazic_arc_strdup(headers);
+					req.body = bazic_arc_strdup(body);
+					req.remote_addr = bazic_arc_strdup(remote_addr ? remote_addr : "");
+					req.cookies = bazic_arc_strdup(cookies);
+					req.params = bazic_arc_strdup(params_out ? params_out : "");
 					resp = route->handler(req);
+					__bazic_rc_release(req.method);
+					__bazic_rc_release(req.path);
+					__bazic_rc_release(req.query);
+					__bazic_rc_release(req.headers);
+					__bazic_rc_release(req.body);
+					__bazic_rc_release(req.remote_addr);
+					__bazic_rc_release(req.cookies);
+					__bazic_rc_release(req.params);
 					handled = 1;
 					break;
 				}
@@ -4942,15 +5100,12 @@ static void hmac_sha256(const uint8_t *key, size_t key_len, const uint8_t *data,
 
 char *__std_sha256_hex(char *s) {
 	if (!s) {
-		return bazic_strdup("");
+		return bazic_arc_strdup("");
 	}
 	uint8_t hash[32];
 	sha256((const uint8_t *)s, strlen(s), hash);
-static const char *hex = "0123456789abcdef";
-	char *out = (char *)malloc(65);
-	if (!out) {
-		return bazic_strdup("");
-	}
+	static const char *hex = "0123456789abcdef";
+	char *out = (char *)__bazic_rc_alloc_raw(65, BAZIC_ARC_STRING);
 	for (int i = 0; i < 32; i++) {
 		out[i * 2] = hex[(hash[i] >> 4) & 0xF];
 		out[i * 2 + 1] = hex[hash[i] & 0xF];
@@ -4969,10 +5124,7 @@ char *__std_hmac_sha256_hex(char *message, char *secret) {
 	uint8_t digest[32];
 	hmac_sha256((const uint8_t *)secret, strlen(secret), (const uint8_t *)message, strlen(message), digest);
 	static const char *hex = "0123456789abcdef";
-	char *out = (char *)malloc(65);
-	if (!out) {
-		return bazic_strdup("");
-	}
+	char *out = (char *)__bazic_rc_alloc_raw(65, BAZIC_ARC_STRING);
 	for (int i = 0; i < 32; i++) {
 		out[i * 2] = hex[(digest[i] >> 4) & 0xF];
 		out[i * 2 + 1] = hex[digest[i] & 0xF];
@@ -5289,12 +5441,12 @@ static char *bazic_kv_get(const char *kv, const char *key, char sep) {
 }
 
 char *__std_kv_get(char *kv, char *key) {
-	return bazic_kv_get(kv, key, '=');
+	return bazic_arc_take_cstr(bazic_kv_get(kv, key, '='));
 }
 
 char *__std_header_get(char *headers, char *key) {
 	if (!headers || !key || key[0] == '\0') {
-		return bazic_strdup("");
+		return bazic_arc_strdup("");
 	}
 	size_t keylen = strlen(key);
 	const char *p = headers;
@@ -5315,7 +5467,7 @@ char *__std_header_get(char *headers, char *key) {
 					val++;
 				}
 				size_t vlen = (size_t)(line_end - val);
-				return bazic_strndup(val, vlen);
+				return bazic_arc_strndup(val, vlen);
 			}
 		}
 		if (*line_end == '\0') {
@@ -5323,12 +5475,12 @@ char *__std_header_get(char *headers, char *key) {
 		}
 		p = line_end + 1;
 	}
-	return bazic_strdup("");
+	return bazic_arc_strdup("");
 }
 
 char *__std_query_get(char *query, char *key) {
 	if (!query || !key || key[0] == '\0') {
-		return bazic_strdup("");
+		return bazic_arc_strdup("");
 	}
 	size_t keylen = strlen(key);
 	const char *p = query;
@@ -5341,19 +5493,29 @@ char *__std_query_get(char *query, char *key) {
 		if (eq && (size_t)(eq - p) == keylen && strncmp(p, key, keylen) == 0) {
 			const char *val = eq + 1;
 			size_t vlen = (size_t)(amp - val);
-			return bazic_strndup(val, vlen);
+			return bazic_arc_strndup(val, vlen);
 		}
 		if (*amp == '\0') {
 			break;
 		}
 		p = amp + 1;
 	}
-	return bazic_strdup("");
+	return bazic_arc_strdup("");
+}
+
+static void bazic_arc_print_stats_atexit(void) {
+	fprintf(stderr, "[bazic-arc] live=%lld freed=%lld\n",
+		(long long)__bazic_arc_live_count(),
+		(long long)__bazic_arc_freed_count());
 }
 
 void __bazic_set_args(int argc, char **argv) {
 	bazic_argc = argc;
 	bazic_argv = argv;
+	const char *stats = getenv("BAZIC_ARC_STATS");
+	if (stats && strcmp(stats, "1") == 0) {
+		atexit(bazic_arc_print_stats_atexit);
+	}
 }
 
 void __bazic_print_str(char *s, int64_t newline) {
@@ -5366,7 +5528,7 @@ void __bazic_print_str(char *s, int64_t newline) {
 
 char *__std_args(void) {
 	if (bazic_argc <= 1 || bazic_argv == NULL) {
-		return bazic_strdup("");
+		return bazic_arc_strdup("");
 	}
 	size_t count = (size_t)(bazic_argc - 1);
 	size_t total = 0;
@@ -5379,10 +5541,7 @@ char *__std_args(void) {
 			total += 1;
 		}
 	}
-	char *out = (char *)malloc(total + 1);
-	if (!out) {
-		return bazic_strdup("");
-	}
+	char *out = (char *)__bazic_rc_alloc_raw((int64_t)(total + 1), BAZIC_ARC_STRING);
 	size_t off = 0;
 	for (size_t i = 0; i < count; i++) {
 		char *arg = bazic_argv[i + 1];
@@ -5642,7 +5801,7 @@ static char *bazic_base64url_encode_bytes(const uint8_t *data, size_t len) {
 }
 
 char *__std_base64_encode(char *s) {
-	return bazic_base64_encode_bytes_table((const uint8_t *)s, s ? strlen(s) : 0, bazic_b64_table, false);
+	return bazic_arc_take_cstr(bazic_base64_encode_bytes_table((const uint8_t *)s, s ? strlen(s) : 0, bazic_b64_table, false));
 }
 
 static const uint8_t bazic_b64_decode_table[256] = {
@@ -5731,18 +5890,18 @@ static char bazic_path_sep(void) {
 
 char *__std_path_basename(char *path) {
 	if (!path) {
-		return bazic_strdup("");
+		return bazic_arc_strdup("");
 	}
 	size_t len = strlen(path);
 	if (len == 0) {
-		return bazic_strdup("");
+		return bazic_arc_strdup("");
 	}
 	char sep = bazic_path_sep();
 	while (len > 0 && (path[len - 1] == sep || path[len - 1] == '/' || path[len - 1] == '\\')) {
 		len--;
 	}
 	if (len == 0) {
-		return bazic_strdup("");
+		return bazic_arc_strdup("");
 	}
 	size_t i = len;
 	while (i > 0) {
@@ -5752,23 +5911,23 @@ char *__std_path_basename(char *path) {
 		}
 		i--;
 	}
-	return bazic_strdup(path + i);
+	return bazic_arc_strdup(path + i);
 }
 
 char *__std_path_dirname(char *path) {
 	if (!path) {
-		return bazic_strdup(".");
+		return bazic_arc_strdup(".");
 	}
 	size_t len = strlen(path);
 	if (len == 0) {
-		return bazic_strdup(".");
+		return bazic_arc_strdup(".");
 	}
 	char sep = bazic_path_sep();
 	while (len > 0 && (path[len - 1] == sep || path[len - 1] == '/' || path[len - 1] == '\\')) {
 		len--;
 	}
 	if (len == 0) {
-		return bazic_strdup(".");
+		return bazic_arc_strdup(".");
 	}
 	size_t i = len;
 	while (i > 0) {
@@ -5779,7 +5938,7 @@ char *__std_path_dirname(char *path) {
 		i--;
 	}
 	if (i == 0) {
-		return bazic_strdup(".");
+		return bazic_arc_strdup(".");
 	}
 	size_t outLen = i - 1;
 	while (outLen > 0) {
@@ -5792,10 +5951,7 @@ char *__std_path_dirname(char *path) {
 	if (outLen == 0) {
 		outLen = 1;
 	}
-	char *out = (char *)malloc(outLen + 1);
-	if (!out) {
-		return bazic_strdup(".");
-	}
+	char *out = (char *)__bazic_rc_alloc_raw((int64_t)(outLen + 1), BAZIC_ARC_STRING);
 	memcpy(out, path, outLen);
 	out[outLen] = '\0';
 	return out;
@@ -5803,10 +5959,10 @@ char *__std_path_dirname(char *path) {
 
 char *__std_path_join(char *a, char *b) {
 	if (!a || a[0] == '\0') {
-		return bazic_strdup(b ? b : "");
+		return bazic_arc_strdup(b ? b : "");
 	}
 	if (!b || b[0] == '\0') {
-		return bazic_strdup(a);
+		return bazic_arc_strdup(a);
 	}
 	char sep = bazic_path_sep();
 	size_t alen = strlen(a);
@@ -5814,10 +5970,7 @@ char *__std_path_join(char *a, char *b) {
 	bool aHasSep = a[alen - 1] == '/' || a[alen - 1] == '\\';
 	bool bHasSep = b[0] == '/' || b[0] == '\\';
 	size_t extra = (aHasSep || bHasSep) ? 0 : 1;
-	char *out = (char *)malloc(alen + blen + extra + 1);
-	if (!out) {
-		return bazic_strdup("");
-	}
+	char *out = (char *)__bazic_rc_alloc_raw((int64_t)(alen + blen + extra + 1), BAZIC_ARC_STRING);
 	memcpy(out, a, alen);
 	size_t off = alen;
 	if (extra == 1) {
@@ -5874,6 +6027,7 @@ typedef struct {
 	void *data;
 	int64_t len;
 	int64_t cap;
+	void *owner;
 } BazicMapKeysArray;
 
 typedef struct {
@@ -5971,12 +6125,30 @@ static void bazic_map_rehash(BazicMap *m, int64_t new_cap) {
 	m->used = m->len;
 }
 
-void *__bazic_map_new(int64_t key_kind, int64_t val_size) {
-	BazicMap *m = (BazicMap *)calloc(1, sizeof(BazicMap));
+static void bazic_map_drop(void *mp) {
+	BazicMap *m = (BazicMap *)mp;
 	if (!m) {
-		fprintf(stderr, "bazic runtime error: map out of memory\n");
-		exit(1);
+		return;
 	}
+	if (m->key_kind == BAZIC_MAP_KEY_STRING && m->states && m->keys) {
+		for (int64_t i = 0; i < m->cap; i++) {
+			if (m->states[i] == 1 && m->keys[i] != 0) {
+				free((void *)(uintptr_t)m->keys[i]);
+			}
+		}
+	}
+	free(m->states);
+	free(m->keys);
+	free(m->vals);
+	m->states = NULL;
+	m->keys = NULL;
+	m->vals = NULL;
+	m->cap = 0;
+	m->len = 0;
+}
+
+void *__bazic_map_new(int64_t key_kind, int64_t val_size) {
+	BazicMap *m = (BazicMap *)__bazic_rc_alloc((int64_t)sizeof(BazicMap), BAZIC_ARC_MAP, bazic_map_drop);
 	m->key_kind = key_kind;
 	m->val_size = val_size > 0 ? val_size : 1;
 	return (void *)m;
@@ -6106,14 +6278,11 @@ void __bazic_map_keys(void *mp, void *out_arr_ptr, int64_t key_elem_size) {
 		out->data = NULL;
 		out->len = 0;
 		out->cap = 0;
+		out->owner = NULL;
 		return;
 	}
 	size_t elem_sz = (size_t)(key_elem_size > 0 ? key_elem_size : 8);
-	uint8_t *buf = (uint8_t *)calloc((size_t)m->len, elem_sz);
-	if (!buf) {
-		fprintf(stderr, "bazic runtime error: map keys out of memory\n");
-		exit(1);
-	}
+	uint8_t *buf = (uint8_t *)__bazic_rc_alloc_raw(m->len * (int64_t)elem_sz, BAZIC_ARC_ARRAY);
 	int64_t pos = 0;
 	for (int64_t i = 0; i < m->cap && pos < m->len; i++) {
 		if (m->states[i] != 1) {
@@ -6121,7 +6290,7 @@ void __bazic_map_keys(void *mp, void *out_arr_ptr, int64_t key_elem_size) {
 		}
 		if (m->key_kind == BAZIC_MAP_KEY_STRING) {
 			const char *ks = (const char *)(uintptr_t)m->keys[i];
-			char *dup = bazic_strdup(ks ? ks : "");
+			char *dup = bazic_arc_strdup(ks ? ks : "");
 			memcpy(buf + (size_t)pos * elem_sz, &dup, sizeof(char *));
 		} else if (elem_sz == 1) {
 			uint8_t b = (uint8_t)(m->keys[i] & 0xFF);
@@ -6135,6 +6304,7 @@ void __bazic_map_keys(void *mp, void *out_arr_ptr, int64_t key_elem_size) {
 	out->data = buf;
 	out->len = pos;
 	out->cap = pos;
+	out->owner = buf;
 }
 
 void __bazic_slice_bounds_check(int64_t start, int64_t end, int64_t len) {
@@ -6155,11 +6325,7 @@ char *__bazic_str_slice(const char *s, int64_t start, int64_t end) {
 	}
 	__bazic_slice_bounds_check(start, end, len);
 	int64_t n = end - start;
-	char *out = (char *)malloc((size_t)n + 1);
-	if (!out) {
-		fprintf(stderr, "bazic runtime error: string slice out of memory\n");
-		exit(1);
-	}
+	char *out = (char *)__bazic_rc_alloc_raw(n + 1, BAZIC_ARC_STRING);
 	if (n > 0) {
 		memcpy(out, s + start, (size_t)n);
 	}
