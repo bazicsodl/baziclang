@@ -15,7 +15,8 @@ const (
 	Ident  TokenKind = "IDENT"
 	Int    TokenKind = "INT"
 	Float  TokenKind = "FLOAT"
-	String TokenKind = "STRING"
+	String       TokenKind = "STRING"
+	InterpString TokenKind = "INTERP_STRING"
 
 	KwImport    TokenKind = "import"
 	KwAs        TokenKind = "as"
@@ -70,10 +71,16 @@ const (
 	NotEq     TokenKind = "!="
 	Less      TokenKind = "<"
 	LessEq    TokenKind = "<="
+	Shl       TokenKind = "<<"
 	Greater   TokenKind = ">"
 	GreaterEq TokenKind = ">="
+	Shr       TokenKind = ">>"
 	AndAnd    TokenKind = "&&"
 	OrOr      TokenKind = "||"
+	BitAnd    TokenKind = "&"
+	BitOr     TokenKind = "|"
+	BitXor    TokenKind = "^"
+	BitNot    TokenKind = "~"
 )
 
 type Token struct {
@@ -157,12 +164,12 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 		}
 		switch ch {
 		case '"':
-			str, err := l.consumeString()
+			kind, str, err := l.consumeString()
 			if err != nil {
 				return nil, err
 			}
-			tokens = append(tokens, l.newToken(String, str, startOffset, startLine, startCol))
-			l.last = String
+			tokens = append(tokens, l.newToken(kind, str, startOffset, startLine, startCol))
+			l.last = kind
 		case '(':
 			l.advance()
 			tokens = append(tokens, l.newToken(LParen, "(", startOffset, startLine, startCol))
@@ -288,6 +295,9 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 			if l.match('=') {
 				tokens = append(tokens, l.newToken(LessEq, "<=", startOffset, startLine, startCol))
 				l.last = LessEq
+			} else if l.match('<') {
+				tokens = append(tokens, l.newToken(Shl, "<<", startOffset, startLine, startCol))
+				l.last = Shl
 			} else {
 				tokens = append(tokens, l.newToken(Less, "<", startOffset, startLine, startCol))
 				l.last = Less
@@ -297,24 +307,39 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 			if l.match('=') {
 				tokens = append(tokens, l.newToken(GreaterEq, ">=", startOffset, startLine, startCol))
 				l.last = GreaterEq
+			} else if l.match('>') {
+				tokens = append(tokens, l.newToken(Shr, ">>", startOffset, startLine, startCol))
+				l.last = Shr
 			} else {
 				tokens = append(tokens, l.newToken(Greater, ">", startOffset, startLine, startCol))
 				l.last = Greater
 			}
 		case '&':
 			l.advance()
-			if !l.match('&') {
-				return nil, l.errAt(startOffset, startLine, startCol, "expected '&' after '&'")
+			if l.match('&') {
+				tokens = append(tokens, l.newToken(AndAnd, "&&", startOffset, startLine, startCol))
+				l.last = AndAnd
+			} else {
+				tokens = append(tokens, l.newToken(BitAnd, "&", startOffset, startLine, startCol))
+				l.last = BitAnd
 			}
-			tokens = append(tokens, l.newToken(AndAnd, "&&", startOffset, startLine, startCol))
-			l.last = AndAnd
 		case '|':
 			l.advance()
-			if !l.match('|') {
-				return nil, l.errAt(startOffset, startLine, startCol, "expected '|' after '|'")
+			if l.match('|') {
+				tokens = append(tokens, l.newToken(OrOr, "||", startOffset, startLine, startCol))
+				l.last = OrOr
+			} else {
+				tokens = append(tokens, l.newToken(BitOr, "|", startOffset, startLine, startCol))
+				l.last = BitOr
 			}
-			tokens = append(tokens, l.newToken(OrOr, "||", startOffset, startLine, startCol))
-			l.last = OrOr
+		case '^':
+			l.advance()
+			tokens = append(tokens, l.newToken(BitXor, "^", startOffset, startLine, startCol))
+			l.last = BitXor
+		case '~':
+			l.advance()
+			tokens = append(tokens, l.newToken(BitNot, "~", startOffset, startLine, startCol))
+			l.last = BitNot
 		default:
 			return nil, l.errAt(startOffset, startLine, startCol, "unexpected character '%c'", ch)
 		}
@@ -445,7 +470,7 @@ func (l *Lexer) canInsertSemicolon() bool {
 		return false
 	}
 	switch l.last {
-	case Ident, Int, Float, String, KwTrue, KwFalse, KwNil, RParen, RBracket, RBrace, Question, KwReturn, KwBreak, KwContinue:
+	case Ident, Int, Float, String, InterpString, KwTrue, KwFalse, KwNil, RParen, RBracket, RBrace, Question, KwReturn, KwBreak, KwContinue:
 		return true
 	default:
 		return false
@@ -483,6 +508,22 @@ func (l *Lexer) consumeIdent() string {
 func (l *Lexer) consumeNumber() (TokenKind, string) {
 	start := l.pos
 	kind := Int
+	if l.peek() == '0' && (l.peekNext() == 'x' || l.peekNext() == 'X') {
+		l.advance()
+		l.advance()
+		for !l.isAtEnd() && (unicode.IsDigit(l.peek()) || (l.peek() >= 'a' && l.peek() <= 'f') || (l.peek() >= 'A' && l.peek() <= 'F')) {
+			l.advance()
+		}
+		return Int, string(l.src[start:l.pos])
+	}
+	if l.peek() == '0' && (l.peekNext() == 'b' || l.peekNext() == 'B') {
+		l.advance()
+		l.advance()
+		for !l.isAtEnd() && (l.peek() == '0' || l.peek() == '1') {
+			l.advance()
+		}
+		return Int, string(l.src[start:l.pos])
+	}
 	for !l.isAtEnd() && unicode.IsDigit(l.peek()) {
 		l.advance()
 	}
@@ -496,23 +537,71 @@ func (l *Lexer) consumeNumber() (TokenKind, string) {
 	return kind, string(l.src[start:l.pos])
 }
 
-func (l *Lexer) consumeString() (string, error) {
+func (l *Lexer) consumeString() (TokenKind, string, error) {
 	start, startLine, startCol := l.pos, l.line, l.col
-	l.advance()
+	l.advance() // consume opening '"'
+	rawStart := l.pos
 	var out []rune
+	hasInterp := false
 	for !l.isAtEnd() {
 		ch := l.peek()
 		if ch == '\n' {
-			return "", l.errAt(start, startLine, startCol, "unterminated string literal")
+			return "", "", l.errAt(start, startLine, startCol, "unterminated string literal")
 		}
 		if ch == '"' {
+			rawEnd := l.pos
 			l.advance()
-			return string(out), nil
+			if hasInterp {
+				return InterpString, string(l.src[rawStart:rawEnd]), nil
+			}
+			return String, string(out), nil
+		}
+		if ch == '$' && l.peekNext() == '{' {
+			hasInterp = true
+			l.advance() // '$'
+			l.advance() // '{'
+			depth := 1
+			for !l.isAtEnd() && depth > 0 {
+				c := l.peek()
+				if c == '\n' {
+					return "", "", l.errAt(start, startLine, startCol, "unterminated string interpolation")
+				}
+				if c == '"' {
+					l.advance()
+					for !l.isAtEnd() && l.peek() != '"' {
+						if l.peek() == '\\' {
+							l.advance()
+							if !l.isAtEnd() {
+								l.advance()
+							}
+							continue
+						}
+						if l.peek() == '\n' {
+							return "", "", l.errAt(start, startLine, startCol, "unterminated nested string in interpolation")
+						}
+						l.advance()
+					}
+					if !l.isAtEnd() {
+						l.advance()
+					}
+					continue
+				}
+				if c == '{' {
+					depth++
+				} else if c == '}' {
+					depth--
+				}
+				l.advance()
+			}
+			if depth != 0 {
+				return "", "", l.errAt(start, startLine, startCol, "unterminated string interpolation")
+			}
+			continue
 		}
 		if ch == '\\' {
 			l.advance()
 			if l.isAtEnd() {
-				return "", l.errAt(start, startLine, startCol, "unterminated string literal")
+				return "", "", l.errAt(start, startLine, startCol, "unterminated string literal")
 			}
 			esc := l.peek()
 			switch esc {
@@ -526,8 +615,10 @@ func (l *Lexer) consumeString() (string, error) {
 				out = append(out, '\\')
 			case '"':
 				out = append(out, '"')
+			case '$':
+				out = append(out, '$')
 			default:
-				return "", l.errAt(start, startLine, startCol, "invalid escape '\\%c'", esc)
+				return "", "", l.errAt(start, startLine, startCol, "invalid escape '\\%c'", esc)
 			}
 			l.advance()
 			continue
@@ -535,7 +626,7 @@ func (l *Lexer) consumeString() (string, error) {
 		out = append(out, ch)
 		l.advance()
 	}
-	return "", l.errAt(start, startLine, startCol, "unterminated string literal")
+	return "", "", l.errAt(start, startLine, startCol, "unterminated string literal")
 }
 
 func (l *Lexer) errAt(offset, line, col int, format string, args ...any) error {

@@ -6136,3 +6136,33 @@ void __bazic_map_keys(void *mp, void *out_arr_ptr, int64_t key_elem_size) {
 	out->len = pos;
 	out->cap = pos;
 }
+
+void __bazic_slice_bounds_check(int64_t start, int64_t end, int64_t len) {
+	if (start < 0 || end < start || end > len) {
+		fprintf(stderr, "bazic runtime error: slice bounds out of range [%lld:%lld] with length %lld\n",
+			(long long)start, (long long)end, (long long)len);
+		exit(1);
+	}
+}
+
+char *__bazic_str_slice(const char *s, int64_t start, int64_t end) {
+	if (!s) {
+		s = "";
+	}
+	int64_t len = (int64_t)strlen(s);
+	if (end < 0) {
+		end = len;
+	}
+	__bazic_slice_bounds_check(start, end, len);
+	int64_t n = end - start;
+	char *out = (char *)malloc((size_t)n + 1);
+	if (!out) {
+		fprintf(stderr, "bazic runtime error: string slice out of memory\n");
+		exit(1);
+	}
+	if (n > 0) {
+		memcpy(out, s + start, (size_t)n);
+	}
+	out[n] = '\0';
+	return out;
+}

@@ -512,7 +512,9 @@ func (p llvmDeclPreludePlan) render() (string, error) {
 	b.WriteString("declare i8 @__bazic_map_get(ptr, i64, ptr)\n")
 	b.WriteString("declare void @__bazic_map_set(ptr, i64, ptr)\n")
 	b.WriteString("declare void @__bazic_map_delete(ptr, i64)\n")
-	b.WriteString("declare void @__bazic_map_keys(ptr, ptr, i64)\n\n")
+	b.WriteString("declare void @__bazic_map_keys(ptr, ptr, i64)\n")
+	b.WriteString("declare void @__bazic_slice_bounds_check(i64, i64, i64)\n")
+	b.WriteString("declare ptr @__bazic_str_slice(ptr, i64, i64)\n\n")
 	return b.String(), nil
 }
 
@@ -2325,6 +2327,11 @@ func (p llvmUnaryEmitPlan) emit() (string, string, ast.Type, bool) {
 			zextCode, out := boolToI8(ctx, tmp)
 			return code + zextCode, out, ast.TypeBool, true
 		}
+	case "~":
+		if t == ast.TypeInt {
+			tmp := ctx.ir.nextTmp()
+			return code + fmt.Sprintf("  %s = xor i64 %s, -1\n", tmp, value), tmp, ast.TypeInt, true
+		}
 	}
 	return "", "", ast.TypeInvalid, false
 }
@@ -3192,6 +3199,8 @@ func (p llvmExprEmitPlan) emit() (string, string, ast.Type, bool) {
 		return emitMapLitMIRLLVM(p.ctx, ex, p.funcs)
 	case *mir.IndexExpr:
 		return emitIndexExprMIRLLVM(p.ctx, ex, p.funcs)
+	case *mir.SliceExpr:
+		return emitSliceExprMIRLLVM(p.ctx, ex, p.funcs)
 	case *mir.MatchExpr:
 		return emitMatchValueStmtMIRLLVM(p.ctx, &mir.MatchValueStmt{NodeInfo: ex.NodeInfo, Subject: ex.Subject, Arms: ex.Arms, Type: ex.Type}, p.funcs)
 	case *mir.ClosureExpr:
@@ -3431,6 +3440,82 @@ func emitIndexExprMIRLLVM(ctx *funcCtx, ex *mir.IndexExpr, funcs map[string]llvm
 		return "", "", ast.TypeInvalid, false
 	}
 	return ptrCode + loadCode, val, valType, true
+}
+
+func emitSliceExprMIRLLVM(ctx *funcCtx, ex *mir.SliceExpr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {
+	targetCode, targetVal, targetType, ok := emitExprMIRLLVM(ctx, ex.Target, funcs)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	var b strings.Builder
+	b.WriteString(targetCode)
+	startVal := "0"
+	if ex.Start != nil {
+		sCode, sVal, sTyp, ok := emitExprMIRLLVM(ctx, ex.Start, funcs)
+		if !ok || sTyp != ast.TypeInt {
+			return "", "", ast.TypeInvalid, false
+		}
+		b.WriteString(sCode)
+		startVal = sVal
+	}
+	if targetType == ast.TypeString {
+		endVal := "-1"
+		if ex.End != nil {
+			eCode, eVal, eTyp, ok := emitExprMIRLLVM(ctx, ex.End, funcs)
+			if !ok || eTyp != ast.TypeInt {
+				return "", "", ast.TypeInvalid, false
+			}
+			b.WriteString(eCode)
+			endVal = eVal
+		}
+		res := ctx.ir.nextTmp()
+		b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_str_slice(ptr %s, i64 %s, i64 %s)\n", res, targetVal, startVal, endVal))
+		return b.String(), res, ast.TypeString, true
+	}
+	elemType, isArr := baztypes.ArrayElem(targetType)
+	if !isArr {
+		return "", "", ast.TypeInvalid, false
+	}
+	elemType = normalizeLLVMType(elemType)
+	elemABI, ok := ctx.abi().valueABI(elemType)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	dataPtr := ctx.ir.nextTmp()
+	lenVal := ctx.ir.nextTmp()
+	capVal := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 0\n", dataPtr, targetVal))
+	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 1\n", lenVal, targetVal))
+	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 2\n", capVal, targetVal))
+	endVal := lenVal
+	if ex.End != nil {
+		eCode, eVal, eTyp, ok := emitExprMIRLLVM(ctx, ex.End, funcs)
+		if !ok || eTyp != ast.TypeInt {
+			return "", "", ast.TypeInvalid, false
+		}
+		b.WriteString(eCode)
+		endVal = eVal
+	}
+	b.WriteString(fmt.Sprintf("  call void @__bazic_slice_bounds_check(i64 %s, i64 %s, i64 %s)\n", startVal, endVal, lenVal))
+	newLen := ctx.ir.nextTmp()
+	newCap := ctx.ir.nextTmp()
+	isEmpty := ctx.ir.nextTmp()
+	newData := ctx.ir.nextTmp()
+	safeData := ctx.ir.nextTmp()
+	safeCap := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = sub i64 %s, %s\n", newLen, endVal, startVal))
+	b.WriteString(fmt.Sprintf("  %s = sub i64 %s, %s\n", newCap, capVal, startVal))
+	b.WriteString(fmt.Sprintf("  %s = icmp eq i64 %s, 0\n", isEmpty, newLen))
+	b.WriteString(fmt.Sprintf("  %s = getelementptr %s, ptr %s, i64 %s\n", newData, elemABI.LLVMType, dataPtr, startVal))
+	b.WriteString(fmt.Sprintf("  %s = select i1 %s, ptr null, ptr %s\n", safeData, isEmpty, newData))
+	b.WriteString(fmt.Sprintf("  %s = select i1 %s, i64 0, i64 %s\n", safeCap, isEmpty, newCap))
+	s1 := ctx.ir.nextTmp()
+	s2 := ctx.ir.nextTmp()
+	s3 := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray zeroinitializer, ptr %s, 0\n", s1, safeData))
+	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %s, 1\n", s2, s1, newLen))
+	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %s, 2\n", s3, s2, safeCap))
+	return b.String(), s3, targetType, true
 }
 
 func emitMapKeyBitsLLVM(ctx *funcCtx, keyType ast.Type, keyVal string) (int64, string, string, bool) {
@@ -4328,6 +4413,16 @@ func mapIntArithOp(op string) (string, bool) {
 		return "sdiv", true
 	case "%":
 		return "srem", true
+	case "&":
+		return "and", true
+	case "|":
+		return "or", true
+	case "^":
+		return "xor", true
+	case "<<":
+		return "shl", true
+	case ">>":
+		return "ashr", true
 	default:
 		return "", false
 	}

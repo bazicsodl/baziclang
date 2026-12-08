@@ -453,6 +453,41 @@ func (n *localNormalizer) anormalizeExprInPlace(ctx *typeContext, e Expr) ([]Stm
 			}
 		}
 		return prefix, ex
+	case *SliceExpr:
+		prefix, target := n.anormalizeExprInPlace(ctx, ex.Target)
+		ex.Target = target
+		if !isAtomicExpr(ex.Target) {
+			if targetType, ok := ctx.inferExprType(ex.Target); ok {
+				tmp, ident := n.newTempBinding(ctx, "slc", targetType, ex.Target, ex.Target.Span())
+				prefix = append(prefix, tmp)
+				ex.Target = ident
+			}
+		}
+		if ex.Start != nil {
+			sPrefix, start := n.anormalizeExprInPlace(ctx, ex.Start)
+			prefix = append(prefix, sPrefix...)
+			ex.Start = start
+			if !isAtomicExpr(ex.Start) {
+				if sType, ok := ctx.inferExprType(ex.Start); ok {
+					tmp, ident := n.newTempBinding(ctx, "sidx", sType, ex.Start, ex.Start.Span())
+					prefix = append(prefix, tmp)
+					ex.Start = ident
+				}
+			}
+		}
+		if ex.End != nil {
+			ePrefix, end := n.anormalizeExprInPlace(ctx, ex.End)
+			prefix = append(prefix, ePrefix...)
+			ex.End = end
+			if !isAtomicExpr(ex.End) {
+				if eType, ok := ctx.inferExprType(ex.End); ok {
+					tmp, ident := n.newTempBinding(ctx, "eidx", eType, ex.End, ex.End.Span())
+					prefix = append(prefix, tmp)
+					ex.End = ident
+				}
+			}
+		}
+		return prefix, ex
 	case *IndexExpr:
 		prefix, target := n.anormalizeExprInPlace(ctx, ex.Target)
 		ex.Target = target

@@ -459,6 +459,26 @@ func formatExpr(e ast.Expr) (string, error) {
 			return "", err
 		}
 		return target + "[" + idx + "]", nil
+	case *ast.SliceExpr:
+		target, err := formatExpr(ex.Target)
+		if err != nil {
+			return "", err
+		}
+		startStr := ""
+		if ex.Start != nil {
+			startStr, err = formatExpr(ex.Start)
+			if err != nil {
+				return "", err
+			}
+		}
+		endStr := ""
+		if ex.End != nil {
+			endStr, err = formatExpr(ex.End)
+			if err != nil {
+				return "", err
+			}
+		}
+		return fmt.Sprintf("%s[%s..%s]", target, startStr, endStr), nil
 	case *ast.TryExpr:
 		inner, err := formatExpr(ex.Expr)
 		if err != nil {

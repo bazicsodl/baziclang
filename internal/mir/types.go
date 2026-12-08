@@ -148,6 +148,10 @@ func (ctx *typeContext) inferExprType(e Expr) (baztypes.Type, bool) {
 			if right.String() == string(ast.TypeInt) || right.String() == string(ast.TypeFloat) {
 				return right, true
 			}
+		case "~":
+			if right.String() == string(ast.TypeInt) {
+				return right, true
+			}
 		}
 		return baztypes.Type{}, false
 	case *BinaryExpr:
@@ -158,7 +162,7 @@ func (ctx *typeContext) inferExprType(e Expr) (baztypes.Type, bool) {
 			if okLeft || okRight {
 				return baztypes.MustParse(ast.TypeBool), true
 			}
-		case "+", "-", "*", "/", "%":
+		case "+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>":
 			if okLeft && okRight && typesCompatible(left, right) {
 				return left, true
 			}
@@ -214,6 +218,8 @@ func (ctx *typeContext) inferExprType(e Expr) (baztypes.Type, bool) {
 			return baztypes.MustParse(baztypes.Map(baztypes.ToAST(ex.KeyType), baztypes.ToAST(ex.ValueType))), true
 		}
 		return baztypes.Type{}, false
+	case *SliceExpr:
+		return ctx.inferExprType(ex.Target)
 	case *IndexExpr:
 		targetType, ok := ctx.inferExprType(ex.Target)
 		if !ok {

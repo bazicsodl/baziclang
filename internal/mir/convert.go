@@ -175,6 +175,8 @@ func toHIRExpr(e Expr) hir.Expr {
 		return &hir.MapLitExpr{NodeInfo: hir.NodeInfo{Range: ex.Span()}, KeyType: ex.KeyType, ValueType: ex.ValueType, Entries: entries}
 	case *IndexExpr:
 		return &hir.IndexExpr{NodeInfo: hir.NodeInfo{Range: ex.Span()}, Target: toHIRExpr(ex.Target), Index: toHIRExpr(ex.Index)}
+	case *SliceExpr:
+		return &hir.SliceExpr{NodeInfo: hir.NodeInfo{Range: ex.Span()}, Target: toHIRExpr(ex.Target), Start: mapOptional(ex.Start, Expr(nil), toHIRExpr), End: mapOptional(ex.End, Expr(nil), toHIRExpr)}
 	case *MatchExpr:
 		arms := mapSlice(ex.Arms, func(arm MatchExprArm) hir.MatchExprArm {
 			return hir.MatchExprArm{
@@ -304,6 +306,8 @@ func toASTExpr(e Expr) ast.Expr {
 		return &ast.MapLitExpr{NodeInfo: ast.NodeInfo{Range: ex.Span()}, KeyType: baztypes.ToAST(ex.KeyType), ValueType: baztypes.ToAST(ex.ValueType), Entries: entries}
 	case *IndexExpr:
 		return &ast.IndexExpr{NodeInfo: ast.NodeInfo{Range: ex.Span()}, Target: toASTExpr(ex.Target), Index: toASTExpr(ex.Index)}
+	case *SliceExpr:
+		return &ast.SliceExpr{NodeInfo: ast.NodeInfo{Range: ex.Span()}, Target: toASTExpr(ex.Target), Start: mapOptional(ex.Start, Expr(nil), toASTExpr), End: mapOptional(ex.End, Expr(nil), toASTExpr)}
 	case *MatchExpr:
 		arms := mapSlice(ex.Arms, func(arm MatchExprArm) ast.MatchExprArm {
 			return ast.MatchExprArm{

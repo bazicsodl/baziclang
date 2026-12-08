@@ -414,6 +414,16 @@ func (m *monoCtx) rewriteExpr(e ast.Expr, mapping map[string]ast.Type, env map[s
 			return &ast.IndexExpr{NodeInfo: ex.NodeInfo, Target: target, Index: idx}, valType
 		}
 		return &ast.IndexExpr{NodeInfo: ex.NodeInfo, Target: target, Index: idx}, ast.TypeInvalid
+	case *ast.SliceExpr:
+		target, targetType := m.rewriteExpr(ex.Target, mapping, env)
+		var startExpr, endExpr ast.Expr
+		if ex.Start != nil {
+			startExpr, _ = m.rewriteExpr(ex.Start, mapping, env)
+		}
+		if ex.End != nil {
+			endExpr, _ = m.rewriteExpr(ex.End, mapping, env)
+		}
+		return &ast.SliceExpr{NodeInfo: ex.NodeInfo, Target: target, Start: startExpr, End: endExpr}, targetType
 	case *ast.CallExpr:
 		args := make([]ast.Expr, 0, len(ex.Args))
 		argTypes := make([]ast.Type, 0, len(ex.Args))

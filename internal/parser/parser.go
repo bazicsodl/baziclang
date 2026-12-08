@@ -922,11 +922,74 @@ func (p *Parser) parseOr() (ast.Expr, error) {
 }
 
 func (p *Parser) parseAnd() (ast.Expr, error) {
-	expr, err := p.parseEquality()
+	expr, err := p.parseBitOr()
 	if err != nil {
 		return nil, err
 	}
 	for p.match(lexer.AndAnd) {
+		op := p.previous().Lexeme
+		right, err := p.parseBitOr()
+		if err != nil {
+			return nil, err
+		}
+		expr = &ast.BinaryExpr{
+			NodeInfo: ast.NodeInfo{Range: source.Join(expr.Span(), right.Span())},
+			Left:     expr,
+			Op:       op,
+			Right:    right,
+		}
+	}
+	return expr, nil
+}
+
+func (p *Parser) parseBitOr() (ast.Expr, error) {
+	expr, err := p.parseBitXor()
+	if err != nil {
+		return nil, err
+	}
+	for p.match(lexer.BitOr) {
+		op := p.previous().Lexeme
+		right, err := p.parseBitXor()
+		if err != nil {
+			return nil, err
+		}
+		expr = &ast.BinaryExpr{
+			NodeInfo: ast.NodeInfo{Range: source.Join(expr.Span(), right.Span())},
+			Left:     expr,
+			Op:       op,
+			Right:    right,
+		}
+	}
+	return expr, nil
+}
+
+func (p *Parser) parseBitXor() (ast.Expr, error) {
+	expr, err := p.parseBitAnd()
+	if err != nil {
+		return nil, err
+	}
+	for p.match(lexer.BitXor) {
+		op := p.previous().Lexeme
+		right, err := p.parseBitAnd()
+		if err != nil {
+			return nil, err
+		}
+		expr = &ast.BinaryExpr{
+			NodeInfo: ast.NodeInfo{Range: source.Join(expr.Span(), right.Span())},
+			Left:     expr,
+			Op:       op,
+			Right:    right,
+		}
+	}
+	return expr, nil
+}
+
+func (p *Parser) parseBitAnd() (ast.Expr, error) {
+	expr, err := p.parseEquality()
+	if err != nil {
+		return nil, err
+	}
+	for p.match(lexer.BitAnd) {
 		op := p.previous().Lexeme
 		right, err := p.parseEquality()
 		if err != nil {
@@ -964,11 +1027,32 @@ func (p *Parser) parseEquality() (ast.Expr, error) {
 }
 
 func (p *Parser) parseComparison() (ast.Expr, error) {
-	expr, err := p.parseTerm()
+	expr, err := p.parseShift()
 	if err != nil {
 		return nil, err
 	}
 	for p.match(lexer.Less, lexer.LessEq, lexer.Greater, lexer.GreaterEq) {
+		op := p.previous().Lexeme
+		right, err := p.parseShift()
+		if err != nil {
+			return nil, err
+		}
+		expr = &ast.BinaryExpr{
+			NodeInfo: ast.NodeInfo{Range: source.Join(expr.Span(), right.Span())},
+			Left:     expr,
+			Op:       op,
+			Right:    right,
+		}
+	}
+	return expr, nil
+}
+
+func (p *Parser) parseShift() (ast.Expr, error) {
+	expr, err := p.parseTerm()
+	if err != nil {
+		return nil, err
+	}
+	for p.match(lexer.Shl, lexer.Shr) {
 		op := p.previous().Lexeme
 		right, err := p.parseTerm()
 		if err != nil {
@@ -1027,7 +1111,7 @@ func (p *Parser) parseFactor() (ast.Expr, error) {
 }
 
 func (p *Parser) parseUnary() (ast.Expr, error) {
-	if p.match(lexer.Bang, lexer.Minus) {
+	if p.match(lexer.Bang, lexer.Minus, lexer.BitNot) {
 		opTok := p.previous()
 		right, err := p.parseUnary()
 		if err != nil {
@@ -1102,9 +1186,50 @@ func (p *Parser) parsePostfix() (ast.Expr, error) {
 			continue
 		}
 		if p.match(lexer.LBracket) {
+			if p.match(lexer.DotDot) {
+				var endExpr ast.Expr
+				if !p.check(lexer.RBracket) {
+					var err error
+					endExpr, err = p.parseExpr()
+					if err != nil {
+						return nil, err
+					}
+				}
+				endTok, err := p.consume(lexer.RBracket, "expected ']' after slice expression")
+				if err != nil {
+					return nil, err
+				}
+				expr = &ast.SliceExpr{
+					NodeInfo: ast.NodeInfo{Range: source.Join(expr.Span(), endTok.Span)},
+					Target:   expr,
+					Start:    nil,
+					End:      endExpr,
+				}
+				continue
+			}
 			idx, err := p.parseExpr()
 			if err != nil {
 				return nil, err
+			}
+			if p.match(lexer.DotDot) {
+				var endExpr ast.Expr
+				if !p.check(lexer.RBracket) {
+					endExpr, err = p.parseExpr()
+					if err != nil {
+						return nil, err
+					}
+				}
+				endTok, err := p.consume(lexer.RBracket, "expected ']' after slice expression")
+				if err != nil {
+					return nil, err
+				}
+				expr = &ast.SliceExpr{
+					NodeInfo: ast.NodeInfo{Range: source.Join(expr.Span(), endTok.Span)},
+					Target:   expr,
+					Start:    idx,
+					End:      endExpr,
+				}
+				continue
 			}
 			endTok, err := p.consume(lexer.RBracket, "expected ']' after index expression")
 			if err != nil {
@@ -1148,11 +1273,15 @@ func (p *Parser) parsePrimary() (ast.Expr, error) {
 	}
 	if p.match(lexer.Int) {
 		tok := p.previous()
-		v, err := strconv.ParseInt(tok.Lexeme, 10, 64)
+		v, err := parseIntLiteral(tok.Lexeme)
 		if err != nil {
 			return nil, p.errorAtCurrent("invalid integer literal")
 		}
 		return &ast.IntExpr{NodeInfo: ast.NodeInfo{Range: tok.Span}, Value: v}, nil
+	}
+	if p.match(lexer.InterpString) {
+		tok := p.previous()
+		return p.parseInterpString(tok.Lexeme, tok.Span)
 	}
 	if p.match(lexer.Float) {
 		tok := p.previous()
@@ -1692,4 +1821,122 @@ func (p *Parser) buildQualifiedExpr(name string, span source.Span) ast.Expr {
 		}
 	}
 	return expr
+}
+
+func parseIntLiteral(s string) (int64, error) {
+	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
+		return strconv.ParseInt(s[2:], 16, 64)
+	}
+	if strings.HasPrefix(s, "0b") || strings.HasPrefix(s, "0B") {
+		return strconv.ParseInt(s[2:], 2, 64)
+	}
+	return strconv.ParseInt(s, 10, 64)
+}
+
+func (p *Parser) parseInterpString(raw string, span source.Span) (ast.Expr, error) {
+	runes := []rune(raw)
+	parts := make([]ast.Expr, 0, 4)
+	var litBuf []rune
+	flushLit := func() {
+		if len(litBuf) > 0 {
+			parts = append(parts, &ast.StringExpr{NodeInfo: ast.NodeInfo{Range: span}, Value: string(litBuf)})
+			litBuf = litBuf[:0]
+		}
+	}
+	for i := 0; i < len(runes); {
+		if runes[i] == '\\' && i+1 < len(runes) {
+			switch runes[i+1] {
+			case 'n':
+				litBuf = append(litBuf, '\n')
+			case 'r':
+				litBuf = append(litBuf, '\r')
+			case 't':
+				litBuf = append(litBuf, '\t')
+			case '\\':
+				litBuf = append(litBuf, '\\')
+			case '"':
+				litBuf = append(litBuf, '"')
+			case '$':
+				litBuf = append(litBuf, '$')
+			default:
+				return nil, diag.New("parse error", fmt.Sprintf("invalid escape '\\%c' in interpolated string", runes[i+1]), span)
+			}
+			i += 2
+			continue
+		}
+		if runes[i] == '$' && i+1 < len(runes) && runes[i+1] == '{' {
+			flushLit()
+			i += 2
+			exprStart := i
+			depth := 1
+			for i < len(runes) && depth > 0 {
+				if runes[i] == '"' {
+					i++
+					for i < len(runes) && runes[i] != '"' {
+						if runes[i] == '\\' && i+1 < len(runes) {
+							i += 2
+							continue
+						}
+						i++
+					}
+					if i < len(runes) {
+						i++
+					}
+					continue
+				}
+				if runes[i] == '{' {
+					depth++
+				} else if runes[i] == '}' {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+				i++
+			}
+			if depth != 0 {
+				return nil, diag.New("parse error", "unterminated '${...}' in string interpolation", span)
+			}
+			innerSrc := strings.TrimSpace(string(runes[exprStart:i]))
+			i++ // consume '}'
+			if innerSrc == "" {
+				return nil, diag.New("parse error", "empty '${}' interpolation expression", span)
+			}
+			innerToks, err := lexer.New(innerSrc).Tokenize()
+			if err != nil {
+				return nil, err
+			}
+			subParser := New(innerToks)
+			innerExpr, err := subParser.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+			subParser.optionalSemicolons()
+			if !subParser.check(lexer.EOF) {
+				return nil, diag.New("parse error", "unexpected trailing tokens in string interpolation", span)
+			}
+			parts = append(parts, &ast.CallExpr{
+				NodeInfo: ast.NodeInfo{Range: span},
+				Callee:   "str",
+				Args:     []ast.Expr{innerExpr},
+			})
+			continue
+		}
+		litBuf = append(litBuf, runes[i])
+		i++
+	}
+	flushLit()
+	if len(parts) == 0 {
+		return &ast.StringExpr{NodeInfo: ast.NodeInfo{Range: span}, Value: ""}, nil
+	}
+	res := parts[0]
+	for _, part := range parts[1:] {
+		res = &ast.BinaryExpr{
+			NodeInfo: ast.NodeInfo{Range: span},
+			Left:     res,
+			Op:       "+",
+			Right:    part,
+		}
+	}
+	return res, nil
 }

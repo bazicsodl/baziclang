@@ -358,6 +358,20 @@ func validateExpr(ctx *typeContext, e Expr) error {
 			return err
 		}
 		return validateExpr(ctx, ex.Index)
+	case *SliceExpr:
+		if err := validateExpr(ctx, ex.Target); err != nil {
+			return err
+		}
+		if ex.Start != nil {
+			if err := validateExpr(ctx, ex.Start); err != nil {
+				return err
+			}
+		}
+		if ex.End != nil {
+			if err := validateExpr(ctx, ex.End); err != nil {
+				return err
+			}
+		}
 	case *MatchExpr:
 		if ex.Type.Kind == baztypes.KindInvalid && ex.Type.Name == "" && len(ex.Type.Args) == 0 {
 			return fmt.Errorf("mir: match expression missing type")
@@ -684,6 +698,20 @@ func (l *mirLowerer) lowerExpr(e hir.Expr) (Expr, error) {
 			return nil, err
 		}
 		return &IndexExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Target: target, Index: idx}, nil
+	case *hir.SliceExpr:
+		target, err := l.lowerExpr(ex.Target)
+		if err != nil {
+			return nil, err
+		}
+		startExpr, err := mapOptionalE(ex.Start, hir.Expr(nil), l.lowerExpr)
+		if err != nil {
+			return nil, err
+		}
+		endExpr, err := mapOptionalE(ex.End, hir.Expr(nil), l.lowerExpr)
+		if err != nil {
+			return nil, err
+		}
+		return &SliceExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Target: target, Start: startExpr, End: endExpr}, nil
 	case *hir.MatchExpr:
 		subject, err := l.lowerExpr(ex.Subject)
 		if err != nil {

@@ -344,6 +344,10 @@ func foldUnaryExpr(ex *UnaryExpr) (Expr, bool) {
 		if right, ok := ex.Right.(*FloatExpr); ok {
 			return &FloatExpr{NodeInfo: ex.NodeInfo, Value: -right.Value}, true
 		}
+	case "~":
+		if right, ok := ex.Right.(*IntExpr); ok {
+			return &IntExpr{NodeInfo: ex.NodeInfo, Value: ^right.Value}, true
+		}
 	}
 	return nil, false
 }
@@ -416,6 +420,22 @@ func foldIntBinary(info NodeInfo, left int64, op string, right int64) (Expr, boo
 			return nil, false
 		}
 		return &IntExpr{NodeInfo: info, Value: left % right}, true
+	case "&":
+		return &IntExpr{NodeInfo: info, Value: left & right}, true
+	case "|":
+		return &IntExpr{NodeInfo: info, Value: left | right}, true
+	case "^":
+		return &IntExpr{NodeInfo: info, Value: left ^ right}, true
+	case "<<":
+		if right < 0 || right >= 64 {
+			return nil, false
+		}
+		return &IntExpr{NodeInfo: info, Value: left << uint64(right)}, true
+	case ">>":
+		if right < 0 || right >= 64 {
+			return nil, false
+		}
+		return &IntExpr{NodeInfo: info, Value: left >> uint64(right)}, true
 	case "==":
 		return &BoolExpr{NodeInfo: info, Value: left == right}, true
 	case "!=":

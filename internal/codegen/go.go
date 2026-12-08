@@ -1246,6 +1246,26 @@ func (p goExprRenderPlan) render() (string, error) {
 			return "", err
 		}
 		return fmt.Sprintf("%s[%s]", target, idx), nil
+	case *mir.SliceExpr:
+		target, err := genExprMIR(ex.Target)
+		if err != nil {
+			return "", err
+		}
+		startStr := ""
+		if ex.Start != nil {
+			startStr, err = genExprMIR(ex.Start)
+			if err != nil {
+				return "", err
+			}
+		}
+		endStr := ""
+		if ex.End != nil {
+			endStr, err = genExprMIR(ex.End)
+			if err != nil {
+				return "", err
+			}
+		}
+		return fmt.Sprintf("%s[%s:%s]", target, startStr, endStr), nil
 	case *mir.MatchExpr:
 		return genMatchExprMIRParts(ex.Subject, ex.Arms, ex.Type)
 	case *mir.FuncRefExpr:
@@ -1276,7 +1296,11 @@ func (p goExprRenderPlan) renderUnary(ex *mir.UnaryExpr) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("(%s%s)", ex.Op, r), nil
+	op := ex.Op
+	if op == "~" {
+		op = "^"
+	}
+	return fmt.Sprintf("(%s%s)", op, r), nil
 }
 
 func (p goExprRenderPlan) renderBinary(ex *mir.BinaryExpr) (string, error) {

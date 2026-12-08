@@ -122,6 +122,7 @@ CallExpr        = PrimaryExpr "(" [ Args ] ")" ;
 MethodCallExpr  = PrimaryExpr "." Ident "(" [ Args ] ")" ;
 FieldAccessExpr = PrimaryExpr "." Ident ;
 IndexExpr       = PrimaryExpr "[" Expr "]" ;
+SliceExpr       = PrimaryExpr "[" [ Expr ] ".." [ Expr ] "]" ;
 TryExpr         = PrimaryExpr "?" ;
 StructLitExpr   = QualifiedType [ TypeArgs ] "{" StructLitField { "," StructLitField } [ "," ] "}" ;
 StructLitField  = Ident ":" Expr ;
@@ -132,8 +133,9 @@ TypeArgs        = "[" Type { "," Type } "]" ;
 Literal         = IntLit | FloatLit | BoolLit | String ;
 BoolLit         = "true" | "false" ;
 
-UnaryOp         = "-" | "!" ;
+UnaryOp         = "-" | "!" | "~" ;
 BinaryOp        = "+" | "-" | "*" | "/" | "%"
+               | "&" | "|" | "^" | "<<" | ">>"
                | "==" | "!=" | "<" | "<=" | ">" | ">="
                | "&&" | "||"
                ;

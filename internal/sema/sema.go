@@ -886,6 +886,11 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 				return ast.TypeBool, nil
 			}
 			return ast.TypeInvalid, c.nodeError(ex, "unary '!' requires bool")
+		case "~":
+			if r == ast.TypeInt {
+				return ast.TypeInt, nil
+			}
+			return ast.TypeInvalid, c.nodeError(ex, "bitwise '~' requires int, got %s", r)
 		}
 		return ast.TypeInvalid, c.nodeError(ex, "unsupported unary operator '%s'", ex.Op)
 	case *ast.BinaryExpr:
@@ -939,6 +944,11 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 				return ast.TypeBool, nil
 			}
 			return ast.TypeInvalid, c.nodeError(ex, "logical operators require bool")
+		case "&", "|", "^", "<<", ">>":
+			if l == ast.TypeInt && r == ast.TypeInt {
+				return ast.TypeInt, nil
+			}
+			return ast.TypeInvalid, c.nodeError(ex, "bitwise operator '%s' requires int operands, got %s and %s", ex.Op, l, r)
 		}
 		return ast.TypeInvalid, c.nodeError(ex, "unsupported operator '%s'", ex.Op)
 	case *ast.CallExpr:
@@ -1170,6 +1180,33 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 			}
 		}
 		return baztypes.Map(kType, vType), nil
+	case *ast.SliceExpr:
+		targetType, err := c.exprType(ex.Target)
+		if err != nil {
+			return ast.TypeInvalid, err
+		}
+		if targetType != ast.TypeString && !baztypes.IsArray(targetType) {
+			return ast.TypeInvalid, c.nodeError(ex.Target, "cannot slice non-array/non-string type %s", targetType)
+		}
+		if ex.Start != nil {
+			st, err := c.exprType(ex.Start)
+			if err != nil {
+				return ast.TypeInvalid, err
+			}
+			if st != ast.TypeInt {
+				return ast.TypeInvalid, c.nodeError(ex.Start, "slice start index must be int, got %s", st)
+			}
+		}
+		if ex.End != nil {
+			et, err := c.exprType(ex.End)
+			if err != nil {
+				return ast.TypeInvalid, err
+			}
+			if et != ast.TypeInt {
+				return ast.TypeInvalid, c.nodeError(ex.End, "slice end index must be int, got %s", et)
+			}
+		}
+		return targetType, nil
 	case *ast.IndexExpr:
 		targetType, err := c.exprType(ex.Target)
 		if err != nil {

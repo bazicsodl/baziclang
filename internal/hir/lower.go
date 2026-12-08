@@ -745,6 +745,20 @@ func (l *hirLowerer) lowerExpr(e ast.Expr) (Expr, error) {
 			return nil, err
 		}
 		return &IndexExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Target: target, Index: idx}, nil
+	case *ast.SliceExpr:
+		target, err := l.lowerExpr(ex.Target)
+		if err != nil {
+			return nil, err
+		}
+		startExpr, err := l.lowerOptionalExpr(ex.Start)
+		if err != nil {
+			return nil, err
+		}
+		endExpr, err := l.lowerOptionalExpr(ex.End)
+		if err != nil {
+			return nil, err
+		}
+		return &SliceExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Target: target, Start: startExpr, End: endExpr}, nil
 	case *ast.TryExpr:
 		inner, err := l.lowerExpr(ex.Expr)
 		if err != nil {

@@ -521,6 +521,16 @@ type IndexExpr struct {
 func (*IndexExpr) node() {}
 func (*IndexExpr) expr() {}
 
+type SliceExpr struct {
+	NodeInfo
+	Target Expr
+	Start  Expr
+	End    Expr
+}
+
+func (*SliceExpr) node() {}
+func (*SliceExpr) expr() {}
+
 type MatchExprArm struct {
 	Range   source.Span
 	Variant string

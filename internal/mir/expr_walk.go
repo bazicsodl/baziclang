@@ -108,6 +108,22 @@ func (e *IndexExpr) rewriteExprChildren(rewrite func(Expr) Expr) {
 	e.Index = RewriteExpr(e.Index, rewrite)
 }
 
+func (e *SliceExpr) walkExprChildren(visit func(Expr) bool) bool {
+	if !walkExpr(e.Target, visit) {
+		return false
+	}
+	if !walkExpr(e.Start, visit) {
+		return false
+	}
+	return walkExpr(e.End, visit)
+}
+
+func (e *SliceExpr) rewriteExprChildren(rewrite func(Expr) Expr) {
+	e.Target = RewriteExpr(e.Target, rewrite)
+	e.Start = RewriteExpr(e.Start, rewrite)
+	e.End = RewriteExpr(e.End, rewrite)
+}
+
 func (e *MatchExpr) walkExprChildren(visit func(Expr) bool) bool {
 	if !walkExpr(e.Subject, visit) {
 		return false
