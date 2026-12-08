@@ -43,6 +43,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <pthread.h>
 #include <curl/curl.h>
 #endif
 #ifdef BAZIC_SQLITE
@@ -482,7 +483,7 @@ static void append_str(char **buf, size_t *cap, size_t *len, const char *s);
 static Result_string_Error err_string(const char *msg) {
 	Result_string_Error r;
 	r.is_ok = false;
-	r.value = bazic_strdup("");
+	r.value = bazic_arc_strdup("");
 	r.err = bazic_error(msg ? msg : "error");
 	return r;
 }
@@ -6331,4 +6332,1727 @@ char *__bazic_str_slice(const char *s, int64_t start, int64_t end) {
 	}
 	out[n] = '\0';
 	return out;
+}
+
+
+/* =========================================================================
+ * Phase 4 Standard Library Native Runtime:
+ *   1. Concurrency (Mutex, Thread-safe Channel, OS Threads)
+ *   2. Raw TCP & UDP Networking
+ *   3. Subprocess Execution
+ *   4. Linear-Time Thompson NFA Regular Expressions
+ *   5. RFC 1952 / RFC 1951 GZIP Compress & Decompress
+ * ========================================================================= */
+
+/* ---- 1. Concurrency (Mutex, Channel, Thread) ---- */
+
+#ifdef _WIN32
+typedef CRITICAL_SECTION bazic_os_mutex_t;
+typedef CONDITION_VARIABLE bazic_os_cond_t;
+typedef HANDLE bazic_os_thread_t;
+static void bazic_os_mutex_init(bazic_os_mutex_t *m) { InitializeCriticalSection(m); }
+static void bazic_os_mutex_lock(bazic_os_mutex_t *m) { EnterCriticalSection(m); }
+static void bazic_os_mutex_unlock(bazic_os_mutex_t *m) { LeaveCriticalSection(m); }
+static void bazic_os_mutex_destroy(bazic_os_mutex_t *m) { DeleteCriticalSection(m); }
+static void bazic_os_cond_init(bazic_os_cond_t *c) { InitializeConditionVariable(c); }
+static void bazic_os_cond_wait(bazic_os_cond_t *c, bazic_os_mutex_t *m) { SleepConditionVariableCS(c, m, INFINITE); }
+static void bazic_os_cond_signal(bazic_os_cond_t *c) { WakeConditionVariable(c); }
+static void bazic_os_cond_broadcast(bazic_os_cond_t *c) { WakeAllConditionVariable(c); }
+static void bazic_os_cond_destroy(bazic_os_cond_t *c) { (void)c; }
+#else
+typedef pthread_mutex_t bazic_os_mutex_t;
+typedef pthread_cond_t bazic_os_cond_t;
+typedef pthread_t bazic_os_thread_t;
+static void bazic_os_mutex_init(bazic_os_mutex_t *m) { pthread_mutex_init(m, NULL); }
+static void bazic_os_mutex_lock(bazic_os_mutex_t *m) { pthread_mutex_lock(m); }
+static void bazic_os_mutex_unlock(bazic_os_mutex_t *m) { pthread_mutex_unlock(m); }
+static void bazic_os_mutex_destroy(bazic_os_mutex_t *m) { pthread_mutex_destroy(m); }
+static void bazic_os_cond_init(bazic_os_cond_t *c) { pthread_cond_init(c, NULL); }
+static void bazic_os_cond_wait(bazic_os_cond_t *c, bazic_os_mutex_t *m) { pthread_cond_wait(c, m); }
+static void bazic_os_cond_signal(bazic_os_cond_t *c) { pthread_cond_signal(c); }
+static void bazic_os_cond_broadcast(bazic_os_cond_t *c) { pthread_cond_broadcast(c); }
+static void bazic_os_cond_destroy(bazic_os_cond_t *c) { pthread_cond_destroy(c); }
+#endif
+
+static volatile long bazic_sync_inited = 0;
+static bazic_os_mutex_t bazic_sync_table_mu;
+
+static void bazic_sync_ensure_init(void) {
+#ifdef _WIN32
+	if (InterlockedCompareExchange(&bazic_sync_inited, 1, 0) == 0) {
+		bazic_os_mutex_init(&bazic_sync_table_mu);
+		InterlockedExchange(&bazic_sync_inited, 2);
+	} else {
+		while (bazic_sync_inited != 2) { Sleep(0); }
+	}
+#else
+	if (__sync_bool_compare_and_swap(&bazic_sync_inited, 0, 1)) {
+		bazic_os_mutex_init(&bazic_sync_table_mu);
+		__sync_lock_test_and_set(&bazic_sync_inited, 2);
+	} else {
+		while (__sync_fetch_and_add(&bazic_sync_inited, 0) != 2) {}
+	}
+#endif
+}
+
+typedef struct {
+	int64_t id;
+	bazic_os_mutex_t mu;
+	bool active;
+} BazicMutexSlot;
+
+static BazicMutexSlot **bazic_mutex_slots = NULL;
+static size_t bazic_mutex_cap = 0;
+static int64_t bazic_sync_next_id = 0;
+
+int64_t __std_mutex_new(void) {
+	bazic_sync_ensure_init();
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	int64_t id = ++bazic_sync_next_id;
+	size_t idx = (size_t)id;
+	if (idx >= bazic_mutex_cap) {
+		size_t new_cap = bazic_mutex_cap == 0 ? 64 : bazic_mutex_cap * 2;
+		while (new_cap <= idx) new_cap *= 2;
+		bazic_mutex_slots = (BazicMutexSlot **)realloc(bazic_mutex_slots, new_cap * sizeof(BazicMutexSlot *));
+		memset(bazic_mutex_slots + bazic_mutex_cap, 0, (new_cap - bazic_mutex_cap) * sizeof(BazicMutexSlot *));
+		bazic_mutex_cap = new_cap;
+	}
+	BazicMutexSlot *slot = (BazicMutexSlot *)calloc(1, sizeof(BazicMutexSlot));
+	slot->id = id;
+	slot->active = true;
+	bazic_os_mutex_init(&slot->mu);
+	bazic_mutex_slots[idx] = slot;
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+	return id;
+}
+
+static BazicMutexSlot *bazic_mutex_get(int64_t id) {
+	if (id <= 0) return NULL;
+	bazic_sync_ensure_init();
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	BazicMutexSlot *slot = ((size_t)id < bazic_mutex_cap) ? bazic_mutex_slots[id] : NULL;
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+	return (slot && slot->active) ? slot : NULL;
+}
+
+void __std_mutex_lock(int64_t id) {
+	BazicMutexSlot *slot = bazic_mutex_get(id);
+	if (slot) bazic_os_mutex_lock(&slot->mu);
+}
+
+void __std_mutex_unlock(int64_t id) {
+	BazicMutexSlot *slot = bazic_mutex_get(id);
+	if (slot) bazic_os_mutex_unlock(&slot->mu);
+}
+
+void __std_mutex_free(int64_t id) {
+	if (id <= 0) return;
+	bazic_sync_ensure_init();
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	if ((size_t)id < bazic_mutex_cap && bazic_mutex_slots[id]) {
+		BazicMutexSlot *slot = bazic_mutex_slots[id];
+		bazic_mutex_slots[id] = NULL;
+		bazic_os_mutex_unlock(&bazic_sync_table_mu);
+		bazic_os_mutex_destroy(&slot->mu);
+		free(slot);
+		return;
+	}
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+}
+
+/* Thread-safe bounded/unbounded channel */
+typedef struct {
+	bazic_os_mutex_t mu;
+	bazic_os_cond_t not_empty;
+	bazic_os_cond_t not_full;
+	char **buf;
+	size_t cap;
+	size_t head;
+	size_t tail;
+	size_t count;
+	bool closed;
+	bool unbuffered;
+	char *handoff;
+	bool has_handoff;
+	bool handoff_taken;
+	bazic_os_cond_t handoff_done;
+} BazicChanSlot;
+
+static BazicChanSlot **bazic_chan_slots = NULL;
+static size_t bazic_chan_cap = 0;
+
+int64_t __std_chan_new(int64_t capacity) {
+	bazic_sync_ensure_init();
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	int64_t id = ++bazic_sync_next_id;
+	size_t idx = (size_t)id;
+	if (idx >= bazic_chan_cap) {
+		size_t new_cap = bazic_chan_cap == 0 ? 64 : bazic_chan_cap * 2;
+		while (new_cap <= idx) new_cap *= 2;
+		bazic_chan_slots = (BazicChanSlot **)realloc(bazic_chan_slots, new_cap * sizeof(BazicChanSlot *));
+		memset(bazic_chan_slots + bazic_chan_cap, 0, (new_cap - bazic_chan_cap) * sizeof(BazicChanSlot *));
+		bazic_chan_cap = new_cap;
+	}
+	BazicChanSlot *ch = (BazicChanSlot *)calloc(1, sizeof(BazicChanSlot));
+	bazic_os_mutex_init(&ch->mu);
+	bazic_os_cond_init(&ch->not_empty);
+	bazic_os_cond_init(&ch->not_full);
+	bazic_os_cond_init(&ch->handoff_done);
+	if (capacity <= 0) {
+		ch->unbuffered = true;
+		ch->cap = 1;
+		ch->buf = (char **)calloc(1, sizeof(char *));
+	} else {
+		ch->cap = (size_t)capacity;
+		ch->buf = (char **)calloc(ch->cap, sizeof(char *));
+	}
+	bazic_chan_slots[idx] = ch;
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+	return id;
+}
+
+static BazicChanSlot *bazic_chan_get(int64_t id) {
+	if (id <= 0) return NULL;
+	bazic_sync_ensure_init();
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	BazicChanSlot *ch = ((size_t)id < bazic_chan_cap) ? bazic_chan_slots[id] : NULL;
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+	return ch;
+}
+
+bool __std_chan_send(int64_t id, char *msg) {
+	BazicChanSlot *ch = bazic_chan_get(id);
+	if (!ch) return false;
+	char *copy = bazic_strdup(msg ? msg : "");
+	bazic_os_mutex_lock(&ch->mu);
+	while (ch->count == ch->cap && !ch->closed) {
+		bazic_os_cond_wait(&ch->not_full, &ch->mu);
+	}
+	if (ch->closed) {
+		bazic_os_mutex_unlock(&ch->mu);
+		free(copy);
+		return false;
+	}
+	ch->buf[ch->tail] = copy;
+	ch->tail = (ch->tail + 1) % ch->cap;
+	ch->count++;
+	bazic_os_cond_signal(&ch->not_empty);
+	if (ch->unbuffered) {
+		while (ch->count > 0 && !ch->closed) {
+			bazic_os_cond_wait(&ch->not_full, &ch->mu);
+		}
+	}
+	bazic_os_mutex_unlock(&ch->mu);
+	return true;
+}
+
+Result_string_Error __std_chan_recv(int64_t id) {
+	BazicChanSlot *ch = bazic_chan_get(id);
+	if (!ch) return err_string("invalid channel");
+	bazic_os_mutex_lock(&ch->mu);
+	while (ch->count == 0 && !ch->closed) {
+		bazic_os_cond_wait(&ch->not_empty, &ch->mu);
+	}
+	if (ch->count == 0 && ch->closed) {
+		bazic_os_mutex_unlock(&ch->mu);
+		return err_string("channel closed");
+	}
+	char *item = ch->buf[ch->head];
+	ch->buf[ch->head] = NULL;
+	ch->head = (ch->head + 1) % ch->cap;
+	ch->count--;
+	bazic_os_cond_signal(&ch->not_full);
+	bazic_os_mutex_unlock(&ch->mu);
+	return ok_string_owned(item);
+}
+
+void __std_chan_close(int64_t id) {
+	BazicChanSlot *ch = bazic_chan_get(id);
+	if (!ch) return;
+	bazic_os_mutex_lock(&ch->mu);
+	ch->closed = true;
+	bazic_os_cond_broadcast(&ch->not_empty);
+	bazic_os_cond_broadcast(&ch->not_full);
+	bazic_os_mutex_unlock(&ch->mu);
+}
+
+/* OS Threads with ARC-retained closure environments */
+typedef struct {
+	void (*fn)(void *);
+	void *env;
+} BazicThreadTask;
+
+typedef struct {
+	bazic_os_thread_t handle;
+	bool valid;
+} BazicThreadSlot;
+
+static BazicThreadSlot **bazic_thread_slots = NULL;
+static size_t bazic_thread_cap = 0;
+
+#ifdef _WIN32
+static DWORD WINAPI bazic_thread_entry(LPVOID arg) {
+	BazicThreadTask *task = (BazicThreadTask *)arg;
+	if (task) {
+		if (task->fn) {
+			task->fn(task->env);
+		}
+		if (task->env) {
+			__bazic_rc_release(task->env);
+		}
+		free(task);
+	}
+	return 0;
+}
+#else
+static void *bazic_thread_entry(void *arg) {
+	BazicThreadTask *task = (BazicThreadTask *)arg;
+	if (task) {
+		if (task->fn) {
+			task->fn(task->env);
+		}
+		if (task->env) {
+			__bazic_rc_release(task->env);
+		}
+		free(task);
+	}
+	return NULL;
+}
+#endif
+
+int64_t __std_thread_spawn(void (*fn)(void *), void *env) {
+	bazic_sync_ensure_init();
+	BazicThreadTask *task = (BazicThreadTask *)calloc(1, sizeof(BazicThreadTask));
+	if (!task) return 0;
+	task->fn = fn;
+	task->env = env;
+	if (env) {
+		__bazic_rc_retain(env);
+	}
+	BazicThreadSlot *slot = (BazicThreadSlot *)calloc(1, sizeof(BazicThreadSlot));
+	if (!slot) {
+		if (env) __bazic_rc_release(env);
+		free(task);
+		return 0;
+	}
+#ifdef _WIN32
+	slot->handle = CreateThread(NULL, 0, bazic_thread_entry, task, 0, NULL);
+	if (!slot->handle) {
+		if (env) __bazic_rc_release(env);
+		free(task);
+		free(slot);
+		return 0;
+	}
+#else
+	if (pthread_create(&slot->handle, NULL, bazic_thread_entry, task) != 0) {
+		if (env) __bazic_rc_release(env);
+		free(task);
+		free(slot);
+		return 0;
+	}
+#endif
+	slot->valid = true;
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	int64_t id = ++bazic_sync_next_id;
+	size_t idx = (size_t)id;
+	if (idx >= bazic_thread_cap) {
+		size_t new_cap = bazic_thread_cap == 0 ? 64 : bazic_thread_cap * 2;
+		while (new_cap <= idx) new_cap *= 2;
+		bazic_thread_slots = (BazicThreadSlot **)realloc(bazic_thread_slots, new_cap * sizeof(BazicThreadSlot *));
+		memset(bazic_thread_slots + bazic_thread_cap, 0, (new_cap - bazic_thread_cap) * sizeof(BazicThreadSlot *));
+		bazic_thread_cap = new_cap;
+	}
+	bazic_thread_slots[idx] = slot;
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+	return id;
+}
+
+bool __std_thread_join(int64_t id) {
+	if (id <= 0) return false;
+	bazic_sync_ensure_init();
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	BazicThreadSlot *slot = ((size_t)id < bazic_thread_cap) ? bazic_thread_slots[id] : NULL;
+	if (slot) bazic_thread_slots[id] = NULL;
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+	if (!slot || !slot->valid) {
+		free(slot);
+		return false;
+	}
+#ifdef _WIN32
+	WaitForSingleObject(slot->handle, INFINITE);
+	CloseHandle(slot->handle);
+#else
+	pthread_join(slot->handle, NULL);
+#endif
+	free(slot);
+	return true;
+}
+
+/* ---- 2. Raw TCP & UDP Networking ---- */
+
+#ifdef _WIN32
+typedef SOCKET bazic_sock_t;
+#define BAZIC_INVALID_SOCK INVALID_SOCKET
+static void bazic_sock_close_raw(bazic_sock_t s) { closesocket(s); }
+static void bazic_net_ensure_wsa(void) {
+	static volatile long wsa_done = 0;
+	if (InterlockedCompareExchange(&wsa_done, 1, 0) == 0) {
+		WSADATA wsa;
+		WSAStartup(MAKEWORD(2, 2), &wsa);
+		InterlockedExchange(&wsa_done, 2);
+	} else {
+		while (wsa_done != 2) { Sleep(0); }
+	}
+}
+#else
+typedef int bazic_sock_t;
+#define BAZIC_INVALID_SOCK (-1)
+static void bazic_sock_close_raw(bazic_sock_t s) { close(s); }
+static void bazic_net_ensure_wsa(void) {}
+#endif
+
+typedef struct {
+	bazic_sock_t sock;
+	int kind; /* 1=tcp_listener, 2=tcp_conn, 3=udp */
+} BazicNetSlot;
+
+static BazicNetSlot **bazic_net_slots = NULL;
+static size_t bazic_net_cap = 0;
+
+static int64_t bazic_net_store(bazic_sock_t s, int kind) {
+	bazic_sync_ensure_init();
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	int64_t id = ++bazic_sync_next_id;
+	size_t idx = (size_t)id;
+	if (idx >= bazic_net_cap) {
+		size_t new_cap = bazic_net_cap == 0 ? 64 : bazic_net_cap * 2;
+		while (new_cap <= idx) new_cap *= 2;
+		bazic_net_slots = (BazicNetSlot **)realloc(bazic_net_slots, new_cap * sizeof(BazicNetSlot *));
+		memset(bazic_net_slots + bazic_net_cap, 0, (new_cap - bazic_net_cap) * sizeof(BazicNetSlot *));
+		bazic_net_cap = new_cap;
+	}
+	BazicNetSlot *slot = (BazicNetSlot *)calloc(1, sizeof(BazicNetSlot));
+	slot->sock = s;
+	slot->kind = kind;
+	bazic_net_slots[idx] = slot;
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+	return id;
+}
+
+static bazic_sock_t bazic_net_lookup(int64_t id, int expected_kind) {
+	if (id <= 0) return BAZIC_INVALID_SOCK;
+	bazic_sync_ensure_init();
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	BazicNetSlot *slot = ((size_t)id < bazic_net_cap) ? bazic_net_slots[id] : NULL;
+	bazic_sock_t s = (slot && (expected_kind == 0 || slot->kind == expected_kind)) ? slot->sock : BAZIC_INVALID_SOCK;
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+	return s;
+}
+
+static void bazic_net_close_id(int64_t id) {
+	if (id <= 0) return;
+	bazic_sync_ensure_init();
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	BazicNetSlot *slot = ((size_t)id < bazic_net_cap) ? bazic_net_slots[id] : NULL;
+	if (slot) bazic_net_slots[id] = NULL;
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+	if (slot) {
+		if (slot->sock != BAZIC_INVALID_SOCK) {
+			bazic_sock_close_raw(slot->sock);
+		}
+		free(slot);
+	}
+}
+
+static bool bazic_parse_host_port(const char *addr, char *host, size_t host_sz, char *port, size_t port_sz) {
+	if (!addr || !*addr) return false;
+	const char *colon = strrchr(addr, ':');
+	if (!colon) return false;
+	size_t hlen = (size_t)(colon - addr);
+	const char *hstart = addr;
+	if (hlen >= 2 && addr[0] == '[' && addr[hlen - 1] == ']') {
+		hstart = addr + 1;
+		hlen -= 2;
+	}
+	if (hlen == 0) {
+		snprintf(host, host_sz, "0.0.0.0");
+	} else {
+		if (hlen >= host_sz) hlen = host_sz - 1;
+		memcpy(host, hstart, hlen);
+		host[hlen] = '\0';
+	}
+	snprintf(port, port_sz, "%s", colon + 1);
+	return port[0] != '\0';
+}
+
+static void bazic_format_sockaddr(const struct sockaddr *sa, char *out, size_t out_sz) {
+	if (sa->sa_family == AF_INET) {
+		const struct sockaddr_in *sin = (const struct sockaddr_in *)sa;
+		uint32_t ip = ntohl(sin->sin_addr.s_addr);
+		unsigned p = (unsigned)ntohs(sin->sin_port);
+		snprintf(out, out_sz, "%u.%u.%u.%u:%u",
+			(ip >> 24) & 255, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255, p);
+	} else if (sa->sa_family == AF_INET6) {
+		const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)sa;
+		char ipbuf[INET6_ADDRSTRLEN] = "::";
+		inet_ntop(AF_INET6, (void *)&sin6->sin6_addr, ipbuf, sizeof(ipbuf));
+		snprintf(out, out_sz, "[%s]:%u", ipbuf, (unsigned)ntohs(sin6->sin6_port));
+	} else {
+		snprintf(out, out_sz, "0.0.0.0:0");
+	}
+}
+
+Result_int_Error __std_tcp_listen(char *addr) {
+	bazic_net_ensure_wsa();
+	char host[256], port[32];
+	if (!bazic_parse_host_port(addr, host, sizeof(host), port, sizeof(port))) {
+		return err_int("tcp_listen: invalid address");
+	}
+	struct addrinfo hints, *res = NULL;
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_STREAM;
+	hints.ai_flags = AI_PASSIVE;
+	if (getaddrinfo(host, port, &hints, &res) != 0 || !res) {
+		return err_int("tcp_listen: failed to resolve address");
+	}
+	bazic_sock_t s = BAZIC_INVALID_SOCK;
+	for (struct addrinfo *p = res; p; p = p->ai_next) {
+		s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+		if (s == BAZIC_INVALID_SOCK) continue;
+		int yes = 1;
+		setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&yes, sizeof(yes));
+		if (bind(s, p->ai_addr, (int)p->ai_addrlen) == 0 && listen(s, 128) == 0) {
+			break;
+		}
+		bazic_sock_close_raw(s);
+		s = BAZIC_INVALID_SOCK;
+	}
+	freeaddrinfo(res);
+	if (s == BAZIC_INVALID_SOCK) {
+		return err_int("tcp_listen: bind/listen failed");
+	}
+	return ok_int(bazic_net_store(s, 1));
+}
+
+Result_string_Error __std_tcp_local_addr(int64_t id) {
+	bazic_sock_t s = bazic_net_lookup(id, 1);
+	if (s == BAZIC_INVALID_SOCK) return err_string("invalid listener");
+	struct sockaddr_storage ss;
+	socklen_t slen = (socklen_t)sizeof(ss);
+	if (getsockname(s, (struct sockaddr *)&ss, &slen) != 0) {
+		return err_string("getsockname failed");
+	}
+	char buf[128];
+	bazic_format_sockaddr((struct sockaddr *)&ss, buf, sizeof(buf));
+	return ok_string(buf);
+}
+
+Result_int_Error __std_tcp_accept(int64_t id) {
+	bazic_sock_t s = bazic_net_lookup(id, 1);
+	if (s == BAZIC_INVALID_SOCK) return err_int("invalid listener");
+	struct sockaddr_storage ss;
+	socklen_t slen = (socklen_t)sizeof(ss);
+	bazic_sock_t c = accept(s, (struct sockaddr *)&ss, &slen);
+	if (c == BAZIC_INVALID_SOCK) return err_int("accept failed");
+	return ok_int(bazic_net_store(c, 2));
+}
+
+Result_int_Error __std_tcp_connect(char *addr) {
+	bazic_net_ensure_wsa();
+	char host[256], port[32];
+	if (!bazic_parse_host_port(addr, host, sizeof(host), port, sizeof(port))) {
+		return err_int("tcp_connect: invalid address");
+	}
+	struct addrinfo hints, *res = NULL;
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_STREAM;
+	if (getaddrinfo(host, port, &hints, &res) != 0 || !res) {
+		return err_int("tcp_connect: resolve failed");
+	}
+	bazic_sock_t s = BAZIC_INVALID_SOCK;
+	for (struct addrinfo *p = res; p; p = p->ai_next) {
+		s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+		if (s == BAZIC_INVALID_SOCK) continue;
+		if (connect(s, p->ai_addr, (int)p->ai_addrlen) == 0) {
+			break;
+		}
+		bazic_sock_close_raw(s);
+		s = BAZIC_INVALID_SOCK;
+	}
+	freeaddrinfo(res);
+	if (s == BAZIC_INVALID_SOCK) {
+		return err_int("tcp_connect: connect failed");
+	}
+	return ok_int(bazic_net_store(s, 2));
+}
+
+Result_int_Error __std_tcp_write(int64_t id, char *data) {
+	bazic_sock_t s = bazic_net_lookup(id, 2);
+	if (s == BAZIC_INVALID_SOCK) return err_int("invalid connection");
+	const char *p = data ? data : "";
+	size_t total = strlen(p);
+	size_t sent = 0;
+	while (sent < total) {
+		int n = (int)send(s, p + sent, (int)(total - sent), 0);
+		if (n <= 0) return err_int("tcp_write failed");
+		sent += (size_t)n;
+	}
+	return ok_int((int64_t)sent);
+}
+
+Result_string_Error __std_tcp_read(int64_t id, int64_t max_bytes) {
+	bazic_sock_t s = bazic_net_lookup(id, 2);
+	if (s == BAZIC_INVALID_SOCK) return err_string("invalid connection");
+	if (max_bytes <= 0) max_bytes = 4096;
+	char *buf = (char *)__bazic_rc_alloc_raw(max_bytes + 1, BAZIC_ARC_STRING);
+	int n = (int)recv(s, buf, (int)max_bytes, 0);
+	if (n < 0) {
+		__bazic_rc_release(buf);
+		return err_string("tcp_read failed");
+	}
+	buf[n] = '\0';
+	Result_string_Error r;
+	r.is_ok = true;
+	r.value = buf;
+	r.err = bazic_error("");
+	return r;
+}
+
+void __std_tcp_close(int64_t id) {
+	bazic_net_close_id(id);
+}
+
+Result_int_Error __std_udp_bind(char *addr) {
+	bazic_net_ensure_wsa();
+	char host[256], port[32];
+	if (!bazic_parse_host_port(addr, host, sizeof(host), port, sizeof(port))) {
+		return err_int("udp_bind: invalid address");
+	}
+	struct addrinfo hints, *res = NULL;
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_DGRAM;
+	hints.ai_flags = AI_PASSIVE;
+	if (getaddrinfo(host, port, &hints, &res) != 0 || !res) {
+		return err_int("udp_bind: resolve failed");
+	}
+	bazic_sock_t s = BAZIC_INVALID_SOCK;
+	for (struct addrinfo *p = res; p; p = p->ai_next) {
+		s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+		if (s == BAZIC_INVALID_SOCK) continue;
+		if (bind(s, p->ai_addr, (int)p->ai_addrlen) == 0) {
+			break;
+		}
+		bazic_sock_close_raw(s);
+		s = BAZIC_INVALID_SOCK;
+	}
+	freeaddrinfo(res);
+	if (s == BAZIC_INVALID_SOCK) return err_int("udp_bind: bind failed");
+	return ok_int(bazic_net_store(s, 3));
+}
+
+Result_string_Error __std_udp_local_addr(int64_t id) {
+	bazic_sock_t s = bazic_net_lookup(id, 3);
+	if (s == BAZIC_INVALID_SOCK) return err_string("invalid udp socket");
+	struct sockaddr_storage ss;
+	socklen_t slen = (socklen_t)sizeof(ss);
+	if (getsockname(s, (struct sockaddr *)&ss, &slen) != 0) {
+		return err_string("getsockname failed");
+	}
+	char buf[128];
+	bazic_format_sockaddr((struct sockaddr *)&ss, buf, sizeof(buf));
+	return ok_string(buf);
+}
+
+Result_int_Error __std_udp_send_to(int64_t id, char *addr, char *data) {
+	bazic_sock_t s = bazic_net_lookup(id, 3);
+	if (s == BAZIC_INVALID_SOCK) return err_int("invalid udp socket");
+	char host[256], port[32];
+	if (!bazic_parse_host_port(addr, host, sizeof(host), port, sizeof(port))) {
+		return err_int("udp_send_to: invalid address");
+	}
+	struct addrinfo hints, *res = NULL;
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_DGRAM;
+	if (getaddrinfo(host, port, &hints, &res) != 0 || !res) {
+		return err_int("udp_send_to: resolve failed");
+	}
+	const char *p = data ? data : "";
+	int n = (int)sendto(s, p, (int)strlen(p), 0, res->ai_addr, (int)res->ai_addrlen);
+	freeaddrinfo(res);
+	if (n < 0) return err_int("udp_send_to failed");
+	return ok_int((int64_t)n);
+}
+
+Result_string_Error __std_udp_recv_from(int64_t id, int64_t max_bytes) {
+	bazic_sock_t s = bazic_net_lookup(id, 3);
+	if (s == BAZIC_INVALID_SOCK) return err_string("invalid udp socket");
+	if (max_bytes <= 0) max_bytes = 4096;
+	char *buf = (char *)malloc((size_t)max_bytes + 1);
+	if (!buf) return err_string("oom");
+	struct sockaddr_storage ss;
+	socklen_t slen = (socklen_t)sizeof(ss);
+	int n = (int)recvfrom(s, buf, (int)max_bytes, 0, (struct sockaddr *)&ss, &slen);
+	if (n < 0) {
+		free(buf);
+		return err_string("udp_recv_from failed");
+	}
+	buf[n] = '\0';
+	char remote[128];
+	bazic_format_sockaddr((struct sockaddr *)&ss, remote, sizeof(remote));
+	size_t rlen = strlen(remote);
+	char *out = (char *)__bazic_rc_alloc_raw((int64_t)(rlen + 1 + (size_t)n + 1), BAZIC_ARC_STRING);
+	memcpy(out, remote, rlen);
+	out[rlen] = '\n';
+	if (n > 0) memcpy(out + rlen + 1, buf, (size_t)n);
+	out[rlen + 1 + (size_t)n] = '\0';
+	free(buf);
+	Result_string_Error r;
+	r.is_ok = true;
+	r.value = out;
+	r.err = bazic_error("");
+	return r;
+}
+
+void __std_udp_close(int64_t id) {
+	bazic_net_close_id(id);
+}
+
+/* ---- 3. Subprocess Execution ---- */
+
+#ifdef _WIN32
+typedef struct {
+	HANDLE hRead;
+	char *buf;
+	size_t len;
+	size_t cap;
+} BazicPipeReader;
+
+static DWORD WINAPI bazic_win_pipe_reader_thread(LPVOID arg) {
+	BazicPipeReader *r = (BazicPipeReader *)arg;
+	char chunk[4096];
+	DWORD n = 0;
+	while (ReadFile(r->hRead, chunk, sizeof(chunk), &n, NULL) && n > 0) {
+		if (r->len + n + 1 > r->cap) {
+			size_t ncap = r->cap == 0 ? 4096 : r->cap * 2;
+			while (ncap < r->len + n + 1) ncap *= 2;
+			r->buf = (char *)realloc(r->buf, ncap);
+			r->cap = ncap;
+		}
+		memcpy(r->buf + r->len, chunk, n);
+		r->len += n;
+	}
+	if (!r->buf) {
+		r->buf = bazic_strdup("");
+		r->cap = 1;
+	} else {
+		r->buf[r->len] = '\0';
+	}
+	return 0;
+}
+
+static void bazic_win_append_arg(char **dst, size_t *cap, size_t *len, const char *arg) {
+	bool need_quote = (*arg == '\0');
+	for (const char *p = arg; *p; p++) {
+		if (*p == ' ' || *p == '\t' || *p == '"') { need_quote = true; break; }
+	}
+	if (*len > 0) append_str(dst, cap, len, " ");
+	if (!need_quote) {
+		append_str(dst, cap, len, arg);
+		return;
+	}
+	append_str(dst, cap, len, "\"");
+	size_t bs = 0;
+	for (const char *p = arg; *p; p++) {
+		if (*p == '\\') {
+			bs++;
+		} else if (*p == '"') {
+			for (size_t i = 0; i < bs * 2 + 1; i++) append_str(dst, cap, len, "\\");
+			append_str(dst, cap, len, "\"");
+			bs = 0;
+		} else {
+			for (size_t i = 0; i < bs; i++) append_str(dst, cap, len, "\\");
+			bs = 0;
+			char ch[2] = { *p, '\0' };
+			append_str(dst, cap, len, ch);
+		}
+	}
+	for (size_t i = 0; i < bs * 2; i++) append_str(dst, cap, len, "\\");
+	append_str(dst, cap, len, "\"");
+}
+
+Result_string_Error __std_proc_exec(char *command, char *args_nl) {
+	if (!command || !*command) return err_string("proc_exec: empty command");
+	char *cmdline = NULL;
+	size_t cmdcap = 0, cmdlen = 0;
+	bazic_win_append_arg(&cmdline, &cmdcap, &cmdlen, command);
+	if (args_nl && *args_nl) {
+		const char *p = args_nl;
+		while (true) {
+			const char *nl = strchr(p, '\n');
+			size_t alen = nl ? (size_t)(nl - p) : strlen(p);
+			char *arg = (char *)malloc(alen + 1);
+			memcpy(arg, p, alen);
+			arg[alen] = '\0';
+			bazic_win_append_arg(&cmdline, &cmdcap, &cmdlen, arg);
+			free(arg);
+			if (!nl) break;
+			p = nl + 1;
+		}
+	}
+	SECURITY_ATTRIBUTES sa;
+	memset(&sa, 0, sizeof(sa));
+	sa.nLength = sizeof(sa);
+	sa.bInheritHandle = TRUE;
+	HANDLE outRd = NULL, outWr = NULL, errRd = NULL, errWr = NULL;
+	if (!CreatePipe(&outRd, &outWr, &sa, 0) || !CreatePipe(&errRd, &errWr, &sa, 0)) {
+		free(cmdline);
+		if (outRd) CloseHandle(outRd);
+		if (outWr) CloseHandle(outWr);
+		if (errRd) CloseHandle(errRd);
+		if (errWr) CloseHandle(errWr);
+		return err_string("proc_exec: CreatePipe failed");
+	}
+	SetHandleInformation(outRd, HANDLE_FLAG_INHERIT, 0);
+	SetHandleInformation(errRd, HANDLE_FLAG_INHERIT, 0);
+
+	STARTUPINFOA si;
+	PROCESS_INFORMATION pi;
+	memset(&si, 0, sizeof(si));
+	memset(&pi, 0, sizeof(pi));
+	si.cb = sizeof(si);
+	si.dwFlags = STARTF_USESTDHANDLES;
+	si.hStdOutput = outWr;
+	si.hStdError = errWr;
+	si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+
+	BOOL ok = CreateProcessA(NULL, cmdline, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+	CloseHandle(outWr);
+	CloseHandle(errWr);
+	free(cmdline);
+	if (!ok) {
+		CloseHandle(outRd);
+		CloseHandle(errRd);
+		return err_string("proc_exec: CreateProcess failed");
+	}
+
+	BazicPipeReader outReader = { outRd, NULL, 0, 0 };
+	BazicPipeReader errReader = { errRd, NULL, 0, 0 };
+	HANDLE errThread = CreateThread(NULL, 0, bazic_win_pipe_reader_thread, &errReader, 0, NULL);
+	bazic_win_pipe_reader_thread(&outReader);
+	if (errThread) {
+		WaitForSingleObject(errThread, INFINITE);
+		CloseHandle(errThread);
+	}
+	WaitForSingleObject(pi.hProcess, INFINITE);
+	DWORD exitCode = 0;
+	GetExitCodeProcess(pi.hProcess, &exitCode);
+	CloseHandle(pi.hProcess);
+	CloseHandle(pi.hThread);
+	CloseHandle(outRd);
+	CloseHandle(errRd);
+
+	char hdr[64];
+	snprintf(hdr, sizeof(hdr), "%d\n%zu\n", (int)exitCode, outReader.len);
+	size_t hlen = strlen(hdr);
+	size_t total = hlen + outReader.len + errReader.len;
+	char *packed = (char *)__bazic_rc_alloc_raw((int64_t)(total + 1), BAZIC_ARC_STRING);
+	memcpy(packed, hdr, hlen);
+	if (outReader.len > 0) memcpy(packed + hlen, outReader.buf, outReader.len);
+	if (errReader.len > 0) memcpy(packed + hlen + outReader.len, errReader.buf, errReader.len);
+	packed[total] = '\0';
+	free(outReader.buf);
+	free(errReader.buf);
+	Result_string_Error r;
+	r.is_ok = true;
+	r.value = packed;
+	r.err = bazic_error("");
+	return r;
+}
+#else
+static char *bazic_posix_read_fd(int fd, size_t *out_len) {
+	size_t cap = 4096, len = 0;
+	char *buf = (char *)malloc(cap);
+	char chunk[4096];
+	ssize_t n;
+	while ((n = read(fd, chunk, sizeof(chunk))) > 0) {
+		if (len + (size_t)n + 1 > cap) {
+			while (cap < len + (size_t)n + 1) cap *= 2;
+			buf = (char *)realloc(buf, cap);
+		}
+		memcpy(buf + len, chunk, (size_t)n);
+		len += (size_t)n;
+	}
+	buf[len] = '\0';
+	*out_len = len;
+	return buf;
+}
+
+Result_string_Error __std_proc_exec(char *command, char *args_nl) {
+	if (!command || !*command) return err_string("proc_exec: empty command");
+	size_t argc = 1;
+	if (args_nl && *args_nl) {
+		argc++;
+		for (const char *p = args_nl; *p; p++) if (*p == '\n') argc++;
+	}
+	char **argv = (char **)calloc(argc + 1, sizeof(char *));
+	argv[0] = bazic_strdup(command);
+	size_t ai = 1;
+	if (args_nl && *args_nl) {
+		const char *p = args_nl;
+		while (true) {
+			const char *nl = strchr(p, '\n');
+			size_t alen = nl ? (size_t)(nl - p) : strlen(p);
+			argv[ai] = (char *)malloc(alen + 1);
+			memcpy(argv[ai], p, alen);
+			argv[ai][alen] = '\0';
+			ai++;
+			if (!nl) break;
+			p = nl + 1;
+		}
+	}
+	int outp[2], errp[2];
+	if (pipe(outp) != 0 || pipe(errp) != 0) {
+		for (size_t i = 0; i < ai; i++) free(argv[i]);
+		free(argv);
+		return err_string("proc_exec: pipe failed");
+	}
+	pid_t pid = fork();
+	if (pid < 0) {
+		close(outp[0]); close(outp[1]); close(errp[0]); close(errp[1]);
+		for (size_t i = 0; i < ai; i++) free(argv[i]);
+		free(argv);
+		return err_string("proc_exec: fork failed");
+	}
+	if (pid == 0) {
+		dup2(outp[1], STDOUT_FILENO);
+		dup2(errp[1], STDERR_FILENO);
+		close(outp[0]); close(outp[1]); close(errp[0]); close(errp[1]);
+		execvp(argv[0], argv);
+		_exit(127);
+	}
+	close(outp[1]);
+	close(errp[1]);
+	for (size_t i = 0; i < ai; i++) free(argv[i]);
+	free(argv);
+	size_t out_len = 0, err_len = 0;
+	char *out_buf = bazic_posix_read_fd(outp[0], &out_len);
+	char *err_buf = bazic_posix_read_fd(errp[0], &err_len);
+	close(outp[0]);
+	close(errp[0]);
+	int status = 0;
+	waitpid(pid, &status, 0);
+	int exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+	char hdr[64];
+	snprintf(hdr, sizeof(hdr), "%d\n%zu\n", exitCode, out_len);
+	size_t hlen = strlen(hdr);
+	size_t total = hlen + out_len + err_len;
+	char *packed = (char *)__bazic_rc_alloc_raw((int64_t)(total + 1), BAZIC_ARC_STRING);
+	memcpy(packed, hdr, hlen);
+	if (out_len > 0) memcpy(packed + hlen, out_buf, out_len);
+	if (err_len > 0) memcpy(packed + hlen + out_len, err_buf, err_len);
+	packed[total] = '\0';
+	free(out_buf);
+	free(err_buf);
+	Result_string_Error r;
+	r.is_ok = true;
+	r.value = packed;
+	r.err = bazic_error("");
+	return r;
+}
+#endif
+
+/* ---- 4. Linear-Time Thompson NFA Regex Engine ---- */
+
+enum {
+	BRE_MATCH = 256,
+	BRE_SPLIT = 257,
+	BRE_ANY   = 258,
+	BRE_BOL   = 259,
+	BRE_EOL   = 260,
+	BRE_CLASS = 261
+};
+
+typedef struct {
+	int op;
+	uint8_t cls[32]; /* 256-bit char class bitmap */
+	int out1;
+	int out2;
+} BazicReNode;
+
+typedef struct {
+	BazicReNode *nodes;
+	int count;
+	int cap;
+	int start;
+	const char *err;
+} BazicReProg;
+
+typedef struct {
+	const char *src;
+	size_t pos;
+	BazicReProg *prog;
+} BazicReParser;
+
+typedef struct {
+	int start;
+	int *out_list;
+	int out_count;
+	int out_cap;
+} BazicReFrag;
+
+static int bre_add_node(BazicReProg *p, int op, int out1, int out2) {
+	if (p->count >= p->cap) {
+		p->cap = p->cap == 0 ? 64 : p->cap * 2;
+		p->nodes = (BazicReNode *)realloc(p->nodes, (size_t)p->cap * sizeof(BazicReNode));
+	}
+	int idx = p->count++;
+	memset(&p->nodes[idx], 0, sizeof(BazicReNode));
+	p->nodes[idx].op = op;
+	p->nodes[idx].out1 = out1;
+	p->nodes[idx].out2 = out2;
+	return idx;
+}
+
+static void bre_cls_set(uint8_t cls[32], unsigned char c) {
+	cls[c >> 3] |= (uint8_t)(1u << (c & 7));
+}
+
+static bool bre_cls_test(const uint8_t cls[32], unsigned char c) {
+	return (cls[c >> 3] & (uint8_t)(1u << (c & 7))) != 0;
+}
+
+static void bre_cls_fill_escape(uint8_t cls[32], char esc) {
+	bool negate = (esc == 'D' || esc == 'W' || esc == 'S');
+	char lower = (char)tolower((unsigned char)esc);
+	for (int c = 0; c < 256; c++) {
+		bool m = false;
+		if (lower == 'd') m = (c >= '0' && c <= '9');
+		else if (lower == 'w') m = ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_');
+		else if (lower == 's') m = (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v');
+		if (negate) m = !m;
+		if (m) bre_cls_set(cls, (unsigned char)c);
+	}
+}
+
+static BazicReFrag bre_frag_new(int start, int out_ref) {
+	BazicReFrag f;
+	f.start = start;
+	f.out_cap = 4;
+	f.out_list = (int *)malloc((size_t)f.out_cap * sizeof(int));
+	f.out_count = 0;
+	if (out_ref >= 0) f.out_list[f.out_count++] = out_ref;
+	return f;
+}
+
+static void bre_frag_append(BazicReFrag *dst, BazicReFrag *src) {
+	for (int i = 0; i < src->out_count; i++) {
+		if (dst->out_count >= dst->out_cap) {
+			dst->out_cap *= 2;
+			dst->out_list = (int *)realloc(dst->out_list, (size_t)dst->out_cap * sizeof(int));
+		}
+		dst->out_list[dst->out_count++] = src->out_list[i];
+	}
+	free(src->out_list);
+	src->out_list = NULL;
+	src->out_count = 0;
+}
+
+/* Encode out_ref as (node_idx * 2 + field), where field 0=out1, 1=out2 */
+static void bre_patch(BazicReProg *p, BazicReFrag *f, int target) {
+	for (int i = 0; i < f->out_count; i++) {
+		int ref = f->out_list[i];
+		int idx = ref >> 1;
+		if ((ref & 1) == 0) p->nodes[idx].out1 = target;
+		else p->nodes[idx].out2 = target;
+	}
+	free(f->out_list);
+	f->out_list = NULL;
+	f->out_count = 0;
+}
+
+static BazicReFrag bre_parse_alt(BazicReParser *ps);
+
+static BazicReFrag bre_parse_atom(BazicReParser *ps) {
+	char c = ps->src[ps->pos];
+	if (c == '(') {
+		ps->pos++;
+		BazicReFrag inner = bre_parse_alt(ps);
+		if (ps->prog->err) return inner;
+		if (ps->src[ps->pos] != ')') {
+			free(inner.out_list);
+			ps->prog->err = "unclosed '(' in regex";
+			return bre_frag_new(-1, -1);
+		}
+		ps->pos++;
+		return inner;
+	}
+	if (c == '[') {
+		ps->pos++;
+		bool neg = false;
+		if (ps->src[ps->pos] == '^') { neg = true; ps->pos++; }
+		int idx = bre_add_node(ps->prog, BRE_CLASS, -1, -1);
+		uint8_t *cls = ps->prog->nodes[idx].cls;
+		bool first = true;
+		while (ps->src[ps->pos] && (first || ps->src[ps->pos] != ']')) {
+			first = false;
+			unsigned char ch = (unsigned char)ps->src[ps->pos++];
+			if (ch == '\\') {
+				if (!ps->src[ps->pos]) { ps->prog->err = "trailing backslash in class"; return bre_frag_new(-1, -1); }
+				char e = ps->src[ps->pos++];
+				if (e == 'd' || e == 'D' || e == 'w' || e == 'W' || e == 's' || e == 'S') {
+					bre_cls_fill_escape(cls, e);
+					continue;
+				}
+				if (e == 'n') ch = '\n';
+				else if (e == 't') ch = '\t';
+				else if (e == 'r') ch = '\r';
+				else ch = (unsigned char)e;
+			}
+			if (ps->src[ps->pos] == '-' && ps->src[ps->pos + 1] && ps->src[ps->pos + 1] != ']') {
+				ps->pos++;
+				unsigned char hi = (unsigned char)ps->src[ps->pos++];
+				if (hi == '\\' && ps->src[ps->pos]) hi = (unsigned char)ps->src[ps->pos++];
+				for (int v = ch; v <= hi; v++) bre_cls_set(cls, (unsigned char)v);
+			} else {
+				bre_cls_set(cls, ch);
+			}
+		}
+		if (ps->src[ps->pos] != ']') {
+			ps->prog->err = "unclosed '[' in regex";
+			return bre_frag_new(-1, -1);
+		}
+		ps->pos++;
+		if (neg) {
+			for (int i = 0; i < 32; i++) cls[i] = (uint8_t)~cls[i];
+		}
+		return bre_frag_new(idx, idx * 2);
+	}
+	if (c == '.') {
+		ps->pos++;
+		int idx = bre_add_node(ps->prog, BRE_ANY, -1, -1);
+		return bre_frag_new(idx, idx * 2);
+	}
+	if (c == '^') {
+		ps->pos++;
+		int idx = bre_add_node(ps->prog, BRE_BOL, -1, -1);
+		return bre_frag_new(idx, idx * 2);
+	}
+	if (c == '$') {
+		ps->pos++;
+		int idx = bre_add_node(ps->prog, BRE_EOL, -1, -1);
+		return bre_frag_new(idx, idx * 2);
+	}
+	if (c == '\\') {
+		ps->pos++;
+		if (!ps->src[ps->pos]) {
+			ps->prog->err = "trailing backslash in regex";
+			return bre_frag_new(-1, -1);
+		}
+		char e = ps->src[ps->pos++];
+		if (e == 'd' || e == 'D' || e == 'w' || e == 'W' || e == 's' || e == 'S') {
+			int idx = bre_add_node(ps->prog, BRE_CLASS, -1, -1);
+			bre_cls_fill_escape(ps->prog->nodes[idx].cls, e);
+			return bre_frag_new(idx, idx * 2);
+		}
+		unsigned char lit = (unsigned char)e;
+		if (e == 'n') lit = '\n';
+		else if (e == 't') lit = '\t';
+		else if (e == 'r') lit = '\r';
+		int idx = bre_add_node(ps->prog, (int)lit, -1, -1);
+		return bre_frag_new(idx, idx * 2);
+	}
+	if (c == '*' || c == '+' || c == '?') {
+		ps->prog->err = "quantifier with no atom";
+		return bre_frag_new(-1, -1);
+	}
+	ps->pos++;
+	int idx = bre_add_node(ps->prog, (unsigned char)c, -1, -1);
+	return bre_frag_new(idx, idx * 2);
+}
+
+static BazicReFrag bre_parse_quant(BazicReParser *ps) {
+	BazicReFrag f = bre_parse_atom(ps);
+	if (ps->prog->err) return f;
+	while (ps->src[ps->pos] == '*' || ps->src[ps->pos] == '+' || ps->src[ps->pos] == '?') {
+		char q = ps->src[ps->pos++];
+		if (q == '*') {
+			int s = bre_add_node(ps->prog, BRE_SPLIT, f.start, -1);
+			bre_patch(ps->prog, &f, s);
+			f = bre_frag_new(s, s * 2 + 1);
+		} else if (q == '+') {
+			int s = bre_add_node(ps->prog, BRE_SPLIT, f.start, -1);
+			bre_patch(ps->prog, &f, s);
+			f = bre_frag_new(f.start, s * 2 + 1);
+		} else { /* '?' */
+			int s = bre_add_node(ps->prog, BRE_SPLIT, f.start, -1);
+			BazicReFrag skip = bre_frag_new(s, s * 2 + 1);
+			bre_frag_append(&f, &skip);
+			f.start = s;
+		}
+	}
+	return f;
+}
+
+static BazicReFrag bre_parse_concat(BazicReParser *ps) {
+	bool has_any = false;
+	BazicReFrag acc = { -1, NULL, 0, 0 };
+	while (ps->src[ps->pos] && ps->src[ps->pos] != '|' && ps->src[ps->pos] != ')') {
+		BazicReFrag next = bre_parse_quant(ps);
+		if (ps->prog->err) { free(acc.out_list); return next; }
+		if (!has_any) {
+			acc = next;
+			has_any = true;
+		} else {
+			bre_patch(ps->prog, &acc, next.start);
+			acc.out_list = next.out_list;
+			acc.out_count = next.out_count;
+			acc.out_cap = next.out_cap;
+		}
+	}
+	if (!has_any) {
+		int s = bre_add_node(ps->prog, BRE_SPLIT, -1, -1);
+		/* Empty epsilon node: out1 points forward, out2 unused (-2) */
+		ps->prog->nodes[s].out2 = -2;
+		return bre_frag_new(s, s * 2);
+	}
+	return acc;
+}
+
+static BazicReFrag bre_parse_alt(BazicReParser *ps) {
+	BazicReFrag left = bre_parse_concat(ps);
+	if (ps->prog->err) return left;
+	while (ps->src[ps->pos] == '|') {
+		ps->pos++;
+		BazicReFrag right = bre_parse_concat(ps);
+		if (ps->prog->err) { free(left.out_list); return right; }
+		int s = bre_add_node(ps->prog, BRE_SPLIT, left.start, right.start);
+		bre_frag_append(&left, &right);
+		left.start = s;
+	}
+	return left;
+}
+
+static bool bre_compile(const char *pattern, BazicReProg *out) {
+	memset(out, 0, sizeof(*out));
+	BazicReParser ps = { pattern ? pattern : "", 0, out };
+	BazicReFrag f = bre_parse_alt(&ps);
+	if (out->err) { free(f.out_list); free(out->nodes); out->nodes = NULL; return false; }
+	if (ps.src[ps.pos] != '\0') {
+		free(f.out_list);
+		free(out->nodes);
+		out->nodes = NULL;
+		out->err = "unexpected ')' in regex";
+		return false;
+	}
+	int m = bre_add_node(out, BRE_MATCH, -1, -1);
+	bre_patch(out, &f, m);
+	out->start = f.start;
+	return true;
+}
+
+static void bre_add_state(const BazicReProg *p, int *list, int *cnt, int *seen, int gen, int s, size_t pos, size_t len) {
+	if (s < 0 || seen[s] == gen) return;
+	seen[s] = gen;
+	const BazicReNode *n = &p->nodes[s];
+	if (n->op == BRE_SPLIT) {
+		bre_add_state(p, list, cnt, seen, gen, n->out1, pos, len);
+		if (n->out2 >= 0) bre_add_state(p, list, cnt, seen, gen, n->out2, pos, len);
+		return;
+	}
+	if (n->op == BRE_BOL) {
+		if (pos == 0) bre_add_state(p, list, cnt, seen, gen, n->out1, pos, len);
+		return;
+	}
+	if (n->op == BRE_EOL) {
+		if (pos == len) bre_add_state(p, list, cnt, seen, gen, n->out1, pos, len);
+		return;
+	}
+	list[(*cnt)++] = s;
+}
+
+static bool bre_exec_at(const BazicReProg *p, const char *text, size_t len, size_t start_pos, size_t *out_end) {
+	int *cur = (int *)malloc((size_t)p->count * sizeof(int));
+	int *nxt = (int *)malloc((size_t)p->count * sizeof(int));
+	int *seen = (int *)calloc((size_t)p->count, sizeof(int));
+	int cur_cnt = 0, gen = 1;
+	bre_add_state(p, cur, &cur_cnt, seen, gen, p->start, start_pos, len);
+
+	bool matched = false;
+	size_t best_end = start_pos;
+	for (int i = 0; i < cur_cnt; i++) {
+		if (p->nodes[cur[i]].op == BRE_MATCH) { matched = true; best_end = start_pos; break; }
+	}
+
+	for (size_t pos = start_pos; pos < len && cur_cnt > 0; pos++) {
+		unsigned char ch = (unsigned char)text[pos];
+		int nxt_cnt = 0;
+		gen++;
+		for (int i = 0; i < cur_cnt; i++) {
+			const BazicReNode *n = &p->nodes[cur[i]];
+			bool ok = false;
+			if (n->op >= 0 && n->op < 256) ok = (ch == (unsigned char)n->op);
+			else if (n->op == BRE_ANY) ok = (ch != '\n');
+			else if (n->op == BRE_CLASS) ok = bre_cls_test(n->cls, ch);
+			if (ok) {
+				bre_add_state(p, nxt, &nxt_cnt, seen, gen, n->out1, pos + 1, len);
+			}
+		}
+		int *tmp = cur; cur = nxt; nxt = tmp;
+		cur_cnt = nxt_cnt;
+		for (int i = 0; i < cur_cnt; i++) {
+			if (p->nodes[cur[i]].op == BRE_MATCH) {
+				matched = true;
+				best_end = pos + 1;
+				break;
+			}
+		}
+	}
+	free(cur);
+	free(nxt);
+	free(seen);
+	if (matched && out_end) *out_end = best_end;
+	return matched;
+}
+
+static bool bre_search(const BazicReProg *p, const char *text, size_t len, size_t from, size_t *m_start, size_t *m_end) {
+	for (size_t i = from; i <= len; i++) {
+		size_t end = i;
+		if (bre_exec_at(p, text, len, i, &end)) {
+			*m_start = i;
+			*m_end = end;
+			return true;
+		}
+	}
+	return false;
+}
+
+Result_bool_Error __std_regex_match(char *pattern, char *text) {
+	BazicReProg prog;
+	if (!bre_compile(pattern, &prog)) return err_bool(prog.err ? prog.err : "invalid regex");
+	const char *t = text ? text : "";
+	size_t ms = 0, me = 0;
+	bool found = bre_search(&prog, t, strlen(t), 0, &ms, &me);
+	free(prog.nodes);
+	return ok_bool(found);
+}
+
+Result_string_Error __std_regex_find(char *pattern, char *text) {
+	BazicReProg prog;
+	if (!bre_compile(pattern, &prog)) return err_string(prog.err ? prog.err : "invalid regex");
+	const char *t = text ? text : "";
+	size_t ms = 0, me = 0;
+	bool found = bre_search(&prog, t, strlen(t), 0, &ms, &me);
+	free(prog.nodes);
+	if (!found) return ok_string("");
+	char *out = (char *)__bazic_rc_alloc_raw((int64_t)(me - ms + 1), BAZIC_ARC_STRING);
+	if (me > ms) memcpy(out, t + ms, me - ms);
+	out[me - ms] = '\0';
+	Result_string_Error r;
+	r.is_ok = true;
+	r.value = out;
+	r.err = bazic_error("");
+	return r;
+}
+
+Result_string_Error __std_regex_replace(char *pattern, char *text, char *repl) {
+	BazicReProg prog;
+	if (!bre_compile(pattern, &prog)) return err_string(prog.err ? prog.err : "invalid regex");
+	const char *t = text ? text : "";
+	const char *rep = repl ? repl : "";
+	size_t tlen = strlen(t), rlen = strlen(rep);
+	size_t cap = tlen + 64, len = 0;
+	char *out = (char *)malloc(cap);
+	size_t pos = 0;
+	while (pos <= tlen) {
+		size_t ms = 0, me = 0;
+		if (!bre_search(&prog, t, tlen, pos, &ms, &me)) {
+			size_t tail = tlen - pos;
+			if (len + tail + 1 > cap) { cap = len + tail + 64; out = (char *)realloc(out, cap); }
+			if (tail > 0) memcpy(out + len, t + pos, tail);
+			len += tail;
+			break;
+		}
+		size_t prefix = ms - pos;
+		if (len + prefix + rlen + 2 > cap) {
+			while (cap < len + prefix + rlen + 2) cap *= 2;
+			out = (char *)realloc(out, cap);
+		}
+		if (prefix > 0) { memcpy(out + len, t + pos, prefix); len += prefix; }
+		if (rlen > 0) { memcpy(out + len, rep, rlen); len += rlen; }
+		if (me == ms) {
+			if (me < tlen) {
+				out[len++] = t[me];
+				pos = me + 1;
+			} else {
+				break;
+			}
+		} else {
+			pos = me;
+		}
+	}
+	out[len] = '\0';
+	free(prog.nodes);
+	return ok_string_owned(out);
+}
+
+/* ---- 5. RFC 1952 / RFC 1951 GZIP Compress & Decompress ---- */
+
+static uint32_t bazic_crc32(const uint8_t *data, size_t len) {
+	uint32_t crc = 0xFFFFFFFFu;
+	for (size_t i = 0; i < len; i++) {
+		crc ^= data[i];
+		for (int b = 0; b < 8; b++) {
+			crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)(-(int32_t)(crc & 1u)));
+		}
+	}
+	return ~crc;
+}
+
+typedef struct {
+	uint8_t *buf;
+	size_t len;
+	size_t cap;
+	uint32_t bitbuf;
+	int bitcnt;
+} BazicBitWriter;
+
+static void bw_put_byte(BazicBitWriter *w, uint8_t b) {
+	if (w->len + 1 > w->cap) {
+		w->cap = w->cap == 0 ? 256 : w->cap * 2;
+		w->buf = (uint8_t *)realloc(w->buf, w->cap);
+	}
+	w->buf[w->len++] = b;
+}
+
+static void bw_put_bits(BazicBitWriter *w, uint32_t val, int nbits) {
+	w->bitbuf |= (val << w->bitcnt);
+	w->bitcnt += nbits;
+	while (w->bitcnt >= 8) {
+		bw_put_byte(w, (uint8_t)(w->bitbuf & 0xFF));
+		w->bitbuf >>= 8;
+		w->bitcnt -= 8;
+	}
+}
+
+static void bw_put_bits_rev(BazicBitWriter *w, uint32_t code, int nbits) {
+	uint32_t rev = 0;
+	for (int i = 0; i < nbits; i++) rev = (rev << 1) | ((code >> i) & 1u);
+	bw_put_bits(w, rev, nbits);
+}
+
+static void bw_flush(BazicBitWriter *w) {
+	if (w->bitcnt > 0) {
+		bw_put_byte(w, (uint8_t)(w->bitbuf & 0xFF));
+		w->bitbuf = 0;
+		w->bitcnt = 0;
+	}
+}
+
+static void bw_emit_fixed_lit(BazicBitWriter *w, int sym) {
+	if (sym <= 143) bw_put_bits_rev(w, (uint32_t)(0x30 + sym), 8);
+	else if (sym <= 255) bw_put_bits_rev(w, (uint32_t)(0x190 + (sym - 144)), 9);
+	else if (sym <= 279) bw_put_bits_rev(w, (uint32_t)(sym - 256), 7);
+	else bw_put_bits_rev(w, (uint32_t)(0xC0 + (sym - 280)), 8);
+}
+
+static const int bazic_len_base[29] = {
+	3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258
+};
+static const int bazic_len_extra[29] = {
+	0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0
+};
+static const int bazic_dist_base[30] = {
+	1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,
+	1025,1537,2049,3073,4097,6145,8193,12289,16385,24577
+};
+static const int bazic_dist_extra[30] = {
+	0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13
+};
+
+Result_string_Error __std_gzip_compress_b64(char *data) {
+	const uint8_t *in = (const uint8_t *)(data ? data : "");
+	size_t in_len = strlen((const char *)in);
+	BazicBitWriter bw = { NULL, 0, 0, 0, 0 };
+	/* RFC 1952 10-byte GZIP header */
+	const uint8_t hdr[10] = { 0x1f, 0x8b, 0x08, 0x00, 0,0,0,0, 0x00, 0xff };
+	for (int i = 0; i < 10; i++) bw_put_byte(&bw, hdr[i]);
+
+	/* Single final Fixed-Huffman deflate block (BFINAL=1, BTYPE=01) with LZ77 matching */
+	bw_put_bits(&bw, 1, 1);
+	bw_put_bits(&bw, 1, 2);
+
+	size_t pos = 0;
+	while (pos < in_len) {
+		size_t best_len = 0, best_dist = 0;
+		size_t win_start = pos > 32768 ? pos - 32768 : 0;
+		size_t max_len = in_len - pos;
+		if (max_len > 258) max_len = 258;
+		if (max_len >= 3) {
+			size_t probes = 0;
+			for (size_t j = pos; j > win_start && probes < 256; j--, probes++) {
+				size_t cand = j - 1;
+				if (in[cand] != in[pos] || in[cand + 1] != in[pos + 1] || in[cand + 2] != in[pos + 2]) continue;
+				size_t m = 3;
+				while (m < max_len && in[cand + m] == in[pos + m]) m++;
+				if (m > best_len) {
+					best_len = m;
+					best_dist = pos - cand;
+					if (best_len >= 64) break;
+				}
+			}
+		}
+		if (best_len >= 3) {
+			int lcode = 0;
+			for (int i = 28; i >= 0; i--) {
+				if ((int)best_len >= bazic_len_base[i]) { lcode = i; break; }
+			}
+			bw_emit_fixed_lit(&bw, 257 + lcode);
+			if (bazic_len_extra[lcode] > 0) {
+				bw_put_bits(&bw, (uint32_t)((int)best_len - bazic_len_base[lcode]), bazic_len_extra[lcode]);
+			}
+			int dcode = 0;
+			for (int i = 29; i >= 0; i--) {
+				if ((int)best_dist >= bazic_dist_base[i]) { dcode = i; break; }
+			}
+			bw_put_bits_rev(&bw, (uint32_t)dcode, 5);
+			if (bazic_dist_extra[dcode] > 0) {
+				bw_put_bits(&bw, (uint32_t)((int)best_dist - bazic_dist_base[dcode]), bazic_dist_extra[dcode]);
+			}
+			pos += best_len;
+		} else {
+			bw_emit_fixed_lit(&bw, in[pos]);
+			pos++;
+		}
+	}
+	bw_emit_fixed_lit(&bw, 256); /* EOB */
+	bw_flush(&bw);
+
+	/* RFC 1952 8-byte trailer: CRC32 + ISIZE (LE) */
+	uint32_t crc = bazic_crc32(in, in_len);
+	uint32_t isize = (uint32_t)(in_len & 0xFFFFFFFFu);
+	for (int i = 0; i < 4; i++) bw_put_byte(&bw, (uint8_t)((crc >> (i * 8)) & 0xFF));
+	for (int i = 0; i < 4; i++) bw_put_byte(&bw, (uint8_t)((isize >> (i * 8)) & 0xFF));
+
+	char *b64 = bazic_base64_encode_bytes_table(bw.buf, bw.len, bazic_b64_table, false);
+	free(bw.buf);
+	return ok_string_owned(b64);
+}
+
+typedef struct {
+	const uint8_t *in;
+	size_t len;
+	size_t pos;
+	uint32_t bitbuf;
+	int bitcnt;
+	bool err;
+} BazicBitReader;
+
+static uint32_t br_get_bits(BazicBitReader *r, int n) {
+	while (r->bitcnt < n) {
+		if (r->pos >= r->len) { r->err = true; return 0; }
+		r->bitbuf |= ((uint32_t)r->in[r->pos++]) << r->bitcnt;
+		r->bitcnt += 8;
+	}
+	uint32_t val = r->bitbuf & ((1u << n) - 1u);
+	r->bitbuf >>= n;
+	r->bitcnt -= n;
+	return val;
+}
+
+typedef struct {
+	int count[16];
+	int symbol[320];
+} BazicHuff;
+
+static void bh_build(BazicHuff *h, const int *lengths, int n) {
+	memset(h->count, 0, sizeof(h->count));
+	for (int i = 0; i < n; i++) if (lengths[i] > 0 && lengths[i] < 16) h->count[lengths[i]]++;
+	int offs[16];
+	offs[1] = 0;
+	for (int b = 1; b < 15; b++) offs[b + 1] = offs[b] + h->count[b];
+	for (int i = 0; i < n; i++) {
+		int l = lengths[i];
+		if (l > 0 && l < 16) h->symbol[offs[l]++] = i;
+	}
+}
+
+static int bh_decode(BazicBitReader *r, const BazicHuff *h) {
+	int code = 0, first = 0, index = 0;
+	for (int len = 1; len <= 15; len++) {
+		code |= (int)br_get_bits(r, 1);
+		if (r->err) return -1;
+		int cnt = h->count[len];
+		if (code - cnt < first) return h->symbol[index + (code - first)];
+		index += cnt;
+		first = (first + cnt) << 1;
+		code <<= 1;
+	}
+	r->err = true;
+	return -1;
+}
+
+static bool bazic_b64_decode_raw(const char *s, uint8_t **out_buf, size_t *out_len) {
+	if (!s) return false;
+	size_t len = strlen(s);
+	if (len == 0 || (len % 4) != 0) return false;
+	size_t pad = 0;
+	if (s[len - 1] == '=') pad++;
+	if (len >= 2 && s[len - 2] == '=') pad++;
+	size_t olen = (len / 4) * 3 - pad;
+	uint8_t *out = (uint8_t *)malloc(olen + 1);
+	if (!out) return false;
+	size_t o = 0;
+	for (size_t i = 0; i < len; i += 4) {
+		int v0 = b64_index(s[i]);
+		int v1 = b64_index(s[i + 1]);
+		int v2 = (s[i + 2] == '=') ? 0 : b64_index(s[i + 2]);
+		int v3 = (s[i + 3] == '=') ? 0 : b64_index(s[i + 3]);
+		if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) { free(out); return false; }
+		uint32_t t = ((uint32_t)v0 << 18) | ((uint32_t)v1 << 12) | ((uint32_t)v2 << 6) | (uint32_t)v3;
+		if (o < olen) out[o++] = (uint8_t)((t >> 16) & 0xFF);
+		if (o < olen) out[o++] = (uint8_t)((t >> 8) & 0xFF);
+		if (o < olen) out[o++] = (uint8_t)(t & 0xFF);
+	}
+	*out_buf = out;
+	*out_len = olen;
+	return true;
+}
+
+Result_string_Error __std_gzip_decompress_b64(char *b64) {
+	uint8_t *raw = NULL;
+	size_t raw_len = 0;
+	if (!bazic_b64_decode_raw(b64, &raw, &raw_len) || raw_len < 18) {
+		free(raw);
+		return err_string("gzip_decompress: invalid base64 or truncated stream");
+	}
+	if (raw[0] != 0x1f || raw[1] != 0x8b || raw[2] != 0x08) {
+		free(raw);
+		return err_string("gzip_decompress: invalid gzip header");
+	}
+	uint8_t flg = raw[3];
+	size_t pos = 10;
+	if (flg & 4) {
+		if (pos + 2 > raw_len) { free(raw); return err_string("gzip_decompress: bad FEXTRA"); }
+		uint16_t xlen = (uint16_t)(raw[pos] | (raw[pos + 1] << 8));
+		pos += 2 + xlen;
+	}
+	if (flg & 8) { while (pos < raw_len && raw[pos] != 0) pos++; pos++; }
+	if (flg & 16) { while (pos < raw_len && raw[pos] != 0) pos++; pos++; }
+	if (flg & 2) pos += 2;
+	if (pos + 8 > raw_len) { free(raw); return err_string("gzip_decompress: truncated header"); }
+
+	BazicBitReader br = { raw, raw_len - 8, pos, 0, 0, false };
+	size_t cap = 256, len = 0;
+	uint8_t *out = (uint8_t *)malloc(cap);
+
+	int bfinal = 0;
+	while (!bfinal && !br.err) {
+		bfinal = (int)br_get_bits(&br, 1);
+		int btype = (int)br_get_bits(&br, 2);
+		if (btype == 0) {
+			br.bitbuf = 0; br.bitcnt = 0;
+			if (br.pos + 4 > br.len) { br.err = true; break; }
+			uint16_t blen = (uint16_t)(br.in[br.pos] | (br.in[br.pos + 1] << 8));
+			br.pos += 4;
+			if (br.pos + blen > br.len) { br.err = true; break; }
+			if (len + blen + 1 > cap) { while (cap < len + blen + 1) cap *= 2; out = (uint8_t *)realloc(out, cap); }
+			memcpy(out + len, br.in + br.pos, blen);
+			len += blen;
+			br.pos += blen;
+		} else if (btype == 1 || btype == 2) {
+			BazicHuff litH, distH;
+			if (btype == 1) {
+				int ll[288], dl[32];
+				for (int i = 0; i <= 143; i++) ll[i] = 8;
+				for (int i = 144; i <= 255; i++) ll[i] = 9;
+				for (int i = 256; i <= 279; i++) ll[i] = 7;
+				for (int i = 280; i <= 287; i++) ll[i] = 8;
+				for (int i = 0; i < 32; i++) dl[i] = 5;
+				bh_build(&litH, ll, 288);
+				bh_build(&distH, dl, 32);
+			} else {
+				static const int order[19] = {16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15};
+				int hlit = (int)br_get_bits(&br, 5) + 257;
+				int hdist = (int)br_get_bits(&br, 5) + 1;
+				int hclen = (int)br_get_bits(&br, 4) + 4;
+				int cl[19];
+				memset(cl, 0, sizeof(cl));
+				for (int i = 0; i < hclen; i++) cl[order[i]] = (int)br_get_bits(&br, 3);
+				BazicHuff clH;
+				bh_build(&clH, cl, 19);
+				int lens[320];
+				memset(lens, 0, sizeof(lens));
+				int idx = 0, total = hlit + hdist;
+				while (idx < total && !br.err) {
+					int sym = bh_decode(&br, &clH);
+					if (sym < 0) break;
+					if (sym < 16) lens[idx++] = sym;
+					else if (sym == 16) {
+						int rep = (int)br_get_bits(&br, 2) + 3;
+						int prev = idx > 0 ? lens[idx - 1] : 0;
+						for (int k = 0; k < rep && idx < total; k++) lens[idx++] = prev;
+					} else if (sym == 17) {
+						int rep = (int)br_get_bits(&br, 3) + 3;
+						for (int k = 0; k < rep && idx < total; k++) lens[idx++] = 0;
+					} else {
+						int rep = (int)br_get_bits(&br, 7) + 11;
+						for (int k = 0; k < rep && idx < total; k++) lens[idx++] = 0;
+					}
+				}
+				bh_build(&litH, lens, hlit);
+				bh_build(&distH, lens + hlit, hdist);
+			}
+			while (!br.err) {
+				int sym = bh_decode(&br, &litH);
+				if (sym < 0) break;
+				if (sym < 256) {
+					if (len + 2 > cap) { cap *= 2; out = (uint8_t *)realloc(out, cap); }
+					out[len++] = (uint8_t)sym;
+				} else if (sym == 256) {
+					break;
+				} else if (sym <= 285) {
+					int li = sym - 257;
+					int mlen = bazic_len_base[li] + (int)br_get_bits(&br, bazic_len_extra[li]);
+					int ds = bh_decode(&br, &distH);
+					if (ds < 0 || ds >= 30) { br.err = true; break; }
+					int dist = bazic_dist_base[ds] + (int)br_get_bits(&br, bazic_dist_extra[ds]);
+					if (dist <= 0 || (size_t)dist > len) { br.err = true; break; }
+					if (len + (size_t)mlen + 1 > cap) {
+						while (cap < len + (size_t)mlen + 1) cap *= 2;
+						out = (uint8_t *)realloc(out, cap);
+					}
+					for (int k = 0; k < mlen; k++) {
+						out[len] = out[len - (size_t)dist];
+						len++;
+					}
+				} else {
+					br.err = true;
+					break;
+				}
+			}
+		} else {
+			br.err = true;
+			break;
+		}
+	}
+
+	uint32_t expect_crc = (uint32_t)raw[raw_len - 8] | ((uint32_t)raw[raw_len - 7] << 8) |
+		((uint32_t)raw[raw_len - 6] << 16) | ((uint32_t)raw[raw_len - 5] << 24);
+	uint32_t expect_size = (uint32_t)raw[raw_len - 4] | ((uint32_t)raw[raw_len - 3] << 8) |
+		((uint32_t)raw[raw_len - 2] << 16) | ((uint32_t)raw[raw_len - 1] << 24);
+	free(raw);
+	if (br.err) {
+		free(out);
+		return err_string("gzip_decompress: corrupt deflate stream");
+	}
+	if (bazic_crc32(out, len) != expect_crc || (uint32_t)(len & 0xFFFFFFFFu) != expect_size) {
+		free(out);
+		return err_string("gzip_decompress: CRC32 or length mismatch");
+	}
+	out[len] = '\0';
+	return ok_string_owned((char *)out);
 }

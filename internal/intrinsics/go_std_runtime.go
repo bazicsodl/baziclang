@@ -186,5 +186,6 @@ func GoStdRuntimeHelperCode() string {
 	b.WriteString("func __std_path_basename(path string) string { return filepath.Base(path) }\n")
 	b.WriteString("func __std_path_dirname(path string) string { return filepath.Dir(path) }\n")
 	b.WriteString("func __std_path_join(a string, b string) string { return filepath.Join(a, b) }\n\n")
+	b.WriteString(GoStdConcurrencyNetProcHelperCode())
 	return b.String()
 }

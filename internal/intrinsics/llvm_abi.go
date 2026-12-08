@@ -479,6 +479,9 @@ func MapLLVMAnyHeapCopyType(t ast.Type, isEnum func(string) bool, hasStruct func
 }
 
 func FormatLLVMIntrinsicDecl(fn FunctionSpec, mapType func(ast.Type) (string, bool), hasStruct func(string) bool) (string, bool) {
+	if fn.Name == "__std_thread_spawn" {
+		return "declare i64 @__std_thread_spawn(ptr, ptr)\n", true
+	}
 	params := make([]string, 0, len(fn.Params)+1)
 	if ClassifyLLVMCallConvention(fn.Name, fn.Ret, hasStruct) == LLVMCallSRet {
 		params = append(params, fmt.Sprintf("ptr sret(%%%s) align 8", fn.Ret))

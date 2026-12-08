@@ -23,6 +23,8 @@ const (
 	RuntimeFeatureGoHTTPServe       RuntimeFeature = "go_http_serve"
 	RuntimeFeatureGoSession         RuntimeFeature = "go_session"
 	RuntimeFeatureGoDB              RuntimeFeature = "go_db"
+	RuntimeFeatureGoRegex           RuntimeFeature = "go_regex"
+	RuntimeFeatureGoCompress        RuntimeFeature = "go_compress"
 	RuntimeFeatureGoImportHMAC      RuntimeFeature = "go_import_hmac"
 	RuntimeFeatureGoImportBcrypt    RuntimeFeature = "go_import_bcrypt"
 	RuntimeFeatureGoImportSync      RuntimeFeature = "go_import_sync"
@@ -51,6 +53,8 @@ type RuntimeCapabilityMeta struct {
 	NeedsHMAC         bool
 	NeedsHTTPServeApp bool
 	NeedsHeaderString bool
+	NeedsRegex        bool
+	NeedsCompress     bool
 }
 
 type RuntimeTypeMeta struct {
@@ -74,6 +78,8 @@ func OrderedRuntimeFeatures() []RuntimeFeature {
 		RuntimeFeatureGoHTTPServe,
 		RuntimeFeatureGoSession,
 		RuntimeFeatureGoDB,
+		RuntimeFeatureGoRegex,
+		RuntimeFeatureGoCompress,
 		RuntimeFeatureGoImportHMAC,
 		RuntimeFeatureGoImportBcrypt,
 		RuntimeFeatureGoImportSync,
@@ -125,6 +131,14 @@ func CollectRuntimeFeatureSurfaceMeta(caps RuntimeCapabilityMeta) RuntimeFeature
 			if caps.NeedsDB {
 				ordered = append(ordered, feature)
 			}
+		case RuntimeFeatureGoRegex:
+			if caps.NeedsRegex {
+				ordered = append(ordered, feature)
+			}
+		case RuntimeFeatureGoCompress:
+			if caps.NeedsCompress {
+				ordered = append(ordered, feature)
+			}
 		case RuntimeFeatureGoImportHMAC:
 			if caps.NeedsHMAC {
 				ordered = append(ordered, feature)
@@ -161,6 +175,8 @@ func CollectProgramRuntimeMeta(p *mir.Program) ProgramRuntimeMeta {
 	needsJWT := mir.ProgramUsesCall(p, intrinsics.IsJWTCall)
 	needsHMAC := mir.ProgramUsesCall(p, intrinsics.IsHMACCall) || needsJWT
 	needsHTTPServeApp := mir.ProgramUsesCall(p, intrinsics.IsHTTPServeAppCall) || hasHTTPHandlers
+	needsRegex := mir.ProgramUsesCall(p, intrinsics.IsRegexCall)
+	needsCompress := mir.ProgramUsesCall(p, intrinsics.IsCompressCall)
 	capabilities := RuntimeCapabilityMeta{
 		HasErrorType:      hasErrorType,
 		HasHTTPHandlers:   hasHTTPHandlers,
@@ -172,6 +188,8 @@ func CollectProgramRuntimeMeta(p *mir.Program) ProgramRuntimeMeta {
 		NeedsHMAC:         needsHMAC,
 		NeedsHTTPServeApp: needsHTTPServeApp,
 		NeedsHeaderString: hasHTTPResponse || hasHTTPHandlers,
+		NeedsRegex:        needsRegex,
+		NeedsCompress:     needsCompress,
 	}
 	return ProgramRuntimeMeta{
 		Capabilities: capabilities,

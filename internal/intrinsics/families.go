@@ -9,6 +9,8 @@ const (
 	CallFamilyHTTPServeApp CallFamily = "http_serve_app"
 	CallFamilyJWT          CallFamily = "jwt"
 	CallFamilySession      CallFamily = "session"
+	CallFamilyRegex        CallFamily = "regex"
+	CallFamilyCompress     CallFamily = "compress"
 )
 
 var callFamilyNames = map[CallFamily]map[string]struct{}{
@@ -35,6 +37,12 @@ var callFamilyNames = map[CallFamily]map[string]struct{}{
 	CallFamilySession: toNameSet(
 		"__std_session_init", "__std_session_put", "__std_session_get_user", "__std_session_delete",
 	),
+	CallFamilyRegex: toNameSet(
+		"__std_regex_match", "__std_regex_find", "__std_regex_replace",
+	),
+	CallFamilyCompress: toNameSet(
+		"__std_gzip_compress_b64", "__std_gzip_decompress_b64",
+	),
 }
 
 func IsBcryptCall(name string) bool       { return isCallFamily(CallFamilyBcrypt, name) }
@@ -43,6 +51,8 @@ func IsHMACCall(name string) bool         { return isCallFamily(CallFamilyHMAC, 
 func IsHTTPServeAppCall(name string) bool { return isCallFamily(CallFamilyHTTPServeApp, name) }
 func IsJWTCall(name string) bool          { return isCallFamily(CallFamilyJWT, name) }
 func IsSessionCall(name string) bool      { return isCallFamily(CallFamilySession, name) }
+func IsRegexCall(name string) bool        { return isCallFamily(CallFamilyRegex, name) }
+func IsCompressCall(name string) bool     { return isCallFamily(CallFamilyCompress, name) }
 
 func isCallFamily(family CallFamily, name string) bool {
 	names := callFamilyNames[family]

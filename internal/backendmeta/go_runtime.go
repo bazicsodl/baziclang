@@ -17,6 +17,8 @@ const (
 	GoRuntimeHelperHTTPServe  GoRuntimeHelperSection = "http_serve"
 	GoRuntimeHelperSession    GoRuntimeHelperSection = "session"
 	GoRuntimeHelperDB         GoRuntimeHelperSection = "db"
+	GoRuntimeHelperRegex      GoRuntimeHelperSection = "regex"
+	GoRuntimeHelperCompress   GoRuntimeHelperSection = "compress"
 )
 
 type GoRuntimeSurfaceMeta struct {
@@ -41,6 +43,8 @@ func OrderedGoRuntimeHelperSections() []GoRuntimeHelperSection {
 		GoRuntimeHelperHTTPServe,
 		GoRuntimeHelperSession,
 		GoRuntimeHelperDB,
+		GoRuntimeHelperRegex,
+		GoRuntimeHelperCompress,
 	}
 }
 

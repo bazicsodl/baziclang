@@ -1,0 +1,52 @@
+struct ProcessOutput {
+    exit_code: int
+    stdout: string
+    stderr: string
+}
+
+
+fn proc_exec_raw(command: string, args_nl: string): Result[string,Error] {
+    return __std_proc_exec(command, args_nl)
+}
+
+
+fn proc_find_nl(s: string, start: int): int {
+    let n = len(s)
+    let i = start
+    while i < n {
+        if s[i..(i + 1)] == "\n" {
+            return i
+        }
+        i += 1
+    }
+    return -1
+}
+
+
+fn proc_run(command: string, args: []string): Result[ProcessOutput,Error] {
+    let joined = ""
+    let i = 0
+    while i < len(args) {
+        if i > 0 {
+            joined = joined + "\n"
+        }
+        joined = joined + args[i]
+        i += 1
+    }
+    let raw = __std_proc_exec(command, joined)?
+    let nl1 = proc_find_nl(raw, 0)
+    if nl1 < 0 {
+        return Result[ProcessOutput,Error] { is_ok: false, value: ProcessOutput { exit_code: -1, stdout: "", stderr: "" }, err: Error { message: "proc_run: malformed output" } }
+    }
+    let nl2 = proc_find_nl(raw, nl1 + 1)
+    if nl2 < 0 {
+        return Result[ProcessOutput,Error] { is_ok: false, value: ProcessOutput { exit_code: -1, stdout: "", stderr: "" }, err: Error { message: "proc_run: malformed header" } }
+    }
+    let code = parse_int(raw[0..nl1])?
+    let out_len = parse_int(raw[(nl1 + 1)..nl2])?
+    let body_start = nl2 + 1
+    let body_split = body_start + out_len
+    let out_str = raw[body_start..body_split]
+    let err_str = raw[body_split..]
+    return Result[ProcessOutput,Error] { is_ok: true, value: ProcessOutput { exit_code: code, stdout: out_str, stderr: err_str }, err: Error { message: "" } }
+}

@@ -2356,6 +2356,44 @@ func (p llvmBinaryEmitPlan) emit() (string, string, ast.Type, bool) {
 	ctx := p.ctx
 	st := p.stmt
 	funcs := p.funcs
+	if st.Op == "&&" || st.Op == "||" {
+		lc, lv, lt, ok := emitExprMIRLLVM(ctx, st.Left, funcs)
+		if !ok || lt != ast.TypeBool {
+			return "", "", ast.TypeInvalid, false
+		}
+		rc, rv, rt, ok := emitExprMIRLLVM(ctx, st.Right, funcs)
+		if !ok || rt != ast.TypeBool {
+			return "", "", ast.TypeInvalid, false
+		}
+		lbool := ctx.ir.nextTmp()
+		rhsLbl := ctx.ir.nextLabel("sc_rhs")
+		shortLbl := ctx.ir.nextLabel("sc_short")
+		rhsDoneLbl := ctx.ir.nextLabel("sc_rhs_done")
+		joinLbl := ctx.ir.nextLabel("sc_join")
+		out := ctx.ir.nextTmp()
+		var b strings.Builder
+		b.WriteString(lc)
+		b.WriteString(fmt.Sprintf("  %s = icmp ne i8 %s, 0\n", lbool, lv))
+		if st.Op == "&&" {
+			b.WriteString(fmt.Sprintf("  br i1 %s, label %%%s, label %%%s\n", lbool, rhsLbl, shortLbl))
+		} else {
+			b.WriteString(fmt.Sprintf("  br i1 %s, label %%%s, label %%%s\n", lbool, shortLbl, rhsLbl))
+		}
+		b.WriteString(fmt.Sprintf("%s:\n", shortLbl))
+		b.WriteString(fmt.Sprintf("  br label %%%s\n", joinLbl))
+		b.WriteString(fmt.Sprintf("%s:\n", rhsLbl))
+		b.WriteString(rc)
+		b.WriteString(fmt.Sprintf("  br label %%%s\n", rhsDoneLbl))
+		b.WriteString(fmt.Sprintf("%s:\n", rhsDoneLbl))
+		b.WriteString(fmt.Sprintf("  br label %%%s\n", joinLbl))
+		b.WriteString(fmt.Sprintf("%s:\n", joinLbl))
+		shortVal := "0"
+		if st.Op == "||" {
+			shortVal = "1"
+		}
+		b.WriteString(fmt.Sprintf("  %s = phi i8 [ %s, %%%s ], [ %s, %%%s ]\n", out, shortVal, shortLbl, rv, rhsDoneLbl))
+		return b.String(), out, ast.TypeBool, true
+	}
 	lc, lv, lt, ok := emitExprMIRLLVM(ctx, st.Left, funcs)
 	if !ok {
 		return "", "", ast.TypeInvalid, false
@@ -2568,6 +2606,24 @@ func (p llvmCallEmitPlan) emit() (string, string, ast.Type, bool) {
 	}
 	if st.Func == "push" && len(st.Args) == 2 {
 		return emitArrayPushMIRLLVM(ctx, st.Args[0], st.Args[1], funcs)
+	}
+	if st.Func == "__std_thread_spawn" && len(st.Args) == 1 {
+		code, val, t, ok := emitExprMIRLLVM(ctx, st.Args[0], funcs)
+		if !ok || !baztypes.IsFunc(t) {
+			return "", "", ast.TypeInvalid, false
+		}
+		var b strings.Builder
+		b.WriteString(code)
+		fnPtr := ctx.ir.nextTmp()
+		envPtr := ctx.ir.nextTmp()
+		res := ctx.ir.nextTmp()
+		b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicClosure %s, 0\n", fnPtr, val))
+		b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicClosure %s, 1\n", envPtr, val))
+		b.WriteString(fmt.Sprintf("  %s = call i64 @__std_thread_spawn(ptr %s, ptr %s)\n", res, fnPtr, envPtr))
+		if isOwnedFreshExpr(st.Args[0]) {
+			emitARCReleaseValue(&b, ctx, t, val)
+		}
+		return b.String(), res, ast.TypeInt, true
 	}
 	if code, value, typ, ok := emitLoweredBuiltinExprMIR(ctx, st.Func, st.Args, funcs); ok {
 		return code, value, typ, true

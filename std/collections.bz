@@ -32,3 +32,147 @@ fn sb_len(sb: StringBuilder): int {
 fn sb_clear(sb: StringBuilder): StringBuilder {
     return StringBuilder { handle: __std_sb_clear(sb.handle) }
 }
+
+
+struct StringSet {
+    items: Map[string, bool]
+}
+
+
+fn str_set_new(): StringSet {
+    return StringSet { items: Map[string, bool] {} }
+}
+
+
+fn str_set_add(s: StringSet, v: string): void {
+    s.items[v] = true
+}
+
+
+fn str_set_has(s: StringSet, v: string): bool {
+    return has(s.items, v)
+}
+
+
+fn str_set_remove(s: StringSet, v: string): void {
+    delete(s.items, v)
+}
+
+
+fn str_set_len(s: StringSet): int {
+    return len(s.items)
+}
+
+
+fn str_set_values(s: StringSet): []string {
+    return keys(s.items)
+}
+
+
+struct IntSet {
+    items: Map[int, bool]
+}
+
+
+fn int_set_new(): IntSet {
+    return IntSet { items: Map[int, bool] {} }
+}
+
+
+fn int_set_add(s: IntSet, v: int): void {
+    s.items[v] = true
+}
+
+
+fn int_set_has(s: IntSet, v: int): bool {
+    return has(s.items, v)
+}
+
+
+fn int_set_remove(s: IntSet, v: int): void {
+    delete(s.items, v)
+}
+
+
+fn int_set_len(s: IntSet): int {
+    return len(s.items)
+}
+
+
+fn int_set_values(s: IntSet): []int {
+    return keys(s.items)
+}
+
+
+fn arr_map[T, U](arr: []T, f: fn(T): U): []U {
+    let out: []U = []
+    for item in arr {
+        out = push(out, f(item))
+    }
+    return out
+}
+
+
+fn arr_filter[T](arr: []T, pred: fn(T): bool): []T {
+    let out: []T = []
+    for item in arr {
+        if pred(item) {
+            out = push(out, item)
+        }
+    }
+    return out
+}
+
+
+fn arr_reduce[T, U](arr: []T, init: U, f: fn(U, T): U): U {
+    let acc = init
+    for item in arr {
+        acc = f(acc, item)
+    }
+    return acc
+}
+
+
+fn arr_reverse[T](arr: []T): []T {
+    let out: []T = []
+    let i = len(arr) - 1
+    while i >= 0 {
+        out = push(out, arr[i])
+        i -= 1
+    }
+    return out
+}
+
+
+fn arr_sort_by[T](arr: []T, cmp: fn(T, T): int): []T {
+    let out: []T = []
+    for item in arr {
+        out = push(out, item)
+    }
+    let n = len(out)
+    let i = 1
+    while i < n {
+        let key = out[i]
+        let j = i - 1
+        while j >= 0 && cmp(out[j], key) > 0 {
+            out[j + 1] = out[j]
+            j -= 1
+        }
+        out[j + 1] = key
+        i += 1
+    }
+    return out
+}
+
+
+fn arr_sort_ints(arr: []int): []int {
+    return arr_sort_by(arr, fn(a: int, b: int): int {
+        if a < b {
+            return -1
+        }
+        if a > b {
+            return 1
+        }
+        return 0
+    })
+}

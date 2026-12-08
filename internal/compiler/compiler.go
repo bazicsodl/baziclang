@@ -283,7 +283,7 @@ func buildLLVM(opts BuildOptions) error {
 	if runtime.GOOS == "windows" {
 		args = append(args, "-lwinhttp", "-lws2_32", "-lbcrypt")
 	} else {
-		args = append(args, "-lcurl")
+		args = append(args, "-lcurl", "-lpthread")
 	}
 	if sqliteEnabled {
 		args = append(args, "-lsqlite3")

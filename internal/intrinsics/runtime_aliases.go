@@ -43,6 +43,11 @@ var runtimeCallAliases = map[string]string{
 	"session_put":                      "__std_session_put",
 	"web_get_json":                     "__std_web_get_json",
 	"web_set_json":                     "__std_web_set_json",
+	"regex_match":                      "__std_regex_match",
+	"regex_find":                       "__std_regex_find",
+	"regex_replace":                    "__std_regex_replace",
+	"gzip_compress_base64":             "__std_gzip_compress_b64",
+	"gzip_decompress_base64":           "__std_gzip_decompress_b64",
 }
 
 func CanonicalRuntimeCallName(name string) string {

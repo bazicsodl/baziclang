@@ -1,0 +1,176 @@
+import "std"
+
+fn test_collections_sets(): bool {
+    let ss = str_set_new()
+    str_set_add(ss, "alpha")
+    str_set_add(ss, "beta")
+    str_set_add(ss, "alpha")
+    if str_set_len(ss) != 2 || !str_set_has(ss, "alpha") || str_set_has(ss, "gamma") {
+        return false
+    }
+    str_set_remove(ss, "alpha")
+    if str_set_len(ss) != 1 || str_set_has(ss, "alpha") {
+        return false
+    }
+    let vals = str_set_values(ss)
+    if len(vals) != 1 || vals[0] != "beta" {
+        return false
+    }
+
+    let iset = int_set_new()
+    int_set_add(iset, 10)
+    int_set_add(iset, 20)
+    int_set_add(iset, 10)
+    if int_set_len(iset) != 2 || !int_set_has(iset, 20) {
+        return false
+    }
+    int_set_remove(iset, 10)
+    return int_set_len(iset) == 1
+}
+
+fn test_collections_higher_order(): bool {
+    let nums = [5, 1, 4, 2, 3]
+    let doubled = arr_map(nums, fn(x: int): int { return x * 2 })
+    if len(doubled) != 5 || doubled[0] != 10 || doubled[4] != 6 {
+        return false
+    }
+    let evens = arr_filter(nums, fn(x: int): bool { return x % 2 == 0 })
+    if len(evens) != 2 || evens[0] != 4 || evens[1] != 2 {
+        return false
+    }
+    let sum = arr_reduce(nums, 0, fn(acc: int, x: int): int { return acc + x })
+    if sum != 15 {
+        return false
+    }
+    let rev = arr_reverse(nums)
+    if rev[0] != 3 || rev[4] != 5 {
+        return false
+    }
+    let sorted = arr_sort_ints(nums)
+    return sorted[0] == 1 && sorted[1] == 2 && sorted[2] == 3 && sorted[3] == 4 && sorted[4] == 5
+}
+
+fn test_sync_mutex_channel_thread(): bool {
+    let mu = mutex_new()
+    mutex_lock(mu)
+    mutex_unlock(mu)
+    mutex_free(mu)
+
+    let ch = chan_new(4)
+    if !chan_send(ch, "first") || !chan_send(ch, "second") {
+        return false
+    }
+    let r1 = chan_recv(ch)
+    if !r1.is_ok || r1.value != "first" {
+        return false
+    }
+    let r2 = chan_recv(ch)
+    if !r2.is_ok || r2.value != "second" {
+        return false
+    }
+
+    let t = thread_spawn(fn(): void {
+        let _ = chan_send(ch, "from_worker")
+        chan_close(ch)
+    })
+    let r3 = chan_recv(ch)
+    let r4 = chan_recv(ch)
+    let joined = thread_join(t)
+    return r3.is_ok && r3.value == "from_worker" && !r4.is_ok && joined
+}
+
+fn test_net_tcp_echo(): bool {
+    let ln_res = tcp_listen("127.0.0.1:0")
+    if !ln_res.is_ok {
+        return false
+    }
+    let ln = ln_res.value
+    let addr_res = tcp_local_addr(ln)
+    if !addr_res.is_ok {
+        tcp_close(ln)
+        return false
+    }
+    let addr = addr_res.value
+
+    let srv = thread_spawn(fn(): void {
+        let acc = tcp_accept(ln)
+        if acc.is_ok {
+            let c = acc.value
+            let req = tcp_read(c, 1024)
+            if req.is_ok {
+                let _ = tcp_write(c, "echo:" + req.value)
+            }
+            tcp_close(c)
+        }
+    })
+
+    let cli_res = tcp_connect(addr)
+    if !cli_res.is_ok {
+        tcp_close(ln)
+        let _ = thread_join(srv)
+        return false
+    }
+    let cli = cli_res.value
+    let wr = tcp_write(cli, "hello_tcp")
+    let rd = tcp_read(cli, 1024)
+    tcp_close(cli)
+    let joined = thread_join(srv)
+    tcp_close(ln)
+    return wr.is_ok && wr.value == 9 && rd.is_ok && rd.value == "echo:hello_tcp" && joined
+}
+
+fn test_net_udp_roundtrip(): bool {
+    let s1_res = udp_bind("127.0.0.1:0")
+    if !s1_res.is_ok {
+        return false
+    }
+    let s1 = s1_res.value
+    let a1_res = udp_local_addr(s1)
+    if !a1_res.is_ok {
+        udp_close(s1)
+        return false
+    }
+    let s2_res = udp_bind("127.0.0.1:0")
+    if !s2_res.is_ok {
+        udp_close(s1)
+        return false
+    }
+    let s2 = s2_res.value
+
+    let sent = udp_send_to(s2, a1_res.value, "ping_udp")
+    let got = udp_recv_from(s1, 1024)
+    udp_close(s2)
+    udp_close(s1)
+    return sent.is_ok && sent.value == 8 && got.is_ok && ends_with(got.value, "\nping_udp")
+}
+
+fn test_process_run(): bool {
+    let res = proc_run("go", ["version"])
+    return res.is_ok && res.value.exit_code == 0 && contains(res.value.stdout, "go version")
+}
+
+fn test_regex_suite(): bool {
+    let m1 = regex_match("^[a-z]+-[0-9]+$", "bazic-2026")
+    let m2 = regex_match("^[a-z]+-[0-9]+$", "bazic-abc")
+    let f1 = regex_find("\\d+", "port=8080 host=local")
+    let f2 = regex_find("(cat|dog)", "my dog runs")
+    let rep = regex_replace("\\d+", "a1b22c333", "#")
+    let bad = regex_match("[unclosed", "abc")
+    return m1.is_ok && m1.value && m2.is_ok && !m2.value && f1.is_ok && f1.value == "8080" && f2.is_ok && f2.value == "dog" && rep.is_ok && rep.value == "a#b#c#" && !bad.is_ok
+}
+
+fn test_gzip_compress_decompress(): bool {
+    let payload = repeat("Bazic-Lang compiled native runtime! ", 20)
+    let gz = gzip_compress_base64(payload)
+    if !gz.is_ok || len(gz.value) >= len(payload) {
+        return false
+    }
+    let back = gzip_decompress_base64(gz.value)
+    if !back.is_ok || back.value != payload {
+        return false
+    }
+    // Standard RFC 1952 gzip of "hello bazic" produced externally (verify RFC interop)
+    let std_gz = "H4sIAAAAAAAEAMtIzcnJV0hKrMpMBgAaTpWoCwAAAA=="
+    let dec = gzip_decompress_base64(std_gz)
+    return dec.is_ok && dec.value == "hello bazic"
+}

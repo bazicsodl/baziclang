@@ -1,0 +1,13 @@
+fn regex_match(pattern: string, text: string): Result[bool,Error] {
+    return __std_regex_match(pattern, text)
+}
+
+
+fn regex_find(pattern: string, text: string): Result[string,Error] {
+    return __std_regex_find(pattern, text)
+}
+
+
+fn regex_replace(pattern: string, text: string, repl: string): Result[string,Error] {
+    return __std_regex_replace(pattern, text, repl)
+}

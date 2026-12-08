@@ -65,6 +65,8 @@ var goRuntimeImportRules = []goRuntimeImportRule{
 	{feature: RuntimeFeatureGoDB, targetNot: "wasm", importValue: "_ \"github.com/go-sql-driver/mysql\""},
 	{feature: RuntimeFeatureGoDB, targetNot: "wasm", importValue: "_ \"github.com/lib/pq\""},
 	{feature: RuntimeFeatureGoDB, targetNot: "wasm", importValue: "_ \"modernc.org/sqlite\""},
+	{feature: RuntimeFeatureGoRegex, importValue: "\"regexp\""},
+	{feature: RuntimeFeatureGoCompress, importValue: "\"compress/gzip\""},
 }
 
 var goRuntimeHelperRules = []goRuntimeHelperRule{
@@ -76,6 +78,8 @@ var goRuntimeHelperRules = []goRuntimeHelperRule{
 	{feature: RuntimeFeatureGoHTTPServe, section: GoRuntimeHelperHTTPServe},
 	{feature: RuntimeFeatureGoSession, section: GoRuntimeHelperSession},
 	{feature: RuntimeFeatureGoDB, section: GoRuntimeHelperDB},
+	{feature: RuntimeFeatureGoRegex, section: GoRuntimeHelperRegex},
+	{feature: RuntimeFeatureGoCompress, section: GoRuntimeHelperCompress},
 }
 
 var goRuntimeHelperSnippetRules = []goRuntimeHelperSnippetRule{
@@ -125,6 +129,18 @@ var goRuntimeHelperSnippetRules = []goRuntimeHelperSnippetRule{
 		section: GoRuntimeHelperDB,
 		build: func(meta ProgramRuntimeMeta, target string) string {
 			return intrinsics.GoStdDBHelperCode()
+		},
+	},
+	{
+		section: GoRuntimeHelperRegex,
+		build: func(meta ProgramRuntimeMeta, target string) string {
+			return intrinsics.GoStdRegexHelperCode()
+		},
+	},
+	{
+		section: GoRuntimeHelperCompress,
+		build: func(meta ProgramRuntimeMeta, target string) string {
+			return intrinsics.GoStdCompressHelperCode()
 		},
 	},
 }

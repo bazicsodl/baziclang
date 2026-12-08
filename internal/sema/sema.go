@@ -1466,7 +1466,7 @@ func (c *Checker) checkCallExpr(name string, args []ast.Expr, sig FuncSig) (ast.
 		return ast.TypeInvalid, err
 	}
 	for _, tp := range sig.TypeParams {
-		if typeContainsParam(ret, tp) {
+		if _, bound := mapping[tp]; !bound && typeContainsParam(ret, tp) {
 			return ast.TypeInvalid, diag.New("type error", fmt.Sprintf("could not infer return type for generic function '%s'", name), source.Span{})
 		}
 	}

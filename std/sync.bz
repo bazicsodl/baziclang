@@ -1,0 +1,63 @@
+struct Mutex {
+    id: int
+}
+
+
+struct Channel {
+    id: int
+}
+
+
+struct Thread {
+    id: int
+}
+
+
+fn mutex_new(): Mutex {
+    return Mutex { id: __std_mutex_new() }
+}
+
+
+fn mutex_lock(m: Mutex): void {
+    __std_mutex_lock(m.id)
+}
+
+
+fn mutex_unlock(m: Mutex): void {
+    __std_mutex_unlock(m.id)
+}
+
+
+fn mutex_free(m: Mutex): void {
+    __std_mutex_free(m.id)
+}
+
+
+fn chan_new(capacity: int): Channel {
+    return Channel { id: __std_chan_new(capacity) }
+}
+
+
+fn chan_send(ch: Channel, msg: string): bool {
+    return __std_chan_send(ch.id, msg)
+}
+
+
+fn chan_recv(ch: Channel): Result[string,Error] {
+    return __std_chan_recv(ch.id)
+}
+
+
+fn chan_close(ch: Channel): void {
+    __std_chan_close(ch.id)
+}
+
+
+fn thread_spawn(task: fn(): void): Thread {
+    return Thread { id: __std_thread_spawn(task) }
+}
+
+
+fn thread_join(t: Thread): bool {
+    return __std_thread_join(t.id)
+}

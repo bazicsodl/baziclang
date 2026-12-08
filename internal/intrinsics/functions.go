@@ -115,6 +115,39 @@ func FunctionSpecs(typeAliases map[string]ast.Type) []FunctionSpec {
 		spec("__std_db_query_one_json_params_with", ast.Type("Result[string,Error]"), ast.TypeString, ast.TypeString, ast.TypeString, ast.TypeString),
 		spec("__std_db_exec_returning_id_params", ast.Type("Result[int,Error]"), ast.TypeString, ast.TypeString, ast.TypeString),
 		spec("__std_db_exec_returning_id_params_with", ast.Type("Result[int,Error]"), ast.TypeString, ast.TypeString, ast.TypeString, ast.TypeString),
+		// Concurrency (std/sync)
+		spec("__std_mutex_new", ast.TypeInt),
+		spec("__std_mutex_lock", ast.TypeVoid, ast.TypeInt),
+		spec("__std_mutex_unlock", ast.TypeVoid, ast.TypeInt),
+		spec("__std_mutex_free", ast.TypeVoid, ast.TypeInt),
+		spec("__std_chan_new", ast.TypeInt, ast.TypeInt),
+		spec("__std_chan_send", ast.TypeBool, ast.TypeInt, ast.TypeString),
+		spec("__std_chan_recv", ast.Type("Result[string,Error]"), ast.TypeInt),
+		spec("__std_chan_close", ast.TypeVoid, ast.TypeInt),
+		spec("__std_thread_spawn", ast.TypeInt, baztypes.Func(nil, ast.TypeVoid)),
+		spec("__std_thread_join", ast.TypeBool, ast.TypeInt),
+		// Raw TCP & UDP sockets (std/net)
+		spec("__std_tcp_listen", ast.Type("Result[int,Error]"), ast.TypeString),
+		spec("__std_tcp_local_addr", ast.Type("Result[string,Error]"), ast.TypeInt),
+		spec("__std_tcp_accept", ast.Type("Result[int,Error]"), ast.TypeInt),
+		spec("__std_tcp_connect", ast.Type("Result[int,Error]"), ast.TypeString),
+		spec("__std_tcp_write", ast.Type("Result[int,Error]"), ast.TypeInt, ast.TypeString),
+		spec("__std_tcp_read", ast.Type("Result[string,Error]"), ast.TypeInt, ast.TypeInt),
+		spec("__std_tcp_close", ast.TypeVoid, ast.TypeInt),
+		spec("__std_udp_bind", ast.Type("Result[int,Error]"), ast.TypeString),
+		spec("__std_udp_local_addr", ast.Type("Result[string,Error]"), ast.TypeInt),
+		spec("__std_udp_send_to", ast.Type("Result[int,Error]"), ast.TypeInt, ast.TypeString, ast.TypeString),
+		spec("__std_udp_recv_from", ast.Type("Result[string,Error]"), ast.TypeInt, ast.TypeInt),
+		spec("__std_udp_close", ast.TypeVoid, ast.TypeInt),
+		// Subprocess execution (std/process)
+		spec("__std_proc_exec", ast.Type("Result[string,Error]"), ast.TypeString, ast.TypeString),
+		// Regular expressions (std/regex)
+		spec("__std_regex_match", ast.Type("Result[bool,Error]"), ast.TypeString, ast.TypeString),
+		spec("__std_regex_find", ast.Type("Result[string,Error]"), ast.TypeString, ast.TypeString),
+		spec("__std_regex_replace", ast.Type("Result[string,Error]"), ast.TypeString, ast.TypeString, ast.TypeString),
+		// Compression (std/compress)
+		spec("__std_gzip_compress_b64", ast.Type("Result[string,Error]"), ast.TypeString),
+		spec("__std_gzip_decompress_b64", ast.Type("Result[string,Error]"), ast.TypeString),
 	}
 	out := make([]FunctionSpec, 0, len(raw))
 	for _, fn := range raw {

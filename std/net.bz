@@ -1,0 +1,58 @@
+fn tcp_listen(addr: string): Result[int,Error] {
+    return __std_tcp_listen(addr)
+}
+
+
+fn tcp_local_addr(listener: int): Result[string,Error] {
+    return __std_tcp_local_addr(listener)
+}
+
+
+fn tcp_accept(listener: int): Result[int,Error] {
+    return __std_tcp_accept(listener)
+}
+
+
+fn tcp_connect(addr: string): Result[int,Error] {
+    return __std_tcp_connect(addr)
+}
+
+
+fn tcp_write(conn: int, data: string): Result[int,Error] {
+    return __std_tcp_write(conn, data)
+}
+
+
+fn tcp_read(conn: int, max_bytes: int): Result[string,Error] {
+    return __std_tcp_read(conn, max_bytes)
+}
+
+
+fn tcp_close(id: int): void {
+    __std_tcp_close(id)
+}
+
+
+fn udp_bind(addr: string): Result[int,Error] {
+    return __std_udp_bind(addr)
+}
+
+
+fn udp_local_addr(sock: int): Result[string,Error] {
+    return __std_udp_local_addr(sock)
+}
+
+
+fn udp_send_to(sock: int, addr: string, data: string): Result[int,Error] {
+    return __std_udp_send_to(sock, addr, data)
+}
+
+
+fn udp_recv_from(sock: int, max_bytes: int): Result[string,Error] {
+    return __std_udp_recv_from(sock, max_bytes)
+}
+
+
+fn udp_close(sock: int): void {
+    __std_udp_close(sock)
+}
