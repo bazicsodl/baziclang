@@ -15,6 +15,7 @@ type monoCtx struct {
 	structs        map[string]*ast.StructDecl
 	funcs          map[string]*ast.FuncDecl
 	enums          map[string]map[string]bool
+	enumPayloads   map[string]map[string][]ast.Type
 	outDecls       []ast.Decl
 	emittedFuncs   map[string]bool
 	emittedStructs map[string]bool
@@ -28,6 +29,7 @@ func monomorphizeProgram(p *ast.Program) *ast.Program {
 		structs:        map[string]*ast.StructDecl{},
 		funcs:          map[string]*ast.FuncDecl{},
 		enums:          map[string]map[string]bool{},
+		enumPayloads:   map[string]map[string][]ast.Type{},
 		outDecls:       []ast.Decl{},
 		emittedFuncs:   map[string]bool{},
 		emittedStructs: map[string]bool{},
@@ -76,8 +78,14 @@ func (m *monoCtx) indexDecls() {
 				vars[v] = true
 			}
 			m.enums[decl.Name] = vars
+			if decl.HasPayloads() {
+				m.enumPayloads[decl.Name] = decl.VariantPayloads
+			}
 			if decl.InternalName != "" {
 				m.enums[decl.InternalName] = vars
+				if decl.HasPayloads() {
+					m.enumPayloads[decl.InternalName] = decl.VariantPayloads
+				}
 			}
 		}
 	}
@@ -86,7 +94,29 @@ func (m *monoCtx) indexDecls() {
 func (m *monoCtx) emitNonGenericDecls() {
 	for _, d := range m.prog.Decls {
 		switch decl := d.(type) {
-		case *ast.EnumDecl, *ast.InterfaceDecl, *ast.ImplDecl:
+		case *ast.EnumDecl:
+			if decl.HasPayloads() {
+				normPayloads := make(map[string][]ast.Type, len(decl.VariantPayloads))
+				for v, pts := range decl.VariantPayloads {
+					npts := make([]ast.Type, 0, len(pts))
+					for _, pt := range pts {
+						npts = append(npts, m.normalizeType(pt))
+					}
+					normPayloads[v] = npts
+				}
+				m.outDecls = append(m.outDecls, &ast.EnumDecl{
+					NodeInfo:        decl.NodeInfo,
+					Public:          decl.Public,
+					PackageID:       decl.PackageID,
+					Name:            decl.Name,
+					InternalName:    decl.InternalName,
+					Variants:        append([]string{}, decl.Variants...),
+					VariantPayloads: normPayloads,
+				})
+			} else {
+				m.outDecls = append(m.outDecls, d)
+			}
+		case *ast.InterfaceDecl, *ast.ImplDecl:
 			m.outDecls = append(m.outDecls, d)
 		case *ast.StructDecl:
 			if len(decl.TypeParams) == 0 {
@@ -267,15 +297,24 @@ func (m *monoCtx) rewriteStmt(s ast.Stmt, mapping map[string]ast.Type, env map[s
 	case *ast.MatchStmt:
 		subj, _ := m.rewriteExpr(st.Subject, mapping, env)
 		arms := make([]ast.MatchArm, 0, len(st.Arms))
+		payloads := m.enumPayloads[st.SubjectEnum]
 		for _, arm := range st.Arms {
+			armEnv := cloneEnv(env)
+			if pts := payloads[arm.Variant]; len(pts) > 0 {
+				for j, bName := range arm.Bindings {
+					if bName != "_" && j < len(pts) {
+						armEnv[bName] = pts[j]
+					}
+				}
+			}
 			var guard ast.Expr
 			if arm.Guard != nil {
-				guard, _ = m.rewriteExpr(arm.Guard, mapping, env)
+				guard, _ = m.rewriteExpr(arm.Guard, mapping, armEnv)
 			}
-			body := m.rewriteBlock(arm.Body, mapping, env)
-			arms = append(arms, ast.MatchArm{Range: arm.Range, Variant: arm.Variant, WildcardVariants: append([]string{}, arm.WildcardVariants...), Guard: guard, Body: body})
+			body := m.rewriteBlock(arm.Body, mapping, armEnv)
+			arms = append(arms, ast.MatchArm{Range: arm.Range, Variant: arm.Variant, Bindings: append([]string{}, arm.Bindings...), WildcardVariants: append([]string{}, arm.WildcardVariants...), Guard: guard, Body: body})
 		}
-		return &ast.MatchStmt{Subject: subj, Arms: arms}
+		return &ast.MatchStmt{Subject: subj, SubjectEnum: st.SubjectEnum, Arms: arms}
 	default:
 		return nil
 	}
@@ -302,6 +341,9 @@ func (m *monoCtx) rewriteExpr(e ast.Expr, mapping map[string]ast.Type, env map[s
 				IsFuncRef: true,
 				FuncType:  normFn,
 			}, rawFn
+		}
+		if ex.EnumType != "" {
+			return ex, ast.Type(ex.EnumType)
 		}
 		if t, ok := env[ex.Name]; ok {
 			return ex, t
@@ -389,6 +431,9 @@ func (m *monoCtx) rewriteExpr(e ast.Expr, mapping map[string]ast.Type, env map[s
 			normRet := m.normalizeType(rawRet)
 			return &ast.CallExpr{NodeInfo: ex.NodeInfo, CalleeExpr: callee, Args: args, ReturnType: normRet}, rawRet
 		}
+		if ex.EnumType != "" {
+			return &ast.CallExpr{NodeInfo: ex.NodeInfo, Callee: ex.Callee, Args: args, EnumType: ex.EnumType, EnumVariant: ex.EnumVariant}, ast.Type(ex.EnumType)
+		}
 		name := ex.Callee
 		if name == "len" && len(argTypes) == 1 {
 			return &ast.CallExpr{Callee: name, Args: args}, ast.TypeInt
@@ -464,17 +509,26 @@ func (m *monoCtx) rewriteExpr(e ast.Expr, mapping map[string]ast.Type, env map[s
 	case *ast.MatchExpr:
 		subj, _ := m.rewriteExpr(ex.Subject, mapping, env)
 		arms := make([]ast.MatchExprArm, 0, len(ex.Arms))
+		payloads := m.enumPayloads[ex.SubjectEnum]
 		for _, arm := range ex.Arms {
+			armEnv := cloneEnv(env)
+			if pts := payloads[arm.Variant]; len(pts) > 0 {
+				for j, bName := range arm.Bindings {
+					if bName != "_" && j < len(pts) {
+						armEnv[bName] = pts[j]
+					}
+				}
+			}
 			var guard ast.Expr
 			if arm.Guard != nil {
-				guard, _ = m.rewriteExpr(arm.Guard, mapping, env)
+				guard, _ = m.rewriteExpr(arm.Guard, mapping, armEnv)
 			}
-			val, _ := m.rewriteExpr(arm.Value, mapping, env)
-			arms = append(arms, ast.MatchExprArm{Range: arm.Range, Variant: arm.Variant, WildcardVariants: append([]string{}, arm.WildcardVariants...), Guard: guard, Value: val})
+			val, _ := m.rewriteExpr(arm.Value, mapping, armEnv)
+			arms = append(arms, ast.MatchExprArm{Range: arm.Range, Variant: arm.Variant, Bindings: append([]string{}, arm.Bindings...), WildcardVariants: append([]string{}, arm.WildcardVariants...), Guard: guard, Value: val})
 		}
 		raw := substituteType(ex.ResolvedType, mapping)
 		norm := m.normalizeType(raw)
-		return &ast.MatchExpr{Subject: subj, Arms: arms, ResolvedType: norm}, raw
+		return &ast.MatchExpr{Subject: subj, SubjectEnum: ex.SubjectEnum, Arms: arms, ResolvedType: norm}, raw
 	default:
 		return ex, ast.TypeInvalid
 	}

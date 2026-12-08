@@ -42,7 +42,8 @@ ImportDecl      = "import" String [ "as" Ident ] [ ";" ] ;
 StructDecl      = "struct" Ident [ TypeParams ] "{" { StructField } "}" ;
 StructField     = Ident ":" Type [ ";" ] ;
 
-EnumDecl        = "enum" Ident "{" Ident { "," Ident } "}" ;
+EnumDecl        = "enum" Ident "{" EnumVariant { ("," | ";") EnumVariant } [ "," | ";" ] "}" ;
+EnumVariant     = Ident [ "(" Type { "," Type } ")" ] ;
 
 InterfaceDecl   = "interface" Ident "{" { InterfaceMethod } "}" ;
 InterfaceMethod = "fn" Ident "(" [ Params ] ")" ":" Type [ ";" ] ;
@@ -89,7 +90,7 @@ ForInStmt       = "for" Ident "in" ( Expr ".." Expr | Expr ) Block ;
 BreakStmt       = "break" [ ";" ] ;
 ContinueStmt    = "continue" [ ";" ] ;
 MatchStmt       = "match" Expr "{" { MatchArm } "}" ;
-MatchArm        = ( VariantName | "_" ) [ "if" Expr ] ":" Block ;
+MatchArm        = ( VariantName [ "(" Ident { "," Ident } ")" ] | "_" ) [ "if" Expr ] ":" Block ;
 ReturnStmt      = "return" [ Expr ] [ ";" ] ;
 ExprStmt        = Expr [ ";" ] ;
 
@@ -98,7 +99,7 @@ Expr            = MatchExpr
                ;
 
 MatchExpr       = "match" Expr "{" MatchExprArm { "," MatchExprArm } [ "," ] "}" ;
-MatchExprArm    = ( VariantName | "_" ) [ "if" Expr ] ":" Expr ;
+MatchExprArm    = ( VariantName [ "(" Ident { "," Ident } ")" ] | "_" ) [ "if" Expr ] ":" Expr ;
 
 BinaryExpr      = UnaryExpr { BinaryOp UnaryExpr } ;
 UnaryExpr       = UnaryOp UnaryExpr | PrimaryExpr ;

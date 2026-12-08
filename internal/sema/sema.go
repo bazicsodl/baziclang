@@ -44,9 +44,11 @@ type InterfaceSig struct {
 }
 
 type EnumSig struct {
-	Variants  map[string]bool
-	PackageID string
-	Public    bool
+	Variants     map[string]bool
+	Payloads     map[string][]ast.Type
+	HasPayloads  bool
+	PackageID    string
+	Public       bool
 	InternalName string
 }
 
@@ -625,6 +627,7 @@ func (c *Checker) checkMatchStmt(st *ast.MatchStmt) error {
 	if err != nil {
 		return err
 	}
+	st.SubjectEnum = firstNonEmpty(enumSig.InternalName, enumName)
 	unguarded := map[string]bool{}
 	wildcardIdx := -1
 	for i := range st.Arms {
@@ -633,6 +636,9 @@ func (c *Checker) checkMatchStmt(st *ast.MatchStmt) error {
 			return c.diagAt(arm.Range, "unreachable match arm after wildcard '_'")
 		}
 		if arm.Variant == "_" {
+			if len(arm.Bindings) > 0 {
+				return c.diagAt(arm.Range, "wildcard match arm '_' cannot have bindings")
+			}
 			if arm.Guard != nil {
 				return c.nodeError(arm.Guard, "wildcard match arm '_' cannot have a guard")
 			}
@@ -647,16 +653,45 @@ func (c *Checker) checkMatchStmt(st *ast.MatchStmt) error {
 			return err
 		}
 		arm.Variant = variant
+		payloadTypes := enumSig.Payloads[variant]
+		if len(arm.Bindings) != len(payloadTypes) {
+			if len(payloadTypes) == 0 {
+				return c.diagAt(arm.Range, "enum variant '%s' has no payload fields to bind", variant)
+			}
+			return c.diagAt(arm.Range, "enum variant '%s' expects %d payload bindings, got %d", variant, len(payloadTypes), len(arm.Bindings))
+		}
+		c.pushScope()
+		seenBind := map[string]bool{}
+		for j, bName := range arm.Bindings {
+			if bName == "_" {
+				continue
+			}
+			if seenBind[bName] {
+				_ = c.popScope()
+				return c.diagAt(arm.Range, "duplicate pattern binding '%s' in match arm", bName)
+			}
+			seenBind[bName] = true
+			if err := c.declare(bName, payloadTypes[j], true, arm.Range); err != nil {
+				_ = c.popScope()
+				return err
+			}
+		}
 		if arm.Guard != nil {
 			t, err := c.exprType(arm.Guard)
 			if err != nil {
+				_ = c.popScope()
 				return err
 			}
 			if t != ast.TypeBool {
+				_ = c.popScope()
 				return c.nodeError(arm.Guard, "match guard must be bool, got %s", t)
 			}
 		}
 		if err := c.checkBlock(arm.Body); err != nil {
+			_ = c.popScope()
+			return err
+		}
+		if err := c.popScope(); err != nil {
 			return err
 		}
 	}
@@ -708,6 +743,15 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 		return ast.TypeInvalid, c.nodeError(ex, "'nil' is not a value in Bazic; use Option[T], Result[T,E], or Error with explicit state")
 	case *ast.IdentExpr:
 		if t, ok := c.resolve(ex.Name, true); ok {
+			if g, status := c.resolveGlobalSymbol(ex.Name); status == typeLookupFound && c.isEnumVariantLiteral(ex.Name, g) {
+				if enumSig, es := c.resolveEnum(string(t)); es == typeLookupFound && enumSig.HasPayloads {
+					if pts := enumSig.Payloads[ex.Name]; len(pts) > 0 {
+						return ast.TypeInvalid, c.nodeError(ex, "enum variant '%s' requires %d payload arguments", ex.Name, len(pts))
+					}
+					ex.EnumType = firstNonEmpty(enumSig.InternalName, string(t))
+				}
+				return t, nil
+			}
 			if g, status := c.resolveGlobalSymbol(ex.Name); status == typeLookupFound && g.InternalName != "" && !c.isEnumVariantLiteral(ex.Name, g) {
 				ex.Resolved = g.InternalName
 			}
@@ -881,6 +925,9 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 			if baztypes.IsFunc(l) {
 				return ast.TypeInvalid, c.nodeError(ex, "functions cannot be compared directly with '%s'", ex.Op)
 			}
+			if enumSig, status := c.resolveEnum(string(l)); status == typeLookupFound && enumSig.HasPayloads {
+				return ast.TypeInvalid, c.nodeError(ex, "tagged payload enum '%s' cannot be compared directly with '%s'; use match", l, ex.Op)
+			}
 			return ast.TypeBool, nil
 		case "<", "<=", ">", ">=":
 			if l != r || (l != ast.TypeInt && l != ast.TypeFloat && l != ast.TypeString) {
@@ -1015,6 +1062,30 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 				return ast.TypeInvalid, c.nodeError(ex.Args[0], "keys expects map, got %s", mapType)
 			}
 			return baztypes.Array(kType), nil
+		}
+		if g, status := c.resolveGlobalSymbol(ex.Callee); status == typeLookupFound && c.isEnumVariantLiteral(ex.Callee, g) {
+			if enumSig, es := c.resolveEnum(string(g.Type)); es == typeLookupFound {
+				pts := enumSig.Payloads[ex.Callee]
+				if len(pts) == 0 {
+					return ast.TypeInvalid, c.nodeError(ex, "enum variant '%s' takes no payload arguments", ex.Callee)
+				}
+				if len(ex.Args) != len(pts) {
+					return ast.TypeInvalid, c.nodeError(ex, "enum variant '%s' expects %d payload arguments, got %d", ex.Callee, len(pts), len(ex.Args))
+				}
+				for i, arg := range ex.Args {
+					at, err := c.exprTypeWithExpected(arg, pts[i])
+					if err != nil {
+						return ast.TypeInvalid, err
+					}
+					if at != pts[i] && pts[i] != ast.TypeAny {
+						return ast.TypeInvalid, c.nodeError(arg, "enum variant '%s' payload %d expected %s, got %s", ex.Callee, i+1, pts[i], at)
+					}
+				}
+				enumTypeName := firstNonEmpty(enumSig.InternalName, string(g.Type))
+				ex.EnumType = enumTypeName
+				ex.EnumVariant = ex.Callee
+				return ast.Type(enumTypeName), nil
+			}
 		}
 		if varType, ok := c.resolve(ex.Callee, true); ok {
 			if !baztypes.IsFunc(varType) {
@@ -1154,6 +1225,7 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 		if err != nil {
 			return ast.TypeInvalid, err
 		}
+		ex.SubjectEnum = firstNonEmpty(enumSig.InternalName, enumName)
 		unguarded := map[string]bool{}
 		armType := ast.TypeInvalid
 		wildcardIdx := -1
@@ -1162,7 +1234,11 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 			if wildcardIdx >= 0 {
 				return ast.TypeInvalid, c.diagAt(arm.Range, "unreachable match arm after wildcard '_'")
 			}
+			var payloadTypes []ast.Type
 			if arm.Variant == "_" {
+				if len(arm.Bindings) > 0 {
+					return ast.TypeInvalid, c.diagAt(arm.Range, "wildcard match arm '_' cannot have bindings")
+				}
 				if arm.Guard != nil {
 					return ast.TypeInvalid, c.nodeError(arm.Guard, "wildcard match arm '_' cannot have a guard")
 				}
@@ -1173,18 +1249,47 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 					return ast.TypeInvalid, err
 				}
 				arm.Variant = variant
-				if arm.Guard != nil {
-					t, err := c.exprType(arm.Guard)
-					if err != nil {
-						return ast.TypeInvalid, err
+				payloadTypes = enumSig.Payloads[variant]
+				if len(arm.Bindings) != len(payloadTypes) {
+					if len(payloadTypes) == 0 {
+						return ast.TypeInvalid, c.diagAt(arm.Range, "enum variant '%s' has no payload fields to bind", variant)
 					}
-					if t != ast.TypeBool {
-						return ast.TypeInvalid, c.nodeError(arm.Guard, "match guard must be bool, got %s", t)
-					}
+					return ast.TypeInvalid, c.diagAt(arm.Range, "enum variant '%s' expects %d payload bindings, got %d", variant, len(payloadTypes), len(arm.Bindings))
+				}
+			}
+			c.pushScope()
+			seenBind := map[string]bool{}
+			for j, bName := range arm.Bindings {
+				if bName == "_" {
+					continue
+				}
+				if seenBind[bName] {
+					_ = c.popScope()
+					return ast.TypeInvalid, c.diagAt(arm.Range, "duplicate pattern binding '%s' in match arm", bName)
+				}
+				seenBind[bName] = true
+				if err := c.declare(bName, payloadTypes[j], true, arm.Range); err != nil {
+					_ = c.popScope()
+					return ast.TypeInvalid, err
+				}
+			}
+			if arm.Guard != nil {
+				t, err := c.exprType(arm.Guard)
+				if err != nil {
+					_ = c.popScope()
+					return ast.TypeInvalid, err
+				}
+				if t != ast.TypeBool {
+					_ = c.popScope()
+					return ast.TypeInvalid, c.nodeError(arm.Guard, "match guard must be bool, got %s", t)
 				}
 			}
 			t, err := c.exprType(arm.Value)
 			if err != nil {
+				_ = c.popScope()
+				return ast.TypeInvalid, err
+			}
+			if err := c.popScope(); err != nil {
 				return ast.TypeInvalid, err
 			}
 			if armType == ast.TypeInvalid {
@@ -1700,8 +1805,8 @@ func (c *Checker) isValidMapKeyType(t ast.Type, typeParams map[string]bool) bool
 	case ast.TypeInt, ast.TypeFloat, ast.TypeBool, ast.TypeString:
 		return true
 	}
-	if _, ok := c.enums[string(t)]; ok {
-		return true
+	if sig, ok := c.enums[string(t)]; ok {
+		return !sig.HasPayloads
 	}
 	return false
 }

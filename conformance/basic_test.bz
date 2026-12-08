@@ -771,3 +771,57 @@ fn test_try_operator_ok_and_err_propagation(): bool {
     let r4 = parse_inline_expr("nope", "2")
     return ((((((r1.is_ok && (r1.value == 42)) && !r2.is_ok) && (len(r2.err.message) > 0)) && r3.is_ok) && (r3.value == 42)) && !r4.is_ok)
 }
+
+
+enum Shape {
+    Circle(float),
+    Rect(float, float),
+    Point
+}
+
+
+fn shape_score(s: Shape): float {
+    return match s {
+        Circle(r): (r * r),
+        Rect(w, h) if (w > 0.0): (w * h),
+        Rect(_, _): 0.0,
+        Point: 1.0
+    }
+}
+
+
+enum Event {
+    Click(int, int),
+    Msg(string),
+    Quit
+}
+
+
+fn test_payload_enum_match_expr_and_guard(): bool {
+    let s1 = Circle(3.0)
+    let s2 = Rect(4.0, 5.0)
+    let s3 = Rect(-2.0, 5.0)
+    let s4 = Point
+    return ((((shape_score(s1) == 9.0) && (shape_score(s2) == 20.0)) && (shape_score(s3) == 0.0)) && (shape_score(s4) == 1.0))
+}
+
+
+fn test_payload_enum_match_stmt_and_array(): bool {
+    let events = [Click(3, 4), Msg("hi"), Quit]
+    let acc = 0
+    let text = ""
+    for ev in events {
+        match ev {
+            Click(x, y): {
+                acc += (x + y)
+            }
+            Msg(s): {
+                text = s
+            }
+            _: {
+                acc += 100
+            }
+        }
+    }
+    return ((acc == 107) && (text == "hi"))
+}

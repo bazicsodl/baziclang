@@ -126,11 +126,24 @@ func (*ImplDecl) decl() {}
 
 type EnumDecl struct {
 	NodeInfo
-	Public    bool
-	PackageID string
-	Name     string
-	InternalName string
-	Variants []string
+	Public          bool
+	PackageID       string
+	Name            string
+	InternalName    string
+	Variants        []string
+	VariantPayloads map[string][]Type
+}
+
+func (e *EnumDecl) HasPayloads() bool {
+	if e == nil || len(e.VariantPayloads) == 0 {
+		return false
+	}
+	for _, ts := range e.VariantPayloads {
+		if len(ts) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (*EnumDecl) node() {}
@@ -250,6 +263,7 @@ func (*ContinueStmt) stmt() {}
 type MatchArm struct {
 	Range            source.Span
 	Variant          string
+	Bindings         []string
 	WildcardVariants []string
 	Guard            Expr
 	Body             *BlockStmt
@@ -257,8 +271,9 @@ type MatchArm struct {
 
 type MatchStmt struct {
 	NodeInfo
-	Subject Expr
-	Arms    []MatchArm
+	Subject     Expr
+	SubjectEnum string
+	Arms        []MatchArm
 }
 
 func (*MatchStmt) node() {}
@@ -267,6 +282,7 @@ func (*MatchStmt) stmt() {}
 type MatchExprArm struct {
 	Range            source.Span
 	Variant          string
+	Bindings         []string
 	WildcardVariants []string
 	Guard            Expr
 	Value            Expr
@@ -275,6 +291,7 @@ type MatchExprArm struct {
 type MatchExpr struct {
 	NodeInfo
 	Subject      Expr
+	SubjectEnum  string
 	Arms         []MatchExprArm
 	ResolvedType Type
 }
@@ -317,6 +334,7 @@ type IdentExpr struct {
 	Resolved  string
 	IsFuncRef bool
 	FuncType  Type
+	EnumType  string
 }
 
 func (*IdentExpr) node() {}
@@ -382,12 +400,14 @@ func (*BinaryExpr) expr() {}
 
 type CallExpr struct {
 	NodeInfo
-	Callee     string
-	CalleeExpr Expr
-	Receiver   Expr
-	Method     string
-	Args       []Expr
-	ReturnType Type
+	Callee      string
+	CalleeExpr  Expr
+	Receiver    Expr
+	Method      string
+	Args        []Expr
+	ReturnType  Type
+	EnumType    string
+	EnumVariant string
 }
 
 func (*CallExpr) node() {}

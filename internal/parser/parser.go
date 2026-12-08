@@ -187,13 +187,45 @@ func (p *Parser) parseEnumDecl(public bool) (ast.Decl, error) {
 		return nil, err
 	}
 	variants := make([]string, 0, 4)
-	for !p.check(lexer.RBrace) {
+	var payloads map[string][]ast.Type
+	for !p.check(lexer.RBrace) && !p.check(lexer.EOF) {
+		p.optionalSemicolons()
+		if p.check(lexer.RBrace) {
+			break
+		}
 		v, err := p.consume(lexer.Ident, "expected enum variant")
 		if err != nil {
 			return nil, err
 		}
 		variants = append(variants, v.Lexeme)
-		if !p.match(lexer.Comma) {
+		if p.match(lexer.LParen) {
+			pts := make([]ast.Type, 0, 2)
+			if !p.check(lexer.RParen) {
+				for {
+					pt, err := p.parseType()
+					if err != nil {
+						return nil, err
+					}
+					pts = append(pts, pt)
+					if !p.match(lexer.Comma) {
+						break
+					}
+				}
+			}
+			if _, err := p.consume(lexer.RParen, "expected ')' after enum variant payload types"); err != nil {
+				return nil, err
+			}
+			if len(pts) > 0 {
+				if payloads == nil {
+					payloads = map[string][]ast.Type{}
+				}
+				payloads[v.Lexeme] = pts
+			}
+		}
+		if p.match(lexer.Comma) || p.match(lexer.Semicolon) {
+			continue
+		}
+		if !p.check(lexer.RBrace) {
 			break
 		}
 	}
@@ -202,10 +234,11 @@ func (p *Parser) parseEnumDecl(public bool) (ast.Decl, error) {
 		return nil, err
 	}
 	return &ast.EnumDecl{
-		NodeInfo: ast.NodeInfo{Range: source.Join(start.Span, endTok.Span)},
-		Public:   public,
-		Name:     nameTok.Lexeme,
-		Variants: variants,
+		NodeInfo:        ast.NodeInfo{Range: source.Join(start.Span, endTok.Span)},
+		Public:          public,
+		Name:            nameTok.Lexeme,
+		Variants:        variants,
+		VariantPayloads: payloads,
 	}, nil
 }
 
@@ -702,6 +735,26 @@ func (p *Parser) parseMatchStmt() (ast.Stmt, error) {
 		if err != nil {
 			return nil, err
 		}
+		var bindings []string
+		if p.match(lexer.LParen) {
+			if !p.check(lexer.RParen) {
+				for {
+					bTok, err := p.consume(lexer.Ident, "expected pattern binding identifier")
+					if err != nil {
+						return nil, err
+					}
+					bindings = append(bindings, bTok.Lexeme)
+					if !p.match(lexer.Comma) {
+						break
+					}
+				}
+			}
+			rparen, err := p.consume(lexer.RParen, "expected ')' after match pattern bindings")
+			if err != nil {
+				return nil, err
+			}
+			variantSpan = source.Join(variantSpan, rparen.Span)
+		}
 		var guard ast.Expr
 		if p.match(lexer.KwIf) {
 			g, err := p.parseExpr()
@@ -722,10 +775,11 @@ func (p *Parser) parseMatchStmt() (ast.Stmt, error) {
 			armEnd = body.Span()
 		}
 		arms = append(arms, ast.MatchArm{
-			Range:   source.Join(variantSpan, armEnd),
-			Variant: variant,
-			Guard:   guard,
-			Body:    body,
+			Range:    source.Join(variantSpan, armEnd),
+			Variant:  variant,
+			Bindings: bindings,
+			Guard:    guard,
+			Body:     body,
 		})
 	}
 	endTok, err := p.consume(lexer.RBrace, "expected '}' after match statement")
@@ -765,6 +819,26 @@ func (p *Parser) parseMatchExpr() (ast.Expr, error) {
 		if err != nil {
 			return nil, err
 		}
+		var bindings []string
+		if p.match(lexer.LParen) {
+			if !p.check(lexer.RParen) {
+				for {
+					bTok, err := p.consume(lexer.Ident, "expected pattern binding identifier")
+					if err != nil {
+						return nil, err
+					}
+					bindings = append(bindings, bTok.Lexeme)
+					if !p.match(lexer.Comma) {
+						break
+					}
+				}
+			}
+			rparen, err := p.consume(lexer.RParen, "expected ')' after match pattern bindings")
+			if err != nil {
+				return nil, err
+			}
+			variantSpan = source.Join(variantSpan, rparen.Span)
+		}
 		var guard ast.Expr
 		if p.match(lexer.KwIf) {
 			g, err := p.parseExpr()
@@ -781,10 +855,11 @@ func (p *Parser) parseMatchExpr() (ast.Expr, error) {
 			return nil, err
 		}
 		arms = append(arms, ast.MatchExprArm{
-			Range:   source.Join(variantSpan, value.Span()),
-			Variant: variant,
-			Guard:   guard,
-			Value:   value,
+			Range:    source.Join(variantSpan, value.Span()),
+			Variant:  variant,
+			Bindings: bindings,
+			Guard:    guard,
+			Value:    value,
 		})
 		p.optionalSemicolons()
 		if p.match(lexer.Comma) {

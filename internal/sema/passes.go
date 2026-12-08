@@ -127,23 +127,51 @@ func (p declCollector) collectInterface(decl *ast.InterfaceDecl) error {
 }
 
 func (p declCollector) collectEnum(decl *ast.EnumDecl) error {
+	prevPackage := p.c.currentPackage
+	p.c.currentPackage = decl.PackageID
+	defer func() { p.c.currentPackage = prevPackage }()
 	variants := map[string]bool{}
+	var payloads map[string][]ast.Type
+	hasPayloads := false
 	for _, variant := range decl.Variants {
 		if variants[variant] {
 			return p.c.nodeError(decl, "duplicate enum variant '%s' in enum '%s'", variant, decl.Name)
 		}
 		variants[variant] = true
+		if rawPts := decl.VariantPayloads[variant]; len(rawPts) > 0 {
+			hasPayloads = true
+			if payloads == nil {
+				payloads = map[string][]ast.Type{}
+			}
+			canonPts := make([]ast.Type, 0, len(rawPts))
+			for _, rawT := range rawPts {
+				ct, err := p.c.canonicalizeTypeRef(rawT, nil, false)
+				if err != nil {
+					return fmt.Errorf("in enum '%s' variant '%s': %w", decl.Name, variant, err)
+				}
+				canonPts = append(canonPts, ct)
+			}
+			decl.VariantPayloads[variant] = canonPts
+			payloads[variant] = canonPts
+		}
 		if err := p.c.registerGlobal(variant, GlobalSymbol{
-			Type:      ast.Type(firstNonEmpty(decl.InternalName, decl.Name)),
-			Const:     true,
-			PackageID: decl.PackageID,
-			Public:    decl.Public,
+			Type:         ast.Type(firstNonEmpty(decl.InternalName, decl.Name)),
+			Const:        true,
+			PackageID:    decl.PackageID,
+			Public:       decl.Public,
 			InternalName: internalGlobalName(decl.PackageID, variant),
 		}); err != nil {
 			return p.c.nodeError(decl, "%s", err.Error())
 		}
 	}
-	if err := p.c.registerEnum(decl.Name, EnumSig{Variants: variants, PackageID: decl.PackageID, Public: decl.Public, InternalName: firstNonEmpty(decl.InternalName, decl.Name)}); err != nil {
+	if err := p.c.registerEnum(decl.Name, EnumSig{
+		Variants:     variants,
+		Payloads:     payloads,
+		HasPayloads:  hasPayloads,
+		PackageID:    decl.PackageID,
+		Public:       decl.Public,
+		InternalName: firstNonEmpty(decl.InternalName, decl.Name),
+	}); err != nil {
 		return p.c.nodeError(decl, "%s", err.Error())
 	}
 	return nil

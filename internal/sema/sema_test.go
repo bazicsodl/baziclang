@@ -397,6 +397,59 @@ func TestTryAndWildcardValidationErrors(t *testing.T) {
 	}
 }
 
+func TestPayloadEnumValidationErrors(t *testing.T) {
+	enumDef := "enum Shape { Circle(float), Rect(float, float), Point }\n"
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{
+			name: "missing payload args",
+			src:  enumDef + "fn main(): void { let _ = Circle }\n",
+			want: "requires 1 payload arguments",
+		},
+		{
+			name: "wrong payload arg count",
+			src:  enumDef + "fn main(): void { let _ = Rect(1.0) }\n",
+			want: "expects 2 payload arguments, got 1",
+		},
+		{
+			name: "wrong payload arg type",
+			src:  enumDef + "fn main(): void { let _ = Circle(\"bad\") }\n",
+			want: "payload 1 expected float, got string",
+		},
+		{
+			name: "unit variant called with args",
+			src:  enumDef + "fn main(): void { let _ = Point(1) }\n",
+			want: "takes no payload arguments",
+		},
+		{
+			name: "missing match bindings",
+			src:  enumDef + "fn main(): void { let s = Point\n let _ = match s { Circle: 1, _: 0 } }\n",
+			want: "expects 1 payload bindings, got 0",
+		},
+		{
+			name: "duplicate pattern binding",
+			src:  enumDef + "fn main(): void { let s = Point\n let _ = match s { Rect(x, x): x, _: 0.0 } }\n",
+			want: "duplicate pattern binding 'x'",
+		},
+		{
+			name: "payload enum equality rejected",
+			src:  enumDef + "fn main(): void { let a = Point\n let b = Point\n let _ = (a == b) }\n",
+			want: "tagged payload enum 'Shape' cannot be compared",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := New().Check(parseProgramForSema(t, tc.src))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error containing %q, got: %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func parseProgramForSema(t *testing.T, src string) *ast.Program {
 	t.Helper()
 	tokens, err := lexer.New(src).Tokenize()

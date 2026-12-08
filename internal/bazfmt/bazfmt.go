@@ -148,7 +148,19 @@ func writeDecl(b *strings.Builder, d ast.Decl, indent int) error {
 		if decl.Public {
 			prefix = "pub "
 		}
-		indentWrite(b, indent, fmt.Sprintf("%senum %s { %s }", prefix, decl.Name, strings.Join(decl.Variants, ", ")))
+		vParts := make([]string, 0, len(decl.Variants))
+		for _, v := range decl.Variants {
+			if pts := decl.VariantPayloads[v]; len(pts) > 0 {
+				ts := make([]string, 0, len(pts))
+				for _, pt := range pts {
+					ts = append(ts, string(pt))
+				}
+				vParts = append(vParts, fmt.Sprintf("%s(%s)", v, strings.Join(ts, ", ")))
+			} else {
+				vParts = append(vParts, v)
+			}
+		}
+		indentWrite(b, indent, fmt.Sprintf("%senum %s { %s }", prefix, decl.Name, strings.Join(vParts, ", ")))
 	case *ast.FuncDecl:
 		head := "fn " + decl.Name
 		if decl.Public {
@@ -307,6 +319,9 @@ func writeStmt(b *strings.Builder, s ast.Stmt, indent int) error {
 		indentWrite(b, indent, "match "+subject+" {")
 		for _, arm := range st.Arms {
 			head := arm.Variant
+			if len(arm.Bindings) > 0 {
+				head += "(" + strings.Join(arm.Bindings, ", ") + ")"
+			}
 			if arm.Guard != nil {
 				g, err := formatExpr(arm.Guard)
 				if err != nil {
@@ -472,6 +487,9 @@ func formatExpr(e ast.Expr) (string, error) {
 		parts := make([]string, 0, len(ex.Arms))
 		for _, arm := range ex.Arms {
 			head := arm.Variant
+			if len(arm.Bindings) > 0 {
+				head += "(" + strings.Join(arm.Bindings, ", ") + ")"
+			}
 			if arm.Guard != nil {
 				g, err := formatExpr(arm.Guard)
 				if err != nil {

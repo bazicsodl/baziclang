@@ -11,12 +11,58 @@ func Lower(p *ast.Program) (*Program, error) {
 	if p == nil {
 		return nil, fmt.Errorf("hir: nil program")
 	}
-	l := &hirLowerer{}
+	l := &hirLowerer{
+		payloadEnums: map[string]payloadEnumInfo{},
+		subst:        map[string]payloadFieldSubst{},
+	}
+	for _, decl := range p.Decls {
+		if ed, ok := decl.(*ast.EnumDecl); ok && ed.HasPayloads() {
+			name := firstNonEmpty(ed.InternalName, ed.Name)
+			payloads := map[string][]baztypes.Type{}
+			for v, pts := range ed.VariantPayloads {
+				bpts := make([]baztypes.Type, 0, len(pts))
+				for _, pt := range pts {
+					bpts = append(bpts, baztypes.MustParse(pt))
+				}
+				payloads[v] = bpts
+			}
+			l.payloadEnums[name] = payloadEnumInfo{
+				name:        name,
+				tagEnumName: "__enum_tag_" + name,
+				variants:    append([]string{}, ed.Variants...),
+				payloads:    payloads,
+			}
+		}
+	}
 	out := &Program{
 		NodeInfo: NodeInfo{Range: p.Span()},
 		Decls:    make([]Decl, 0, len(p.Decls)),
 	}
 	for _, decl := range p.Decls {
+		if ed, ok := decl.(*ast.EnumDecl); ok && ed.HasPayloads() {
+			name := firstNonEmpty(ed.InternalName, ed.Name)
+			info := l.payloadEnums[name]
+			tagVariants := make([]string, 0, len(info.variants))
+			fields := make([]StructField, 0, 1+len(info.variants))
+			fields = append(fields, StructField{Range: ed.Span(), Name: "__tag", Type: baztypes.MustParse(ast.Type(info.tagEnumName))})
+			for _, v := range info.variants {
+				tagVariants = append(tagVariants, payloadTagVariant(info.name, v))
+				for i, pt := range info.payloads[v] {
+					fields = append(fields, StructField{Range: ed.Span(), Name: payloadFieldName(v, i), Type: pt})
+				}
+			}
+			out.Decls = append(out.Decls, &EnumDecl{
+				NodeInfo: NodeInfo{Range: ed.Span()},
+				Name:     info.tagEnumName,
+				Variants: tagVariants,
+			})
+			out.Decls = append(out.Decls, &StructDecl{
+				NodeInfo: NodeInfo{Range: ed.Span()},
+				Name:     info.name,
+				Fields:   fields,
+			})
+			continue
+		}
 		lowered, err := l.lowerDecl(decl)
 		if err != nil {
 			return nil, err
@@ -26,9 +72,71 @@ func Lower(p *ast.Program) (*Program, error) {
 	return out, nil
 }
 
+type payloadEnumInfo struct {
+	name        string
+	tagEnumName string
+	variants    []string
+	payloads    map[string][]baztypes.Type
+}
+
+type payloadFieldSubst struct {
+	subj  string
+	field string
+}
+
+func payloadTagVariant(enumName, variant string) string {
+	return "__tag_" + enumName + "_" + variant
+}
+
+func payloadFieldName(variant string, idx int) string {
+	return fmt.Sprintf("__p_%s_%d", variant, idx)
+}
+
 type hirLowerer struct {
-	tryCounter int
-	pending    []Stmt
+	tryCounter   int
+	matchCounter int
+	pending      []Stmt
+	payloadEnums map[string]payloadEnumInfo
+	subst        map[string]payloadFieldSubst
+}
+
+func (l *hirLowerer) cloneSubst() map[string]payloadFieldSubst {
+	out := make(map[string]payloadFieldSubst, len(l.subst))
+	for k, v := range l.subst {
+		out[k] = v
+	}
+	return out
+}
+
+func (l *hirLowerer) lowerPayloadEnumCtor(info NodeInfo, enumName, variant string, args []Expr) (Expr, error) {
+	pe, ok := l.payloadEnums[enumName]
+	if !ok {
+		return nil, fmt.Errorf("hir: unknown payload enum '%s'", enumName)
+	}
+	fields := make([]StructLitField, 0, 1+len(args))
+	fields = append(fields, StructLitField{
+		Range: info.Range,
+		Name:  "__tag",
+		Value: &IdentExpr{NodeInfo: info, Name: payloadTagVariant(pe.name, variant)},
+	})
+	for _, v := range pe.variants {
+		for i, pt := range pe.payloads[v] {
+			var val Expr = &ZeroExpr{NodeInfo: info, Type: pt}
+			if v == variant && i < len(args) {
+				val = args[i]
+			}
+			fields = append(fields, StructLitField{
+				Range: info.Range,
+				Name:  payloadFieldName(v, i),
+				Value: val,
+			})
+		}
+	}
+	return &StructLitExpr{
+		NodeInfo: info,
+		TypeName: pe.name,
+		Fields:   fields,
+	}, nil
 }
 
 func (l *hirLowerer) lowerDecl(d ast.Decl) (Decl, error) {
@@ -210,6 +318,90 @@ func (l *hirLowerer) lowerStmt(s ast.Stmt) (Stmt, error) {
 		if err != nil {
 			return nil, err
 		}
+		if pe, isPayload := l.payloadEnums[st.SubjectEnum]; isPayload {
+			l.matchCounter++
+			subjTmp := fmt.Sprintf("__match_subj_%d", l.matchCounter)
+			info := NodeInfo{Range: st.Span()}
+			arms := make([]MatchArm, 0, len(st.Arms))
+			for _, arm := range st.Arms {
+				if arm.Variant == "_" {
+					for _, v := range arm.WildcardVariants {
+						body, err := l.lowerBlock(arm.Body)
+						if err != nil {
+							return nil, err
+						}
+						arms = append(arms, MatchArm{Range: arm.Range, Variant: payloadTagVariant(pe.name, v), Body: body})
+					}
+					continue
+				}
+				pts := pe.payloads[arm.Variant]
+				var guard Expr
+				if arm.Guard != nil {
+					prevSubst := l.subst
+					l.subst = l.cloneSubst()
+					for j, bName := range arm.Bindings {
+						if bName != "_" && j < len(pts) {
+							l.subst[bName] = payloadFieldSubst{subj: subjTmp, field: payloadFieldName(arm.Variant, j)}
+						}
+					}
+					guard, err = l.lowerExpr(arm.Guard)
+					l.subst = prevSubst
+					if err != nil {
+						return nil, err
+					}
+				}
+				prevSubst := l.subst
+				if len(arm.Bindings) > 0 {
+					l.subst = l.cloneSubst()
+					for _, bName := range arm.Bindings {
+						delete(l.subst, bName)
+					}
+				}
+				body, err := l.lowerBlock(arm.Body)
+				l.subst = prevSubst
+				if err != nil {
+					return nil, err
+				}
+				if len(arm.Bindings) > 0 {
+					prefix := make([]Stmt, 0, len(arm.Bindings)+len(body.Stmts))
+					for j, bName := range arm.Bindings {
+						if bName == "_" || j >= len(pts) {
+							continue
+						}
+						prefix = append(prefix, &LetStmt{
+							NodeInfo: NodeInfo{Range: arm.Range},
+							Name:     bName,
+							Type:     pts[j],
+							Init: &FieldAccessExpr{
+								NodeInfo: NodeInfo{Range: arm.Range},
+								Object:   &IdentExpr{NodeInfo: NodeInfo{Range: arm.Range}, Name: subjTmp},
+								Field:    payloadFieldName(arm.Variant, j),
+							},
+							IsConst: true,
+						})
+					}
+					body.Stmts = append(prefix, body.Stmts...)
+				}
+				arms = append(arms, MatchArm{Range: arm.Range, Variant: payloadTagVariant(pe.name, arm.Variant), Guard: guard, Body: body})
+			}
+			return &BlockStmt{
+				NodeInfo: info,
+				Stmts: []Stmt{
+					&LetStmt{
+						NodeInfo: info,
+						Name:     subjTmp,
+						Type:     baztypes.MustParse(ast.Type(pe.name)),
+						Init:     subject,
+						IsConst:  true,
+					},
+					&MatchStmt{
+						NodeInfo: info,
+						Subject:  &FieldAccessExpr{NodeInfo: info, Object: &IdentExpr{NodeInfo: info, Name: subjTmp}, Field: "__tag"},
+						Arms:     arms,
+					},
+				},
+			}, nil
+		}
 		arms := make([]MatchArm, 0, len(st.Arms))
 		for _, arm := range st.Arms {
 			if arm.Variant == "_" {
@@ -372,6 +564,17 @@ func (l *hirLowerer) lowerExpr(e ast.Expr) (Expr, error) {
 				Type:     baztypes.MustParse(ex.FuncType),
 			}, nil
 		}
+		if ex.EnumType != "" {
+			return l.lowerPayloadEnumCtor(NodeInfo{Range: ex.Span()}, ex.EnumType, ex.Name, nil)
+		}
+		if sub, ok := l.subst[ex.Name]; ok {
+			info := NodeInfo{Range: ex.Span()}
+			return &FieldAccessExpr{
+				NodeInfo: info,
+				Object:   &IdentExpr{NodeInfo: info, Name: sub.subj},
+				Field:    sub.field,
+			}, nil
+		}
 		return &IdentExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Name: firstNonEmpty(ex.Resolved, ex.Name)}, nil
 	case *ast.IntExpr:
 		return &IntExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Value: ex.Value}, nil
@@ -437,6 +640,17 @@ func (l *hirLowerer) lowerExpr(e ast.Expr) (Expr, error) {
 		}
 		return &BinaryExpr{NodeInfo: NodeInfo{Range: ex.Span()}, Left: left, Op: ex.Op, Right: right}, nil
 	case *ast.CallExpr:
+		if ex.EnumType != "" {
+			args := make([]Expr, 0, len(ex.Args))
+			for _, arg := range ex.Args {
+				lowered, err := l.lowerExpr(arg)
+				if err != nil {
+					return nil, err
+				}
+				args = append(args, lowered)
+			}
+			return l.lowerPayloadEnumCtor(NodeInfo{Range: ex.Span()}, ex.EnumType, ex.EnumVariant, args)
+		}
 		if ex.CalleeExpr != nil {
 			callee, err := l.lowerExpr(ex.CalleeExpr)
 			if err != nil {
@@ -579,6 +793,56 @@ func (l *hirLowerer) lowerExpr(e ast.Expr) (Expr, error) {
 		subject, err := l.lowerExpr(ex.Subject)
 		if err != nil {
 			return nil, err
+		}
+		if pe, isPayload := l.payloadEnums[ex.SubjectEnum]; isPayload {
+			l.matchCounter++
+			subjTmp := fmt.Sprintf("__match_subj_%d", l.matchCounter)
+			info := NodeInfo{Range: ex.Span()}
+			l.pending = append(l.pending, &LetStmt{
+				NodeInfo: info,
+				Name:     subjTmp,
+				Type:     baztypes.MustParse(ast.Type(pe.name)),
+				Init:     subject,
+				IsConst:  true,
+			})
+			arms := make([]MatchExprArm, 0, len(ex.Arms))
+			for _, arm := range ex.Arms {
+				if arm.Variant == "_" {
+					for _, v := range arm.WildcardVariants {
+						value, err := l.lowerExpr(arm.Value)
+						if err != nil {
+							return nil, err
+						}
+						arms = append(arms, MatchExprArm{Range: arm.Range, Variant: payloadTagVariant(pe.name, v), Value: value})
+					}
+					continue
+				}
+				pts := pe.payloads[arm.Variant]
+				prevSubst := l.subst
+				l.subst = l.cloneSubst()
+				for j, bName := range arm.Bindings {
+					if bName != "_" && j < len(pts) {
+						l.subst[bName] = payloadFieldSubst{subj: subjTmp, field: payloadFieldName(arm.Variant, j)}
+					}
+				}
+				guard, err := l.lowerOptionalExpr(arm.Guard)
+				if err != nil {
+					l.subst = prevSubst
+					return nil, err
+				}
+				value, err := l.lowerExpr(arm.Value)
+				l.subst = prevSubst
+				if err != nil {
+					return nil, err
+				}
+				arms = append(arms, MatchExprArm{Range: arm.Range, Variant: payloadTagVariant(pe.name, arm.Variant), Guard: guard, Value: value})
+			}
+			return &MatchExpr{
+				NodeInfo: info,
+				Subject:  &FieldAccessExpr{NodeInfo: info, Object: &IdentExpr{NodeInfo: info, Name: subjTmp}, Field: "__tag"},
+				Arms:     arms,
+				Type:     baztypes.MustParse(ex.ResolvedType),
+			}, nil
 		}
 		arms := make([]MatchExprArm, 0, len(ex.Arms))
 		for _, arm := range ex.Arms {
