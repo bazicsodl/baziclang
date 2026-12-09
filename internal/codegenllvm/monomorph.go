@@ -200,6 +200,8 @@ func (m *monoCtx) rewriteFunc(fn *ast.FuncDecl, mapping map[string]ast.Type) *as
 	return &ast.FuncDecl{
 		NodeInfo:     fn.NodeInfo,
 		Public:       fn.Public,
+		IsExtern:     fn.IsExtern,
+		ExternABI:    fn.ExternABI,
 		PackageID:    fn.PackageID,
 		Name:         fn.Name,
 		InternalName: fn.InternalName,

@@ -153,6 +153,7 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 		"-o":        true,
 		"--target":  true,
 		"--backend": true,
+		"--emit":    true,
 		"--keep-go": false,
 		"-g":        false,
 		"--debug":   false,
@@ -161,6 +162,7 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 	out := fs.String("o", "", "output binary path")
 	target := fs.String("target", "native", "build target: native|wasm")
 	backend := fs.String("backend", defaultBackend, "backend: go|llvm")
+	emit := fs.String("emit", "exe", "output artifact: exe|staticlib")
 	keepGo := fs.Bool("keep-go", false, "also write generated Go source")
 	debugShort := fs.Bool("g", false, "emit debug information (DWARF for LLVM)")
 	debugLong := fs.Bool("debug", false, "emit debug information (DWARF for LLVM)")
@@ -168,7 +170,10 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 	debugInfo := *debugShort || *debugLong
 	input, err := defaultInputIfMissing(fs.NArg(), fs.Arg(0))
 	if err != nil {
-		return die(fmt.Sprintf("usage: %s build [--backend go|llvm] [--target native|wasm] [-o output] [-g|--debug] [--keep-go] <file.bz|dir>", binaryName))
+		return die(fmt.Sprintf("usage: %s build [--backend go|llvm] [--target native|wasm] [--emit exe|staticlib] [-o output] [-g|--debug] [--keep-go] <file.bz|dir>", binaryName))
+	}
+	if strings.EqualFold(*emit, "staticlib") && !backendProvided {
+		*backend = "llvm"
 	}
 	if *target == "wasm" && !backendProvided {
 		*backend = "go"
@@ -178,15 +183,20 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 	}
 	output := *out
 	if output == "" {
-		if !targetProvided && looksLikeWebTarget(input) {
-			*target = "wasm"
-			if !backendProvided {
-				*backend = "go"
+		if strings.EqualFold(*emit, "staticlib") {
+			base := strings.TrimSuffix(filepath.Base(input), filepath.Ext(input))
+			output = filepath.Join(filepath.Dir(input), "lib"+base+".a")
+		} else {
+			if !targetProvided && looksLikeWebTarget(input) {
+				*target = "wasm"
+				if !backendProvided {
+					*backend = "go"
+				}
 			}
+			output = defaultOutputPath(input, *target)
 		}
-		output = defaultOutputPath(input, *target)
 	}
-	if err := compiler.Build(compiler.BuildOptions{Input: input, Out: output, Target: *target, KeepGoSrc: *keepGo, Backend: *backend, Debug: debugInfo}); err != nil {
+	if err := compiler.Build(compiler.BuildOptions{Input: input, Out: output, Target: *target, KeepGoSrc: *keepGo, Backend: *backend, Debug: debugInfo, Emit: *emit}); err != nil {
 		return die(err.Error())
 	}
 	fmt.Printf("Built %s\n", output)

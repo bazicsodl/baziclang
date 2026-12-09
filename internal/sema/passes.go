@@ -323,10 +323,13 @@ func newProgramShapeValidator(c *Checker) programShapeValidator {
 
 func (p programShapeValidator) run(_ *ast.Program) error {
 	if p.c.mainDecl == nil {
-		return diag.New("type error", "missing required 'main' function", source.Span{})
-	}
-	if err := p.c.validateMainSignature(); err != nil {
-		return err
+		if !p.c.allowNoMain {
+			return diag.New("type error", "missing required 'main' function", source.Span{})
+		}
+	} else {
+		if err := p.c.validateMainSignature(); err != nil {
+			return err
+		}
 	}
 	return p.c.validateTypeParamBounds()
 }

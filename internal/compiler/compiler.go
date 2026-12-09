@@ -34,6 +34,7 @@ type BuildOptions struct {
 	KeepGoSrc bool
 	Backend   string
 	Debug     bool
+	Emit      string // "" / "exe" | "staticlib"
 }
 
 func CompileToGo(src string) (string, error) {
@@ -81,7 +82,11 @@ func CompileEntryToLLVM(entry string) (string, error) {
 }
 
 func CompileEntryToLLVMWithOptions(entry string, opts codegenllvm.Options) (string, error) {
-	merged, err := loadCheckedEntryProgram(entry)
+	return compileProgramToLLVMWithOptions(entry, opts, false)
+}
+
+func compileProgramToLLVMWithOptions(entry string, opts codegenllvm.Options, allowNoMain bool) (string, error) {
+	merged, err := loadCheckedProgram(entry, allowNoMain)
 	if err != nil {
 		return "", err
 	}
@@ -96,6 +101,10 @@ func CompileEntryToLLVMWithOptions(entry string, opts codegenllvm.Options) (stri
 }
 
 func loadCheckedEntryProgram(entry string) (*ast.Program, error) {
+	return loadCheckedProgram(entry, false)
+}
+
+func loadCheckedProgram(entry string, allowNoMain bool) (*ast.Program, error) {
 	entryAbs, err := filepath.Abs(entry)
 	if err != nil {
 		return nil, err
@@ -121,7 +130,11 @@ func loadCheckedEntryProgram(entry string) (*ast.Program, error) {
 		return nil, err
 	}
 	injectSafetyPrelude(merged)
-	if err := sema.New().Check(merged); err != nil {
+	checker := sema.New()
+	if allowNoMain {
+		checker = sema.NewLibrary()
+	}
+	if err := checker.Check(merged); err != nil {
 		return nil, renderProgramError(err)
 	}
 	return merged, nil
@@ -148,6 +161,9 @@ func Build(opts BuildOptions) error {
 	}
 	switch strings.ToLower(opts.Backend) {
 	case "go":
+		if strings.EqualFold(opts.Emit, "staticlib") {
+			return fmt.Errorf("--emit staticlib requires --backend llvm")
+		}
 		return buildGo(opts)
 	case "llvm":
 		if opts.Target == "wasm" {
@@ -205,10 +221,11 @@ var clangProbeCache sync.Map
 
 func buildLLVM(opts BuildOptions) error {
 	entryAbs, _ := filepath.Abs(opts.Input)
-	ir, err := CompileEntryToLLVMWithOptions(opts.Input, codegenllvm.Options{
+	isStaticLib := strings.EqualFold(opts.Emit, "staticlib")
+	ir, err := compileProgramToLLVMWithOptions(opts.Input, codegenllvm.Options{
 		Debug:      opts.Debug,
 		SourceFile: entryAbs,
-	})
+	}, isStaticLib)
 	if err != nil {
 		return err
 	}
@@ -266,6 +283,10 @@ func buildLLVM(opts BuildOptions) error {
 	}
 	sqliteEnabled := strings.TrimSpace(os.Getenv("BAZIC_SQLITE")) != ""
 	runtimeInput := compileOrReuseRuntimeObject(clangPath, runtimeFile, optFlag, opts.Debug, extraFlags, sqliteEnabled)
+
+	if strings.EqualFold(opts.Emit, "staticlib") {
+		return buildLLVMStaticLib(opts, clangPath, irFile, runtimeFile, runtimeInput, optFlag, extraFlags, sqliteEnabled, tmpDir)
+	}
 
 	args := []string{optFlag}
 	if opts.Debug {
@@ -338,6 +359,147 @@ func compileOrReuseRuntimeObject(clangPath, runtimeFile, optFlag string, debug b
 		return runtimeFile
 	}
 	return objPath
+}
+
+func buildLLVMStaticLib(opts BuildOptions, clangPath, irFile, runtimeFile, runtimeInput, optFlag string, extraFlags []string, sqliteEnabled bool, tmpDir string) error {
+	mainObj := filepath.Join(tmpDir, "bazic_mod.o")
+	cArgs := []string{"-c", optFlag}
+	if opts.Debug {
+		cArgs = append(cArgs, "-g")
+	}
+	cArgs = append(cArgs, "-w")
+	cArgs = append(cArgs, extraFlags...)
+	cArgs = append(cArgs, "-o", mainObj, irFile)
+	cmd := exec.Command(clangPath, cArgs...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("clang object compile failed: %w", err)
+	}
+
+	rtObj := runtimeInput
+	if rtObj == runtimeFile {
+		rtObj = filepath.Join(tmpDir, "bazic_runtime.o")
+		rtArgs := []string{"-c", optFlag, "-std=c11", "-w"}
+		if opts.Debug {
+			rtArgs = append(rtArgs, "-g")
+		}
+		if sqliteEnabled {
+			rtArgs = append(rtArgs, "-DBAZIC_SQLITE")
+		}
+		rtArgs = append(rtArgs, extraFlags...)
+		rtArgs = append(rtArgs, "-o", rtObj, runtimeFile)
+		if err := exec.Command(clangPath, rtArgs...).Run(); err != nil {
+			return fmt.Errorf("clang runtime object compile failed: %w", err)
+		}
+	}
+
+	arTool, err := findArchiver(clangPath)
+	if err != nil {
+		return err
+	}
+	_ = os.Remove(opts.Out)
+	if err := os.MkdirAll(filepath.Dir(opts.Out), 0755); err != nil {
+		return err
+	}
+	arCmd := exec.Command(arTool, "rcs", opts.Out, mainObj, rtObj)
+	arCmd.Stdout = os.Stdout
+	arCmd.Stderr = os.Stderr
+	if err := arCmd.Run(); err != nil {
+		return fmt.Errorf("archive staticlib failed: %w", err)
+	}
+
+	// Auto-generate matching C header (<out_stem>.h) for all exported pub functions.
+	if merged, err := loadCheckedProgram(opts.Input, true); err == nil {
+		hdr := generateCHeader(merged)
+		ext := filepath.Ext(opts.Out)
+		hdrPath := strings.TrimSuffix(opts.Out, ext) + ".h"
+		if err := os.WriteFile(hdrPath, []byte(hdr), 0644); err != nil {
+			return fmt.Errorf("write C header: %w", err)
+		}
+	}
+	return nil
+}
+
+func findArchiver(clangPath string) (string, error) {
+	dir := filepath.Dir(clangPath)
+	exeSuffix := ""
+	if runtime.GOOS == "windows" {
+		exeSuffix = ".exe"
+	}
+	for _, name := range []string{"llvm-ar", "ar"} {
+		candidate := filepath.Join(dir, name+exeSuffix)
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate, nil
+		}
+		if p, err := exec.LookPath(name); err == nil {
+			return p, nil
+		}
+	}
+	return "", fmt.Errorf("archiver tool (llvm-ar or ar) not found in toolchain")
+}
+
+func generateCHeader(prog *ast.Program) string {
+	var b strings.Builder
+	b.WriteString("/* Auto-generated by Bazic-Lang compiler (--emit staticlib) */\n")
+	b.WriteString("#pragma once\n\n")
+	b.WriteString("#include <stdint.h>\n")
+	b.WriteString("#include <stdbool.h>\n\n")
+	b.WriteString("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n")
+	for _, decl := range prog.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || !fn.Public || fn.IsExtern || fn.Name == "main" || len(fn.TypeParams) > 0 {
+			continue
+		}
+		cRet, ok := bazicToCType(fn.ReturnType, true)
+		if !ok {
+			continue
+		}
+		cParams := make([]string, 0, len(fn.Params))
+		valid := true
+		for _, p := range fn.Params {
+			ct, ok := bazicToCType(p.Type, false)
+			if !ok {
+				valid = false
+				break
+			}
+			cParams = append(cParams, ct+" "+p.Name)
+		}
+		if !valid {
+			continue
+		}
+		paramStr := "void"
+		if len(cParams) > 0 {
+			paramStr = strings.Join(cParams, ", ")
+		}
+		sym := fn.InternalName
+		if sym == "" {
+			sym = fn.Name
+		}
+		b.WriteString(fmt.Sprintf("%s %s(%s);\n", cRet, sym, paramStr))
+	}
+	b.WriteString("\n#ifdef __cplusplus\n}\n#endif\n")
+	return b.String()
+}
+
+func bazicToCType(t ast.Type, allowVoid bool) (string, bool) {
+	switch t {
+	case ast.TypeInt:
+		return "int64_t", true
+	case ast.TypeFloat:
+		return "double", true
+	case ast.TypeBool:
+		return "bool", true
+	case ast.TypeString:
+		return "const char *", true
+	case ast.TypeVoid:
+		if allowVoid {
+			return "void", true
+		}
+		return "", false
+	default:
+		return "", false
+	}
 }
 
 func rejectUnsupportedLLVM(ir string) error {

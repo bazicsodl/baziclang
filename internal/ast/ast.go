@@ -152,6 +152,8 @@ func (*EnumDecl) decl() {}
 type FuncDecl struct {
 	NodeInfo
 	Public          bool
+	IsExtern        bool
+	ExternABI       string
 	PackageID       string
 	Name            string
 	InternalName    string

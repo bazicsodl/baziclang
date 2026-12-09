@@ -97,6 +97,8 @@ type Param struct {
 
 type FuncDecl struct {
 	NodeInfo
+	IsExtern        bool
+	ExternABI       string
 	Name            string
 	TypeParams      []string
 	TypeParamBounds map[string]baztypes.Type

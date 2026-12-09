@@ -178,6 +178,17 @@ func (l *hirLowerer) lowerDecl(d ast.Decl) (Decl, error) {
 		for _, param := range decl.Params {
 			params = append(params, Param{Range: param.Range, Name: param.Name, Type: baztypes.MustParse(param.Type)})
 		}
+		if decl.IsExtern {
+			return &FuncDecl{
+				NodeInfo:   NodeInfo{Range: decl.Span()},
+				IsExtern:   true,
+				ExternABI:  decl.ExternABI,
+				Name:       decl.Name,
+				Params:     params,
+				ReturnType: baztypes.MustParse(decl.ReturnType),
+				Body:       nil,
+			}, nil
+		}
 		body, err := l.lowerBlock(decl.Body)
 		if err != nil {
 			return nil, err

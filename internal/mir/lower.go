@@ -42,7 +42,7 @@ func Lower(p *hir.Program) (*Program, error) {
 	}
 	for _, decl := range out.Decls {
 		fn, ok := decl.(*FuncDecl)
-		if !ok {
+		if !ok || fn.IsExtern {
 			continue
 		}
 		normalizeFuncLocals(index, fn)
@@ -115,6 +115,9 @@ func validateDecl(index *typeIndex, d Decl) error {
 	case *FuncDecl:
 		if decl.Name == "" {
 			return fmt.Errorf("mir: unnamed function")
+		}
+		if decl.IsExtern {
+			return nil
 		}
 		if decl.Body == nil {
 			return fmt.Errorf("mir: function '%s' missing body", decl.Name)
@@ -483,6 +486,17 @@ func (l *mirLowerer) lowerDecl(d hir.Decl) (Decl, error) {
 		params := mapSlice(decl.Params, func(param hir.Param) Param {
 			return Param{Range: param.Range, Name: param.Name, Type: param.Type}
 		})
+		if decl.IsExtern {
+			return &FuncDecl{
+				NodeInfo:   NodeInfo{Range: decl.Span()},
+				IsExtern:   true,
+				ExternABI:  decl.ExternABI,
+				Name:       decl.Name,
+				Params:     params,
+				ReturnType: decl.ReturnType,
+				Body:       nil,
+			}, nil
+		}
 		prevTypeParams := l.curTypeParams
 		prevTypeBounds := l.curTypeBounds
 		l.curTypeParams = decl.TypeParams

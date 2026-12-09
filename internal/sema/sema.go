@@ -82,6 +82,7 @@ type Checker struct {
 	loopDepth      int
 	closureStack   []*closureFrame
 	mainDecl       *ast.FuncDecl
+	allowNoMain    bool
 	fnTypes        map[string]bool
 }
 
@@ -174,6 +175,12 @@ func structuredTypeMapToAST(in map[string]baztypes.Type) map[string]ast.Type {
 		out[k] = structuredTypeToAST(v)
 	}
 	return out
+}
+
+func NewLibrary() *Checker {
+	c := New()
+	c.allowNoMain = true
+	return c
 }
 
 func New() *Checker {

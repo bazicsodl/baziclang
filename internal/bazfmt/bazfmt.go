@@ -231,6 +231,13 @@ func writeDecl(b *strings.Builder, d ast.Decl, indent int) error {
 		indentWrite(b, indent, fmt.Sprintf("%senum %s { %s }", prefix, decl.Name, strings.Join(vParts, ", ")))
 	case *ast.FuncDecl:
 		head := "fn " + decl.Name
+		if decl.IsExtern {
+			abi := decl.ExternABI
+			if abi == "" {
+				abi = "C"
+			}
+			head = fmt.Sprintf("extern %q %s", abi, head)
+		}
 		if decl.Public {
 			head = "pub " + head
 		}
@@ -239,6 +246,10 @@ func writeDecl(b *strings.Builder, d ast.Decl, indent int) error {
 		}
 		head += "(" + formatParams(decl.Params) + ")"
 		head += ": " + string(decl.ReturnType)
+		if decl.IsExtern || decl.Body == nil {
+			indentWrite(b, indent, head)
+			return nil
+		}
 		indentWrite(b, indent, head+" {")
 		for _, st := range decl.Body.Stmts {
 			if err := writeStmt(b, st, indent+1); err != nil {

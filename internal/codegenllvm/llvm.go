@@ -616,10 +616,39 @@ func (p llvmFunctionLoopPlan) render() (string, error) {
 }
 
 func (r llvmFunctionRenderer) render(fn *mir.FuncDecl, hasGlobals bool) (string, error) {
+	if fn.IsExtern {
+		return r.renderExternDecl(fn)
+	}
 	if fn.Name == "main" {
 		return r.renderMain(llvmMainRenderPlan{fn: fn, hasGlobals: hasGlobals})
 	}
 	return r.renderFunction(fn)
+}
+
+func (r llvmFunctionRenderer) renderExternDecl(fn *mir.FuncDecl) (string, error) {
+	abiEnv := llvmABIEnv{enums: r.enums, structs: r.structs, ifaces: r.ifaces}
+	retType := ast.TypeVoid
+	if fn.ReturnType.String() != "" {
+		retType = baztypes.ToAST(fn.ReturnType)
+	}
+	llvmRet := "void"
+	if retType != ast.TypeVoid {
+		abi, err := abiEnv.valueABIOrError(retType, "llvm backend: unsupported extern return type '%s' for '%s'", retType, fn.Name)
+		if err != nil {
+			return "", err
+		}
+		llvmRet = abi.LLVMType
+	}
+	params := make([]string, 0, len(fn.Params))
+	for _, p := range fn.Params {
+		pt := baztypes.ToAST(p.Type)
+		abi, err := abiEnv.valueABIOrError(pt, "llvm backend: unsupported extern param type '%s' for '%s.%s'", pt, fn.Name, p.Name)
+		if err != nil {
+			return "", err
+		}
+		params = append(params, abi.LLVMType)
+	}
+	return fmt.Sprintf("declare %s @%s(%s)\n", llvmRet, fn.Name, strings.Join(params, ", ")), nil
 }
 
 func (r llvmFunctionRenderer) renderMain(plan llvmMainRenderPlan) (string, error) {

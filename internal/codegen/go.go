@@ -414,6 +414,9 @@ func buildGoFuncRenderPlan(fn *mir.FuncDecl) (goFuncRenderPlan, error) {
 }
 
 func genFuncMIR(fn *mir.FuncDecl) (string, error) {
+	if fn != nil && fn.IsExtern {
+		return "", fmt.Errorf("go backend does not support extern \"C\" FFI function '%s'; compile with --backend llvm", fn.Name)
+	}
 	plan, err := buildGoFuncRenderPlan(fn)
 	if err != nil {
 		return "", err

@@ -16,6 +16,20 @@ func newFuncChecker(c *Checker, fn *ast.FuncDecl) funcChecker {
 }
 
 func (p funcChecker) run() error {
+	if p.fn.IsExtern {
+		if p.fn.ExternABI != "" && p.fn.ExternABI != "C" {
+			return p.c.nodeError(p.fn, "unsupported extern ABI '%s' (expected \"C\")", p.fn.ExternABI)
+		}
+		for _, param := range p.fn.Params {
+			if !isExternFFIType(param.Type, false) {
+				return p.c.nodeError(p.fn, "extern \"C\" function '%s' parameter '%s' has unsupported FFI type '%s'", p.fn.Name, param.Name, param.Type)
+			}
+		}
+		if !isExternFFIType(p.fn.ReturnType, true) {
+			return p.c.nodeError(p.fn, "extern \"C\" function '%s' has unsupported FFI return type '%s'", p.fn.Name, p.fn.ReturnType)
+		}
+		return nil
+	}
 	restore := p.enter()
 	defer restore()
 
@@ -61,5 +75,16 @@ func (p funcChecker) enter() func() {
 		p.c.currentFnDecl = prevCurrentFnDecl
 		p.c.currentPackage = prevCurrentPackage
 		p.c.fnTypes = prevFnTypes
+	}
+}
+
+func isExternFFIType(t ast.Type, allowVoid bool) bool {
+	switch t {
+	case ast.TypeInt, ast.TypeFloat, ast.TypeBool, ast.TypeString:
+		return true
+	case ast.TypeVoid:
+		return allowVoid
+	default:
+		return false
 	}
 }

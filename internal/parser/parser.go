@@ -88,6 +88,9 @@ func (p *Parser) parseDecl() (ast.Decl, error) {
 		}
 		return p.parseImplDecl()
 	}
+	if p.peek().Kind == lexer.Ident && p.peek().Lexeme == "extern" {
+		return p.parseExternFuncDecl(public)
+	}
 	if p.match(lexer.KwFn) {
 		return p.parseFuncDecl(public)
 	}
@@ -359,6 +362,53 @@ func (p *Parser) parseFuncDecl(public bool) (ast.Decl, error) {
 		Params:          params,
 		ReturnType:      ret,
 		Body:            body,
+	}, nil
+}
+
+func (p *Parser) parseExternFuncDecl(public bool) (ast.Decl, error) {
+	p.match(lexer.Ident) // consume 'extern'
+	start := p.previous()
+	abi := "C"
+	if p.match(lexer.String) {
+		abi = p.previous().Lexeme
+	}
+	if _, err := p.consume(lexer.KwFn, "expected 'fn' after extern ABI"); err != nil {
+		return nil, err
+	}
+	nameTok, err := p.consume(lexer.Ident, "expected extern function name")
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.consume(lexer.LParen, "expected '(' after extern function name"); err != nil {
+		return nil, err
+	}
+	params, err := p.parseParams()
+	if err != nil {
+		return nil, err
+	}
+	endTok, err := p.consume(lexer.RParen, "expected ')' after extern parameters")
+	if err != nil {
+		return nil, err
+	}
+	ret := ast.TypeVoid
+	if p.match(lexer.Colon) {
+		t, err := p.parseType()
+		if err != nil {
+			return nil, err
+		}
+		ret = t
+		endTok = p.previous()
+	}
+	p.match(lexer.Semicolon)
+	return &ast.FuncDecl{
+		NodeInfo:   ast.NodeInfo{Range: source.Join(start.Span, endTok.Span)},
+		Public:     public,
+		IsExtern:   true,
+		ExternABI:  abi,
+		Name:       nameTok.Lexeme,
+		Params:     params,
+		ReturnType: ret,
+		Body:       nil,
 	}, nil
 }
 
