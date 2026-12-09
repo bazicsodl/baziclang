@@ -136,8 +136,8 @@ fn main(): void { println(cmp(2, 1)); }`
 	if !strings.Contains(out, "icmp ne i64") {
 		t.Fatalf("expected int inequality compare in llvm output, got:\n%s", out)
 	}
-	if !strings.Contains(out, "and i8") && !strings.Contains(out, "and i1") {
-		t.Fatalf("expected logical and lowering in llvm output, got:\n%s", out)
+	if !strings.Contains(out, "sc_rhs") || !strings.Contains(out, "phi i8 [ 0,") {
+		t.Fatalf("expected short-circuit logical and lowering in llvm output, got:\n%s", out)
 	}
 }
 

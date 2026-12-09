@@ -178,7 +178,7 @@ func TestEmitParseRuntimeNormalizesNullPointers(t *testing.T) {
 		needle string
 	}{
 		{name: "parse_int select", out: intOut, needle: "%s_safe = select i1 %s_safe_isnull, ptr %s_safe_empty, ptr %s"},
-		{name: "parse_int strtol", out: intOut, needle: "call i64 @strtol(ptr %s_safe, ptr %endptr, i32 10)"},
+		{name: "parse_int strtoll", out: intOut, needle: "call i64 @strtoll(ptr %s_safe, ptr %endptr, i32 10)"},
 		{name: "parse_float select", out: floatOut, needle: "%s_safe = select i1 %s_safe_isnull, ptr %s_safe_empty, ptr %s"},
 		{name: "parse_float strtod", out: floatOut, needle: "call double @strtod(ptr %s_safe, ptr %endptr)"},
 	} {

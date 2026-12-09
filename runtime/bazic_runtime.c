@@ -442,9 +442,15 @@ void __bazic_arr_grow(BazicArray *arr, int64_t elem_size) {
 		__bazic_rc_retain(arr->owner);
 		return;
 	}
-	int64_t new_cap = arr->cap > 0 ? arr->cap * 2 : 4;
-	if (new_cap <= arr->len) {
-		new_cap = arr->len + 1;
+	int64_t new_cap = arr->cap;
+	if (arr->len >= arr->cap) {
+		new_cap = arr->cap > 0 ? arr->cap * 2 : 4;
+		if (new_cap <= arr->len) {
+			new_cap = arr->len + 1;
+		}
+	}
+	if (new_cap < 4) {
+		new_cap = 4;
 	}
 	void *new_data = __bazic_rc_alloc_raw(new_cap * elem_size, BAZIC_ARC_ARRAY);
 	if (arr->len > 0 && arr->data != NULL) {

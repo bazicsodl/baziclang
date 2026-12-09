@@ -130,9 +130,9 @@ func LLVMPrintfFormat(isPrintln bool, argType ast.Type, isEnum bool) (string, bo
 	switch {
 	case argType == ast.TypeInt || isEnum:
 		if isPrintln {
-			return "%ld\n", true
+			return "%lld\n", true
 		}
-		return "%ld", true
+		return "%lld", true
 	case argType == ast.TypeFloat:
 		if isPrintln {
 			return "%g\n", true

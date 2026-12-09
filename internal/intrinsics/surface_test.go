@@ -126,8 +126,8 @@ func TestLLVMPrintfFormatTracksSharedBuiltinPrintRules(t *testing.T) {
 		isEnum    bool
 		want      string
 	}{
-		{name: "int", argType: ast.TypeInt, want: "%ld"},
-		{name: "enum", argType: ast.Type("Role"), isEnum: true, want: "%ld"},
+		{name: "int", argType: ast.TypeInt, want: "%lld"},
+		{name: "enum", argType: ast.Type("Role"), isEnum: true, want: "%lld"},
 		{name: "float", argType: ast.TypeFloat, want: "%g"},
 		{name: "string", argType: ast.TypeString, want: "%s"},
 		{name: "bool_newline", isPrintln: true, argType: ast.TypeBool, want: "%s\n"},

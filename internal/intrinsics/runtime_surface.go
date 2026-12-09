@@ -97,7 +97,7 @@ func LLVMRuntimePreludeDecls() []string {
 		"declare i32 @toupper(i32)\n",
 		"declare i32 @tolower(i32)\n",
 		"declare i32 @isspace(i32)\n",
-		"declare i64 @strtol(ptr, ptr, i32)\n",
+		"declare i64 @strtoll(ptr, ptr, i32)\n",
 		"declare double @strtod(ptr, ptr)\n",
 		"declare i32 @snprintf(ptr, i64, ptr, ...)\n",
 		"declare ptr @malloc(i64)\n",
