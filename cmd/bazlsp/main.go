@@ -11,6 +11,7 @@ import (
 
 	"baziclang/internal/bazfmt"
 	"baziclang/internal/diag"
+	"baziclang/internal/docgen"
 	"baziclang/internal/langsurface"
 	"baziclang/internal/lexer"
 	"baziclang/internal/parser"
@@ -203,7 +204,7 @@ func main() {
 				publishDiagnostics(params.TextDocument.URI, state.Text)
 			}
 		case "textDocument/completion":
-			writeResponse(req.ID, completionItemsForSurface())
+			writeResponse(req.ID, completionItemsWithWorkspace(docs))
 		case "textDocument/definition":
 			var params struct {
 				TextDocument struct {
@@ -222,19 +223,8 @@ func main() {
 				writeResponse(req.ID, []location{})
 				continue
 			}
-			pos, ok := state.Symbols[word]
-			if !ok {
-				writeResponse(req.ID, []location{})
-				continue
-			}
-			loc := location{
-				URI: params.TextDocument.URI,
-				Range: lspRange{
-					Start: pos,
-					End:   pos,
-				},
-			}
-			writeResponse(req.ID, []location{loc})
+			locs := findDefinitions(params.TextDocument.URI, word, docs)
+			writeResponse(req.ID, locs)
 		case "textDocument/rename":
 			var params struct {
 				TextDocument struct {
@@ -290,7 +280,7 @@ func main() {
 				writeResponse(req.ID, hover{Contents: ""})
 				continue
 			}
-			msg := hoverFor(word)
+			msg := hoverForWorkspace(params.TextDocument.URI, word, docs)
 			writeResponse(req.ID, hover{Contents: msg})
 		case "textDocument/formatting":
 			var params documentFormattingParams
@@ -672,4 +662,101 @@ func findWordEdits(text, word, newName string) []textEdit {
 	return edits
 }
 
-// uriToPath intentionally omitted: current diagnostics are source-text based.
+// Workspace-aware completion, hover, and cross-file definition helpers.
+func completionItemsWithWorkspace(docs map[string]*docState) []completionItem {
+	items := completionItemsForSurface()
+	seen := make(map[string]bool, len(items))
+	for _, it := range items {
+		seen[it.Label] = true
+	}
+	for uri, st := range docs {
+		if st == nil {
+			continue
+		}
+		extracted, err := docgen.ExtractSource(uri, st.Text, true)
+		if err != nil {
+			continue
+		}
+		for _, d := range extracted {
+			if seen[d.Name] {
+				continue
+			}
+			seen[d.Name] = true
+			kind := 3 // Function
+			switch d.Kind {
+			case "struct":
+				kind = 22
+			case "enum":
+				kind = 13
+			case "interface":
+				kind = 8
+			case "const", "let":
+				kind = 6
+			}
+			items = append(items, completionItem{Label: d.Name, Kind: kind})
+		}
+	}
+	return items
+}
+
+func findDefinitions(currentURI, word string, docs map[string]*docState) []location {
+	if st := docs[currentURI]; st != nil {
+		if pos, ok := st.Symbols[word]; ok {
+			return []location{{URI: currentURI, Range: lspRange{Start: pos, End: pos}}}
+		}
+	}
+	var out []location
+	for uri, st := range docs {
+		if uri == currentURI || st == nil {
+			continue
+		}
+		if pos, ok := st.Symbols[word]; ok {
+			out = append(out, location{URI: uri, Range: lspRange{Start: pos, End: pos}})
+		}
+	}
+	return out
+}
+
+func hoverForWorkspace(currentURI, word string, docs map[string]*docState) string {
+	// Check current document first, then other open workspace docs for AST-backed signatures + /// docs.
+	checkDoc := func(uri string, st *docState) string {
+		if st == nil {
+			return ""
+		}
+		items, err := docgen.ExtractSource(uri, st.Text, true)
+		if err != nil {
+			return ""
+		}
+		for _, it := range items {
+			if it.Name == word {
+				var b strings.Builder
+				b.WriteString("```bazic\n")
+				b.WriteString(it.Signature)
+				if len(it.Fields) > 0 {
+					b.WriteString(" { ")
+					b.WriteString(strings.Join(it.Fields, ", "))
+					b.WriteString(" }")
+				}
+				b.WriteString("\n```")
+				if it.Doc != "" {
+					b.WriteString("\n\n")
+					b.WriteString(it.Doc)
+				}
+				return b.String()
+			}
+		}
+		return ""
+	}
+	if msg := checkDoc(currentURI, docs[currentURI]); msg != "" {
+		return msg
+	}
+	for uri, st := range docs {
+		if uri == currentURI {
+			continue
+		}
+		if msg := checkDoc(uri, st); msg != "" {
+			return msg
+		}
+	}
+	return hoverFor(word)
+}

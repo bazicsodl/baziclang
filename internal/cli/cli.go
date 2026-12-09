@@ -18,6 +18,7 @@ import (
 	"baziclang/internal/bazlint"
 	"baziclang/internal/codegenllvm"
 	"baziclang/internal/compiler"
+	"baziclang/internal/docgen"
 	"baziclang/internal/pkgm"
 	"baziclang/internal/releasecontract"
 	"baziclang/internal/testrun"
@@ -100,6 +101,8 @@ func Run(args []string, opts Options) int {
 		return testCmd(name, defaultBackend, args[2:])
 	case "lint":
 		return lintCmd(name, args[2:])
+	case "doc":
+		return docCmd(name, args[2:])
 	case "check":
 		return checkCmd(name, args[2:])
 	case "emit-llvm":
@@ -230,6 +233,41 @@ func transpileCmd(binaryName string, args []string) int {
 		return 0
 	}
 	if err := os.WriteFile(*out, []byte(goSrc), 0644); err != nil {
+		return die(err.Error())
+	}
+	fmt.Printf("Wrote %s\n", *out)
+	return 0
+}
+
+func docCmd(binaryName string, args []string) int {
+	args = normalizeArgs(args, map[string]bool{
+		"-o":       true,
+		"--format": true,
+		"--all":    false,
+	})
+	fs := flag.NewFlagSet("doc", flag.ExitOnError)
+	out := fs.String("o", "", "output documentation file path")
+	format := fs.String("format", "md", "output format: md|html")
+	all := fs.Bool("all", false, "include private undocumented declarations")
+	_ = fs.Parse(args)
+	target := "."
+	if fs.NArg() == 1 {
+		target = fs.Arg(0)
+	} else if fs.NArg() > 1 {
+		return die(fmt.Sprintf("usage: %s doc [--format md|html] [--all] [-o out.md] [path]", binaryName))
+	}
+	rendered, err := docgen.Generate(target, docgen.Options{
+		IncludePrivate: *all,
+		Format:         *format,
+	})
+	if err != nil {
+		return die(err.Error())
+	}
+	if *out == "" {
+		fmt.Print(rendered)
+		return 0
+	}
+	if err := os.WriteFile(*out, []byte(rendered), 0644); err != nil {
 		return die(err.Error())
 	}
 	fmt.Printf("Wrote %s\n", *out)

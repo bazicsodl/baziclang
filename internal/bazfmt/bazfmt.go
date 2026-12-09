@@ -13,6 +13,7 @@ import (
 )
 
 func Format(src string) (string, error) {
+	src = strings.ReplaceAll(src, "\r\n", "\n")
 	tokens, err := lexer.New(src).Tokenize()
 	if err != nil {
 		return "", err
@@ -21,8 +22,62 @@ func Format(src string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	commentLines := extractLineComments(src)
+	emittedComment := map[int]bool{}
+	writeLeadingComments := func(b *strings.Builder, targetLine int) {
+		if targetLine <= 1 {
+			return
+		}
+		var group []int
+		for ln := targetLine - 1; ln >= 1; ln-- {
+			if _, ok := commentLines[ln]; ok && !emittedComment[ln] {
+				group = append(group, ln)
+				continue
+			}
+			break
+		}
+		for i := len(group) - 1; i >= 0; i-- {
+			ln := group[i]
+			emittedComment[ln] = true
+			b.WriteString(commentLines[ln])
+			b.WriteByte('\n')
+		}
+	}
+
 	var b strings.Builder
+	firstDeclLine := 0
+	if prog.Package != nil && prog.Package.Span().Start.Line > 0 {
+		firstDeclLine = prog.Package.Span().Start.Line
+	} else if len(prog.Decls) > 0 {
+		firstDeclLine = prog.Decls[0].Span().Start.Line
+	}
+	// Preserve top-of-file header comments separated by a blank line before the first decl.
+	if firstDeclLine > 1 {
+		headerEnd := firstDeclLine - 1
+		for headerEnd >= 1 {
+			if _, ok := commentLines[headerEnd]; ok {
+				headerEnd--
+			} else {
+				break
+			}
+		}
+		var headerLines []int
+		for ln := 1; ln <= headerEnd; ln++ {
+			if _, ok := commentLines[ln]; ok {
+				headerLines = append(headerLines, ln)
+			}
+		}
+		if len(headerLines) > 0 {
+			for _, ln := range headerLines {
+				emittedComment[ln] = true
+				b.WriteString(commentLines[ln])
+				b.WriteByte('\n')
+			}
+			b.WriteByte('\n')
+		}
+	}
 	if prog.Package != nil {
+		writeLeadingComments(&b, prog.Package.Span().Start.Line)
 		b.WriteString("package ")
 		b.WriteString(prog.Package.Name)
 		if len(prog.Decls) > 0 {
@@ -33,6 +88,7 @@ func Format(src string) (string, error) {
 		if i > 0 {
 			b.WriteString("\n\n")
 		}
+		writeLeadingComments(&b, d.Span().Start.Line)
 		if err := writeDecl(&b, d, 0); err != nil {
 			return "", err
 		}
@@ -42,6 +98,18 @@ func Format(src string) (string, error) {
 		out += "\n"
 	}
 	return out, nil
+}
+
+func extractLineComments(src string) map[int]string {
+	out := map[int]string{}
+	lines := strings.Split(src, "\n")
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "//") {
+			out[i+1] = trimmed
+		}
+	}
+	return out
 }
 
 func FormatFile(path string) (bool, error) {

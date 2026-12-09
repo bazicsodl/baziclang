@@ -46,7 +46,7 @@ func runAxiom(args []string) int {
 		return cmdVerify(rest)
 	case "clean":
 		return cmdClean(rest)
-	case "build", "run", "test", "fmt", "lint", "check":
+	case "build", "run", "test", "fmt", "lint", "check", "doc":
 		return delegateCompiler(cmd, rest)
 	case "version", "-v", "--version":
 		fmt.Printf("axiom-pm %s\n", axiomVersion)

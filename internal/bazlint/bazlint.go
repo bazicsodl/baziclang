@@ -7,6 +7,10 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"baziclang/internal/ast"
+	"baziclang/internal/lexer"
+	"baziclang/internal/parser"
 )
 
 type Issue struct {
@@ -105,15 +109,16 @@ func lintFile(path, src string) []Issue {
 			},
 		},
 	}
+	cleaned := maskLineComments(src)
 	for _, lint := range lints {
-		matches := lint.Pattern.FindAllStringSubmatchIndex(src, -1)
+		matches := lint.Pattern.FindAllStringSubmatchIndex(cleaned, -1)
 		for _, m := range matches {
 			if len(m) < 2 {
 				continue
 			}
 			idx := m[0]
 			if lint.Rule == "BL003" && len(m) >= 4 {
-				name := src[m[2]:m[3]]
+				name := cleaned[m[2]:m[3]]
 				if name != strings.ToLower(name) && !strings.Contains(name, "_") {
 					line, col := lineColAt(src, m[2])
 					issues = append(issues, Issue{
@@ -139,7 +144,223 @@ func lintFile(path, src string) []Issue {
 			})
 		}
 	}
+	issues = append(issues, lintAST(path, src)...)
 	return issues
+}
+
+func maskLineComments(src string) string {
+	var b strings.Builder
+	b.Grow(len(src))
+	inStr := false
+	escaped := false
+	inComment := false
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		if inComment {
+			if c == '\n' {
+				inComment = false
+				b.WriteByte('\n')
+			} else {
+				b.WriteByte(' ')
+			}
+			continue
+		}
+		if inStr {
+			b.WriteByte(c)
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if c == '"' {
+			inStr = true
+			b.WriteByte(c)
+			continue
+		}
+		if c == '/' && i+1 < len(src) && src[i+1] == '/' {
+			inComment = true
+			b.WriteString("  ")
+			i++
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func lintAST(path, src string) []Issue {
+	tokens, err := lexer.New(src).Tokenize()
+	if err != nil {
+		return nil
+	}
+	prog, err := parser.New(tokens).ParseProgram()
+	if err != nil {
+		return nil
+	}
+	var issues []Issue
+	for _, decl := range prog.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
+		}
+		params := map[string]bool{}
+		for _, p := range fn.Params {
+			params[p.Name] = true
+		}
+		lintBlock(path, fn.Body, params, &issues)
+	}
+	return issues
+}
+
+func lintBlock(path string, blk *ast.BlockStmt, params map[string]bool, issues *[]Issue) {
+	if blk == nil {
+		return
+	}
+	terminated := false
+	for _, st := range blk.Stmts {
+		if terminated {
+			sp := st.Span()
+			*issues = append(*issues, Issue{
+				File:    path,
+				Line:    max1(sp.Start.Line),
+				Column:  max1(sp.Start.Col),
+				Rule:    "BL007",
+				Message: "unreachable code after return, break, or continue",
+			})
+			break
+		}
+		switch s := st.(type) {
+		case *ast.ReturnStmt, *ast.BreakStmt, *ast.ContinueStmt:
+			if r, ok := s.(*ast.ReturnStmt); ok && r.Value != nil {
+				lintExpr(path, r.Value, issues)
+			}
+			terminated = true
+		case *ast.LetStmt:
+			if s.Name != "_" && params[s.Name] {
+				sp := s.Span()
+				*issues = append(*issues, Issue{
+					File:    path,
+					Line:    max1(sp.Start.Line),
+					Column:  max1(sp.Start.Col),
+					Rule:    "BL010",
+					Message: fmt.Sprintf("local variable '%s' shadows function parameter", s.Name),
+				})
+			}
+			lintExpr(path, s.Init, issues)
+		case *ast.AssignStmt:
+			lintExpr(path, s.Value, issues)
+		case *ast.ExprStmt:
+			lintExpr(path, s.Expr, issues)
+		case *ast.IfStmt:
+			lintExpr(path, s.Cond, issues)
+			if s.Then != nil && len(s.Then.Stmts) == 0 && !isConformancePath(path) {
+				sp := s.Span()
+				*issues = append(*issues, Issue{
+					File:    path,
+					Line:    max1(sp.Start.Line),
+					Column:  max1(sp.Start.Col),
+					Rule:    "BL008",
+					Message: "empty if block body",
+				})
+			}
+			lintBlock(path, s.Then, params, issues)
+			if s.Else != nil {
+				if len(s.Else.Stmts) == 0 && !isConformancePath(path) {
+					sp := s.Else.Span()
+					*issues = append(*issues, Issue{
+						File:    path,
+						Line:    max1(sp.Start.Line),
+						Column:  max1(sp.Start.Col),
+						Rule:    "BL008",
+						Message: "empty else block body",
+					})
+				}
+				lintBlock(path, s.Else, params, issues)
+			}
+		case *ast.WhileStmt:
+			lintExpr(path, s.Cond, issues)
+			if s.Body != nil && len(s.Body.Stmts) == 0 && !isConformancePath(path) {
+				sp := s.Span()
+				*issues = append(*issues, Issue{
+					File:    path,
+					Line:    max1(sp.Start.Line),
+					Column:  max1(sp.Start.Col),
+					Rule:    "BL008",
+					Message: "empty while block body",
+				})
+			}
+			lintBlock(path, s.Body, params, issues)
+		case *ast.ForInStmt:
+			lintExpr(path, s.Iterable, issues)
+			lintBlock(path, s.Body, params, issues)
+		case *ast.MatchStmt:
+			lintExpr(path, s.Subject, issues)
+			for _, arm := range s.Arms {
+				lintExpr(path, arm.Guard, issues)
+				lintBlock(path, arm.Body, params, issues)
+			}
+		}
+	}
+}
+
+func lintExpr(path string, e ast.Expr, issues *[]Issue) {
+	if e == nil {
+		return
+	}
+	switch ex := e.(type) {
+	case *ast.BinaryExpr:
+		if ex.Op == "==" || ex.Op == "!=" {
+			if li, ok1 := ex.Left.(*ast.IdentExpr); ok1 {
+				if ri, ok2 := ex.Right.(*ast.IdentExpr); ok2 && li.Name == ri.Name {
+					sp := ex.Span()
+					*issues = append(*issues, Issue{
+						File:    path,
+						Line:    max1(sp.Start.Line),
+						Column:  max1(sp.Start.Col),
+						Rule:    "BL009",
+						Message: fmt.Sprintf("self-comparison '%s %s %s' is always constant", li.Name, ex.Op, ri.Name),
+					})
+				}
+			}
+			if _, ok := ex.Right.(*ast.BoolExpr); ok && !isConformancePath(path) {
+				sp := ex.Span()
+				*issues = append(*issues, Issue{
+					File:    path,
+					Line:    max1(sp.Start.Line),
+					Column:  max1(sp.Start.Col),
+					Rule:    "BL009",
+					Message: "redundant comparison to boolean literal",
+				})
+			}
+		}
+		lintExpr(path, ex.Left, issues)
+		lintExpr(path, ex.Right, issues)
+	case *ast.UnaryExpr:
+		lintExpr(path, ex.Right, issues)
+	case *ast.CallExpr:
+		for _, a := range ex.Args {
+			lintExpr(path, a, issues)
+		}
+	case *ast.TryExpr:
+		lintExpr(path, ex.Expr, issues)
+	case *ast.FuncLitExpr:
+		pMap := map[string]bool{}
+		for _, p := range ex.Params {
+			pMap[p.Name] = true
+		}
+		lintBlock(path, ex.Body, pMap, issues)
+	}
+}
+
+func max1(v int) int {
+	if v < 1 {
+		return 1
+	}
+	return v
 }
 
 func lineColAt(src string, idx int) (int, int) {
