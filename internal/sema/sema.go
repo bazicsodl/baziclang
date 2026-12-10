@@ -2129,6 +2129,19 @@ func (c *Checker) currentBareImportPackageIDs() []string {
 	return out
 }
 
+func (c *Checker) updateStruct(name string, sig StructSig) {
+	if sig.InternalName != "" {
+		c.internalStructs[sig.InternalName] = sig
+	}
+	if sig.PackageID == "" {
+		c.structs[name] = sig
+		return
+	}
+	if byPkg := c.packageStructs[sig.PackageID]; byPkg != nil {
+		byPkg[name] = sig
+	}
+}
+
 func (c *Checker) registerStruct(name string, sig StructSig) error {
 	if sig.InternalName != "" {
 		if existing, exists := c.internalStructs[sig.InternalName]; exists && existing.PackageID != sig.PackageID {

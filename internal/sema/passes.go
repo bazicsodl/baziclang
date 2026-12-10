@@ -70,6 +70,14 @@ func (p declCollector) collectStruct(decl *ast.StructDecl) error {
 		}
 		decl.TypeParamBounds[tp] = canon
 	}
+	// Pre-register struct name so self-referential fields (e.g., `children: []VNode`) resolve cleanly.
+	sig := structSig(decl.TypeParams, decl.TypeParamBounds, map[string]ast.Type{})
+	sig.PackageID = decl.PackageID
+	sig.Public = decl.Public
+	sig.InternalName = firstNonEmpty(decl.InternalName, decl.Name)
+	if err := p.c.registerStruct(decl.Name, sig); err != nil {
+		return p.c.nodeError(decl, "%s", err.Error())
+	}
 	fields := map[string]ast.Type{}
 	for i := range decl.Fields {
 		f := &decl.Fields[i]
@@ -83,13 +91,11 @@ func (p declCollector) collectStruct(decl *ast.StructDecl) error {
 		f.Type = canon
 		fields[f.Name] = f.Type
 	}
-	sig := structSig(decl.TypeParams, decl.TypeParamBounds, fields)
-	sig.PackageID = decl.PackageID
-	sig.Public = decl.Public
-	sig.InternalName = firstNonEmpty(decl.InternalName, decl.Name)
-	if err := p.c.registerStruct(decl.Name, sig); err != nil {
-		return p.c.nodeError(decl, "%s", err.Error())
-	}
+	finalSig := structSig(decl.TypeParams, decl.TypeParamBounds, fields)
+	finalSig.PackageID = decl.PackageID
+	finalSig.Public = decl.Public
+	finalSig.InternalName = firstNonEmpty(decl.InternalName, decl.Name)
+	p.c.updateStruct(decl.Name, finalSig)
 	return nil
 }
 

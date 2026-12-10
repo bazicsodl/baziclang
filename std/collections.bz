@@ -69,6 +69,43 @@ fn str_set_values(s: StringSet): []string {
 }
 
 
+fn str_index_of(s: string, needle: string): int {
+    return __std_str_index_of(s, needle)
+}
+
+
+fn str_slice(s: string, start: int, length: int): string {
+    return __std_str_slice(s, start, length)
+}
+
+
+fn str_split(s: string, sep: string): []string {
+    let out: []string = []
+    if sep == "" {
+        out = push(out, s)
+        return out
+    }
+    let cur = s
+    let sep_len = len(sep)
+    while true {
+        let idx = __std_str_index_of(cur, sep)
+        if idx < 0 {
+            out = push(out, cur)
+            break
+        }
+        out = push(out, __std_str_slice(cur, 0, idx))
+        let rem_start = idx + sep_len
+        let rem_len = len(cur) - rem_start
+        if rem_len <= 0 {
+            out = push(out, "")
+            break
+        }
+        cur = __std_str_slice(cur, rem_start, rem_len)
+    }
+    return out
+}
+
+
 struct IntSet {
     items: Map[int, bool]
 }

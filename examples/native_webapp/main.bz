@@ -1,0 +1,207 @@
+import "std"
+
+fn build_app(): WebApp {
+    let app = webapp_new("Bazic Native Full-Stack App")
+    let store = app.store
+    ui_store_write_int(store, "clicks", 0)
+    ui_store_write(store, "tab", "overview")
+    ui_store_write(store, "modal", "closed")
+    ui_store_write(store, "query", "")
+
+    app = webapp_layout(app, fn(ctx: WebCtx, body: VNode): VNode {
+        let theme = ui_store_read(store, "__theme__", "dark")
+        let next_label = "Light Mode"
+        if theme == "light" {
+            next_label = "Dark Mode"
+        }
+        let nav = bz_navbar("Bazic UI", [
+            bz_nav_link("Home", "/", ctx.path == "/"),
+            bz_nav_link("Components", "/components", ctx.path == "/components"),
+            bz_nav_link("Profile #42", "/users/42", starts_with(ctx.path, "/users/"))
+        ], [
+            bz_button(next_label, "ghost", "toggle_theme")
+        ])
+        let side = bz_sidebar("Navigation", [
+            bz_nav_link("Dashboard", "/", ctx.path == "/"),
+            bz_nav_link("UI Component Kit", "/components", ctx.path == "/components"),
+            bz_nav_link("Dynamic Route /users/42", "/users/42", starts_with(ctx.path, "/users/"))
+        ])
+        let foot = bz_footer("Powered by Bazic-Lang Native Compiler (LLVM + ARC + Zero-JS-Framework SSR)")
+        return bz_app_shell(nav, side, [body], foot)
+    })
+
+    app = webapp_page(app, "/", fn(_: WebCtx): VNode {
+        let clicks = ui_store_read_int(store, "clicks", 0)
+        let q = ui_store_read(store, "query", "")
+        let is_modal = ui_store_read(store, "modal", "closed") == "open"
+        return bz_vstack([
+            bz_hero(
+                "Bazic Native Web",
+                "Full-Stack Reactive Apps in Pure Compiled Bazic",
+                "Zero Node.js, zero npm, zero React. Native SSR HTML5 + live DOM hydration compiled straight to machine code.",
+                [
+                    bz_button("Increment (" + str(clicks) + ")", "primary", "inc"),
+                    bz_button("Decrement", "secondary", "dec"),
+                    bz_button("Reset", "ghost", "reset"),
+                    bz_button("Open Modal", "secondary", "modal_open")
+                ]
+            ),
+            bz_grid(3, [
+                bz_stat_card("Interactive Clicks", str(clicks), "Live Reactive", "primary"),
+                bz_stat_card("UI Components", "35+", "Zero Deps", "success"),
+                bz_stat_card("Runtime", "LLVM -O2", "Deterministic ARC", "warn")
+            ]),
+            bz_card("Live Reactive Search", [
+                bz_search_bar("q", "Filter features...", q, "search"),
+                bz_muted("Current query: " + q)
+            ]),
+            bz_modal("Native Bazic Modal", is_modal, "modal_close", [
+                bz_p("This modal opened and closed through a compiled native Bazic server action."),
+                bz_button("Got it", "primary", "modal_close")
+            ])
+        ])
+    })
+
+    app = webapp_page(app, "/components", fn(_: WebCtx): VNode {
+        let active_tab = ui_store_read(store, "tab", "overview")
+        return bz_vstack([
+            bz_breadcrumb(["Home", "Components"], ["/", "/components"]),
+            bz_h1("Bazic Native Component Ecosystem"),
+            bz_tabs(["Overview", "Data Table", "Forms"], ["overview", "table", "forms"], active_tab, "tab:"),
+            bz_alert("Native Design System:", "All 35+ components render safely on the server and hydrate live.", "success"),
+            bz_progress(85, "Compiler & Ecosystem Readiness: 85%"),
+            bz_table(
+                ["Component", "Category", "Status"],
+                [
+                    ["bz_app_shell / bz_navbar", "Layout", "Ready"],
+                    ["bz_table / bz_stat_card", "Data Display", "Ready"],
+                    ["bz_form / bz_select / bz_switch", "Forms", "Ready"],
+                    ["bz_modal / bz_tabs / bz_toast", "Interactive", "Ready"]
+                ]
+            ),
+            bz_code_block("bazic", "let btn = bz_button(\"Save\", \"primary\", \"save_item\")")
+        ])
+    })
+
+    app = webapp_page(app, "/users/:id", fn(ctx: WebCtx): VNode {
+        let uid = "unknown"
+        if has(ctx.params, "id") {
+            uid = ctx.params["id"]
+        }
+        return bz_vstack([
+            bz_breadcrumb(["Home", "Users", uid], ["/", "/users/" + uid, "/users/" + uid]),
+            bz_card("User Profile #" + uid, [
+                bz_hstack([bz_avatar("BZ"), bz_h2("Developer #" + uid), bz_badge("Verified", "success")]),
+                bz_p("Dynamic route parameter :id resolved natively as " + uid + ".")
+            ])
+        ])
+    })
+
+    app = webapp_api(app, "GET", "/api/stats", fn(_: WebCtx): WebResp {
+        let clicks = ui_store_read_int(store, "clicks", 0)
+        return web_resp_json(200, "{\"ok\":true,\"clicks\":" + str(clicks) + ",\"engine\":\"bazic-native\"}")
+    })
+
+    app = webapp_action(app, "inc", fn(_: WebCtx): void {
+        let _ = ui_store_inc(store, "clicks", 1)
+    })
+    app = webapp_action(app, "dec", fn(_: WebCtx): void {
+        let _ = ui_store_inc(store, "clicks", -1)
+    })
+    app = webapp_action(app, "reset", fn(_: WebCtx): void {
+        ui_store_write_int(store, "clicks", 0)
+    })
+    app = webapp_action(app, "toggle_theme", fn(_: WebCtx): void {
+        let cur = ui_store_read(store, "__theme__", "dark")
+        if cur == "dark" {
+            ui_store_write(store, "__theme__", "light")
+        } else {
+            ui_store_write(store, "__theme__", "dark")
+        }
+    })
+    app = webapp_action(app, "modal_open", fn(_: WebCtx): void {
+        ui_store_write(store, "modal", "open")
+    })
+    app = webapp_action(app, "modal_close", fn(_: WebCtx): void {
+        ui_store_write(store, "modal", "closed")
+    })
+    app = webapp_action(app, "search", fn(ctx: WebCtx): void {
+        ui_store_write(store, "query", ctx.value)
+    })
+    app = webapp_action(app, "tab:", fn(ctx: WebCtx): void {
+        let t = str_slice(ctx.action, 4, len(ctx.action) - 4)
+        ui_store_write(store, "tab", t)
+    })
+
+    return app
+}
+
+fn local_http(addr: string, method: string, path: string, body: string): string {
+    let c = tcp_connect(addr)
+    if !c.is_ok {
+        return ""
+    }
+    let conn = c.value
+    let req = method + " " + path + " HTTP/1.1\r\nHost: " + addr + "\r\nContent-Length: " + str(len(body)) + "\r\nConnection: close\r\n\r\n" + body
+    let _ = tcp_write(conn, req)
+    let out = ""
+    let guard = 0
+    while guard < 64 {
+        let ch = tcp_read(conn, 65536)
+        if !ch.is_ok || len(ch.value) == 0 {
+            break
+        }
+        out = out + ch.value
+        guard = guard + 1
+    }
+    tcp_close(conn)
+    return out
+}
+
+fn verify_live_webapp(): bool {
+    let app = build_app()
+    let ln_res = tcp_listen("127.0.0.1:0")
+    if !ln_res.is_ok {
+        return false
+    }
+    let ln = ln_res.value
+    let addr_res = tcp_local_addr(ln)
+    if !addr_res.is_ok {
+        tcp_close(ln)
+        return false
+    }
+    let addr = addr_res.value
+    let srv = thread_spawn(fn(): void {
+        webapp_serve_on_listener(app, ln, 5)
+    })
+
+    let r_home = local_http(addr, "GET", "/", "")
+    let r_comp = local_http(addr, "GET", "/components", "")
+    let r_user = local_http(addr, "GET", "/users/42", "")
+    let r_act = local_http(addr, "POST", "/_bazic/dispatch", "_path=/&_action=inc&_value=")
+    let r_api = local_http(addr, "GET", "/api/stats", "")
+
+    let joined = thread_join(srv)
+    tcp_close(ln)
+
+    let ok1 = contains(r_home, "Full-Stack Reactive Apps") && contains(r_home, "__bazic_root")
+    let ok2 = contains(r_comp, "Bazic Native Component Ecosystem") && contains(r_comp, "bz-table")
+    let ok3 = contains(r_user, "User Profile #42")
+    let ok4 = contains(r_act, "Increment (1)")
+    let ok5 = contains(r_api, "\"clicks\":1")
+    return joined && ok1 && ok2 && ok3 && ok4 && ok5
+}
+
+fn main(): void {
+    let args = os_args()
+    if contains(args, "--verify") {
+        if verify_live_webapp() {
+            println("NATIVE_WEBAPP_OK")
+        } else {
+            println("NATIVE_WEBAPP_FAIL")
+        }
+        return
+    }
+    let app = build_app()
+    let _ = webapp_listen(app, "127.0.0.1:8080")
+}

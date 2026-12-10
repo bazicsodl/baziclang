@@ -1,0 +1,122 @@
+/// Bazic Native Desktop GUI Toolkit (std/gui.bz)
+/// Backed by native Win32 (user32/gdi32/comctl32) on Windows LLVM builds
+/// with double-buffered 2D canvas and direct Bazic closure callbacks.
+
+fn gui_rgb(r: int, g: int, b: int): int {
+    let rc = math_clamp_int(r, 0, 255)
+    let gc = math_clamp_int(g, 0, 255)
+    let bc = math_clamp_int(b, 0, 255)
+    return (rc * 65536) + (gc * 256) + bc
+}
+
+fn gui_window(title: string, width: int, height: int): int {
+    return __std_gui_window(title, width, height)
+}
+
+fn gui_show(win: int): bool {
+    return __std_gui_show(win)
+}
+
+fn gui_close(win: int): bool {
+    return __std_gui_close(win)
+}
+
+fn gui_set_title(win: int, title: string): bool {
+    return __std_gui_set_title(win, title)
+}
+
+fn gui_label(win: int, text: string, x: int, y: int, w: int, h: int): int {
+    return __std_gui_label(win, text, x, y, w, h)
+}
+
+fn gui_button(win: int, label: string, x: int, y: int, w: int, h: int, on_click: fn(): void): int {
+    return __std_gui_button(win, label, x, y, w, h, on_click)
+}
+
+fn gui_input(win: int, placeholder: string, x: int, y: int, w: int, h: int): int {
+    return __std_gui_input(win, placeholder, x, y, w, h)
+}
+
+fn gui_textarea(win: int, x: int, y: int, w: int, h: int): int {
+    return __std_gui_textarea(win, x, y, w, h)
+}
+
+fn gui_checkbox(win: int, label: string, x: int, y: int, w: int, h: int, checked: bool): int {
+    return __std_gui_checkbox(win, label, x, y, w, h, checked)
+}
+
+fn gui_listbox(win: int, x: int, y: int, w: int, h: int): int {
+    return __std_gui_listbox(win, x, y, w, h)
+}
+
+fn gui_listbox_add(widget: int, item: string): bool {
+    return __std_gui_listbox_add(widget, item)
+}
+
+fn gui_listbox_selected(widget: int): string {
+    return __std_gui_listbox_selected(widget)
+}
+
+fn gui_progress(win: int, x: int, y: int, w: int, h: int): int {
+    return __std_gui_progress(win, x, y, w, h)
+}
+
+fn gui_progress_set(widget: int, pct: int): bool {
+    return __std_gui_progress_set(widget, pct)
+}
+
+fn gui_get_text(widget: int): string {
+    return __std_gui_get_text(widget)
+}
+
+fn gui_set_text(widget: int, text: string): bool {
+    return __std_gui_set_text(widget, text)
+}
+
+fn gui_get_checked(widget: int): bool {
+    return __std_gui_get_checked(widget)
+}
+
+fn gui_set_checked(widget: int, checked: bool): bool {
+    return __std_gui_set_checked(widget, checked)
+}
+
+fn gui_canvas(win: int, x: int, y: int, w: int, h: int): int {
+    return __std_gui_canvas(win, x, y, w, h)
+}
+
+fn gui_canvas_clear(canvas: int, rgb: int): bool {
+    return __std_gui_canvas_clear(canvas, rgb)
+}
+
+fn gui_canvas_rect(canvas: int, x: int, y: int, w: int, h: int, rgb: int): bool {
+    return __std_gui_canvas_rect(canvas, x, y, w, h, rgb)
+}
+
+fn gui_canvas_circle(canvas: int, cx: int, cy: int, radius: int, rgb: int): bool {
+    return __std_gui_canvas_circle(canvas, cx, cy, radius, rgb)
+}
+
+fn gui_canvas_line(canvas: int, x1: int, y1: int, x2: int, y2: int, rgb: int): bool {
+    return __std_gui_canvas_line(canvas, x1, y1, x2, y2, rgb)
+}
+
+fn gui_canvas_text(canvas: int, x: int, y: int, text: string, rgb: int): bool {
+    return __std_gui_canvas_text(canvas, x, y, text, rgb)
+}
+
+fn gui_message_box(win: int, title: string, message: string): bool {
+    return __std_gui_message_box(win, title, message)
+}
+
+fn gui_trigger_click(widget: int): bool {
+    return __std_gui_trigger_click(widget)
+}
+
+fn gui_poll_events(): bool {
+    return __std_gui_poll_events()
+}
+
+fn gui_run(): bool {
+    return __std_gui_run()
+}

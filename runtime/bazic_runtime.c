@@ -29,6 +29,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <commctrl.h>
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <direct.h>
@@ -8531,4 +8532,636 @@ void __std_ws_close(int64_t id) {
 		if (slot->sock != BAZIC_INVALID_SOCK) bazic_sock_close_raw(slot->sock);
 		free(slot);
 	}
+}
+
+/* ===== Native OS Desktop GUI Runtime (Win32 user32/gdi32/comctl32 + POSIX fallback) ===== */
+
+typedef void (*BazicGuiClickFn)(void *env);
+
+#ifdef _WIN32
+
+#define BAZIC_GUI_MAX_WIDGETS 1024
+
+typedef struct {
+	int64_t id;
+	int64_t parent_win_id;
+	int kind; /* 1=window, 2=label, 3=button, 4=input, 5=textarea, 6=checkbox, 7=listbox, 8=progress, 9=canvas */
+	HWND hwnd;
+	BazicGuiClickFn cb_fn;
+	void *cb_env;
+	/* Double-buffered GDI canvas state */
+	HDC mem_dc;
+	HBITMAP mem_bmp;
+	int cw;
+	int ch;
+} BazicGuiSlot;
+
+static BazicGuiSlot *g_gui_slots[BAZIC_GUI_MAX_WIDGETS];
+static int64_t g_gui_next_id = 1;
+static int g_gui_initialized = 0;
+static int g_gui_open_windows = 0;
+static HFONT g_gui_font = NULL;
+
+static wchar_t *bazic_utf8_to_wide(const char *s) {
+	if (!s) s = "";
+	int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, NULL, 0);
+	if (n <= 0) n = 1;
+	wchar_t *w = (wchar_t *)calloc((size_t)n, sizeof(wchar_t));
+	if (!w) return NULL;
+	MultiByteToWideChar(CP_UTF8, 0, s, -1, w, n);
+	return w;
+}
+
+static char *bazic_wide_to_arc_utf8(const wchar_t *w) {
+	if (!w) return bazic_arc_strdup("");
+	int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+	if (n <= 0) return bazic_arc_strdup("");
+	char *out = (char *)__bazic_rc_alloc_raw((int64_t)n, BAZIC_ARC_STRING);
+	WideCharToMultiByte(CP_UTF8, 0, w, -1, out, n, NULL, NULL);
+	out[n - 1] = '\0';
+	return out;
+}
+
+static COLORREF bazic_rgb_to_colorref(int64_t rgb) {
+	int r = (int)((rgb >> 16) & 0xFF);
+	int g = (int)((rgb >> 8) & 0xFF);
+	int b = (int)(rgb & 0xFF);
+	return RGB(r, g, b);
+}
+
+static BazicGuiSlot *bazic_gui_find(int64_t id) {
+	if (id <= 0 || id >= BAZIC_GUI_MAX_WIDGETS) return NULL;
+	return g_gui_slots[id];
+}
+
+static BazicGuiSlot *bazic_gui_alloc_slot(int kind, int64_t parent_win_id) {
+	if (g_gui_next_id >= BAZIC_GUI_MAX_WIDGETS) return NULL;
+	int64_t id = g_gui_next_id++;
+	BazicGuiSlot *s = (BazicGuiSlot *)calloc(1, sizeof(BazicGuiSlot));
+	if (!s) return NULL;
+	s->id = id;
+	s->kind = kind;
+	s->parent_win_id = parent_win_id;
+	g_gui_slots[id] = s;
+	return s;
+}
+
+static LRESULT CALLBACK bazic_gui_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+	switch (msg) {
+	case WM_COMMAND: {
+		int ctrl_id = (int)LOWORD(wParam);
+		int code = (int)HIWORD(wParam);
+		if (code == BN_CLICKED && ctrl_id > 0 && ctrl_id < BAZIC_GUI_MAX_WIDGETS) {
+			BazicGuiSlot *btn = g_gui_slots[ctrl_id];
+			if (btn && btn->kind == 3 && btn->cb_fn) {
+				btn->cb_fn(btn->cb_env);
+			}
+		}
+		return 0;
+	}
+	case WM_DESTROY: {
+		if (g_gui_open_windows > 0) g_gui_open_windows--;
+		if (g_gui_open_windows <= 0) {
+			PostQuitMessage(0);
+		}
+		return 0;
+	}
+	default:
+		return DefWindowProcW(hwnd, msg, wParam, lParam);
+	}
+}
+
+static LRESULT CALLBACK bazic_gui_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+	if (msg == WM_PAINT) {
+		PAINTSTRUCT ps;
+		HDC hdc = BeginPaint(hwnd, &ps);
+		int64_t id = (int64_t)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+		BazicGuiSlot *s = bazic_gui_find(id);
+		if (s && s->mem_dc) {
+			BitBlt(hdc, 0, 0, s->cw, s->ch, s->mem_dc, 0, 0, SRCCOPY);
+		}
+		EndPaint(hwnd, &ps);
+		return 0;
+	}
+	return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+static void bazic_gui_ensure_init(void) {
+	if (g_gui_initialized) return;
+	g_gui_initialized = 1;
+	INITCOMMONCONTROLSEX icc;
+	icc.dwSize = sizeof(icc);
+	icc.dwICC = ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES;
+	InitCommonControlsEx(&icc);
+
+	HINSTANCE hinst = GetModuleHandleW(NULL);
+	WNDCLASSEXW wc;
+	memset(&wc, 0, sizeof(wc));
+	wc.cbSize = sizeof(wc);
+	wc.style = CS_HREDRAW | CS_VREDRAW;
+	wc.lpfnWndProc = bazic_gui_wndproc;
+	wc.hInstance = hinst;
+	wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+	wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+	wc.lpszClassName = L"BazicNativeWindow";
+	RegisterClassExW(&wc);
+
+	WNDCLASSEXW cc;
+	memset(&cc, 0, sizeof(cc));
+	cc.cbSize = sizeof(cc);
+	cc.style = CS_HREDRAW | CS_VREDRAW;
+	cc.lpfnWndProc = bazic_gui_canvas_proc;
+	cc.hInstance = hinst;
+	cc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+	cc.lpszClassName = L"BazicNativeCanvas";
+	RegisterClassExW(&cc);
+
+	g_gui_font = CreateFontW(
+		-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+		CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+}
+
+static void bazic_gui_apply_font(HWND hwnd) {
+	if (hwnd && g_gui_font) {
+		SendMessageW(hwnd, WM_SETFONT, (WPARAM)g_gui_font, TRUE);
+	}
+}
+
+int64_t __std_gui_window(char *title, int64_t width, int64_t height) {
+	bazic_gui_ensure_init();
+	BazicGuiSlot *s = bazic_gui_alloc_slot(1, 0);
+	if (!s) return 0;
+	wchar_t *wt = bazic_utf8_to_wide(title ? title : "Bazic App");
+	HWND hwnd = CreateWindowExW(
+		0, L"BazicNativeWindow", wt ? wt : L"Bazic App",
+		WS_OVERLAPPEDWINDOW,
+		CW_USEDEFAULT, CW_USEDEFAULT, (int)width, (int)height,
+		NULL, NULL, GetModuleHandleW(NULL), NULL);
+	free(wt);
+	if (!hwnd) {
+		g_gui_slots[s->id] = NULL;
+		free(s);
+		return 0;
+	}
+	s->hwnd = hwnd;
+	g_gui_open_windows++;
+	return s->id;
+}
+
+bool __std_gui_show(int64_t win_id) {
+	BazicGuiSlot *s = bazic_gui_find(win_id);
+	if (!s || !s->hwnd) return false;
+	ShowWindow(s->hwnd, SW_SHOW);
+	UpdateWindow(s->hwnd);
+	return true;
+}
+
+bool __std_gui_close(int64_t win_id) {
+	BazicGuiSlot *s = bazic_gui_find(win_id);
+	if (!s) return false;
+	for (int64_t i = 1; i < g_gui_next_id; i++) {
+		BazicGuiSlot *ch = g_gui_slots[i];
+		if (ch && ch->parent_win_id == win_id) {
+			if (ch->cb_env) {
+				__bazic_rc_release(ch->cb_env);
+				ch->cb_env = NULL;
+			}
+			if (ch->mem_bmp) DeleteObject(ch->mem_bmp);
+			if (ch->mem_dc) DeleteDC(ch->mem_dc);
+			g_gui_slots[i] = NULL;
+			free(ch);
+		}
+	}
+	HWND hwnd = s->hwnd;
+	g_gui_slots[win_id] = NULL;
+	free(s);
+	if (hwnd) {
+		DestroyWindow(hwnd);
+	}
+	return true;
+}
+
+bool __std_gui_set_title(int64_t win_id, char *title) {
+	BazicGuiSlot *s = bazic_gui_find(win_id);
+	if (!s || !s->hwnd) return false;
+	wchar_t *wt = bazic_utf8_to_wide(title ? title : "");
+	BOOL ok = SetWindowTextW(s->hwnd, wt ? wt : L"");
+	free(wt);
+	return ok != 0;
+}
+
+int64_t __std_gui_label(int64_t win_id, char *text, int64_t x, int64_t y, int64_t w, int64_t h) {
+	BazicGuiSlot *win = bazic_gui_find(win_id);
+	if (!win || !win->hwnd) return 0;
+	BazicGuiSlot *s = bazic_gui_alloc_slot(2, win_id);
+	if (!s) return 0;
+	wchar_t *wt = bazic_utf8_to_wide(text ? text : "");
+	s->hwnd = CreateWindowExW(0, L"STATIC", wt ? wt : L"", WS_CHILD | WS_VISIBLE | SS_LEFT,
+		(int)x, (int)y, (int)w, (int)h, win->hwnd, (HMENU)(intptr_t)s->id, GetModuleHandleW(NULL), NULL);
+	free(wt);
+	bazic_gui_apply_font(s->hwnd);
+	return s->id;
+}
+
+int64_t __std_gui_button(int64_t win_id, char *label, int64_t x, int64_t y, int64_t w, int64_t h, BazicGuiClickFn fn, void *env) {
+	BazicGuiSlot *win = bazic_gui_find(win_id);
+	if (!win || !win->hwnd) return 0;
+	BazicGuiSlot *s = bazic_gui_alloc_slot(3, win_id);
+	if (!s) return 0;
+	s->cb_fn = fn;
+	s->cb_env = env;
+	if (env) __bazic_rc_retain(env);
+	wchar_t *wt = bazic_utf8_to_wide(label ? label : "Button");
+	s->hwnd = CreateWindowExW(0, L"BUTTON", wt ? wt : L"Button", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
+		(int)x, (int)y, (int)w, (int)h, win->hwnd, (HMENU)(intptr_t)s->id, GetModuleHandleW(NULL), NULL);
+	free(wt);
+	bazic_gui_apply_font(s->hwnd);
+	return s->id;
+}
+
+int64_t __std_gui_input(int64_t win_id, char *placeholder, int64_t x, int64_t y, int64_t w, int64_t h) {
+	BazicGuiSlot *win = bazic_gui_find(win_id);
+	if (!win || !win->hwnd) return 0;
+	BazicGuiSlot *s = bazic_gui_alloc_slot(4, win_id);
+	if (!s) return 0;
+	s->hwnd = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+		(int)x, (int)y, (int)w, (int)h, win->hwnd, (HMENU)(intptr_t)s->id, GetModuleHandleW(NULL), NULL);
+	bazic_gui_apply_font(s->hwnd);
+	if (placeholder && placeholder[0] != '\0') {
+		wchar_t *wp = bazic_utf8_to_wide(placeholder);
+		if (wp) {
+			SendMessageW(s->hwnd, 0x1501 /* EM_SETCUEBANNER */, FALSE, (LPARAM)wp);
+			free(wp);
+		}
+	}
+	return s->id;
+}
+
+int64_t __std_gui_textarea(int64_t win_id, int64_t x, int64_t y, int64_t w, int64_t h) {
+	BazicGuiSlot *win = bazic_gui_find(win_id);
+	if (!win || !win->hwnd) return 0;
+	BazicGuiSlot *s = bazic_gui_alloc_slot(5, win_id);
+	if (!s) return 0;
+	s->hwnd = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+		WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
+		(int)x, (int)y, (int)w, (int)h, win->hwnd, (HMENU)(intptr_t)s->id, GetModuleHandleW(NULL), NULL);
+	bazic_gui_apply_font(s->hwnd);
+	return s->id;
+}
+
+int64_t __std_gui_checkbox(int64_t win_id, char *label, int64_t x, int64_t y, int64_t w, int64_t h, bool checked) {
+	BazicGuiSlot *win = bazic_gui_find(win_id);
+	if (!win || !win->hwnd) return 0;
+	BazicGuiSlot *s = bazic_gui_alloc_slot(6, win_id);
+	if (!s) return 0;
+	wchar_t *wt = bazic_utf8_to_wide(label ? label : "");
+	s->hwnd = CreateWindowExW(0, L"BUTTON", wt ? wt : L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+		(int)x, (int)y, (int)w, (int)h, win->hwnd, (HMENU)(intptr_t)s->id, GetModuleHandleW(NULL), NULL);
+	free(wt);
+	bazic_gui_apply_font(s->hwnd);
+	if (checked) {
+		SendMessageW(s->hwnd, BM_SETCHECK, BST_CHECKED, 0);
+	}
+	return s->id;
+}
+
+int64_t __std_gui_listbox(int64_t win_id, int64_t x, int64_t y, int64_t w, int64_t h) {
+	BazicGuiSlot *win = bazic_gui_find(win_id);
+	if (!win || !win->hwnd) return 0;
+	BazicGuiSlot *s = bazic_gui_alloc_slot(7, win_id);
+	if (!s) return 0;
+	s->hwnd = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
+		WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY,
+		(int)x, (int)y, (int)w, (int)h, win->hwnd, (HMENU)(intptr_t)s->id, GetModuleHandleW(NULL), NULL);
+	bazic_gui_apply_font(s->hwnd);
+	return s->id;
+}
+
+bool __std_gui_listbox_add(int64_t widget_id, char *item) {
+	BazicGuiSlot *s = bazic_gui_find(widget_id);
+	if (!s || !s->hwnd) return false;
+	wchar_t *wi = bazic_utf8_to_wide(item ? item : "");
+	LRESULT idx = SendMessageW(s->hwnd, LB_ADDSTRING, 0, (LPARAM)(wi ? wi : L""));
+	free(wi);
+	if (idx == 0) {
+		SendMessageW(s->hwnd, LB_SETCURSEL, 0, 0);
+	}
+	return idx != LB_ERR;
+}
+
+char *__std_gui_listbox_selected(int64_t widget_id) {
+	BazicGuiSlot *s = bazic_gui_find(widget_id);
+	if (!s || !s->hwnd) return bazic_arc_strdup("");
+	LRESULT sel = SendMessageW(s->hwnd, LB_GETCURSEL, 0, 0);
+	if (sel == LB_ERR) return bazic_arc_strdup("");
+	LRESULT len = SendMessageW(s->hwnd, LB_GETTEXTLEN, (WPARAM)sel, 0);
+	if (len <= 0) return bazic_arc_strdup("");
+	wchar_t *buf = (wchar_t *)calloc((size_t)(len + 2), sizeof(wchar_t));
+	if (!buf) return bazic_arc_strdup("");
+	SendMessageW(s->hwnd, LB_GETTEXT, (WPARAM)sel, (LPARAM)buf);
+	char *out = bazic_wide_to_arc_utf8(buf);
+	free(buf);
+	return out;
+}
+
+int64_t __std_gui_progress(int64_t win_id, int64_t x, int64_t y, int64_t w, int64_t h) {
+	BazicGuiSlot *win = bazic_gui_find(win_id);
+	if (!win || !win->hwnd) return 0;
+	BazicGuiSlot *s = bazic_gui_alloc_slot(8, win_id);
+	if (!s) return 0;
+	s->hwnd = CreateWindowExW(0, PROGRESS_CLASSW, L"", WS_CHILD | WS_VISIBLE,
+		(int)x, (int)y, (int)w, (int)h, win->hwnd, (HMENU)(intptr_t)s->id, GetModuleHandleW(NULL), NULL);
+	SendMessageW(s->hwnd, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
+	return s->id;
+}
+
+bool __std_gui_progress_set(int64_t widget_id, int64_t pct) {
+	BazicGuiSlot *s = bazic_gui_find(widget_id);
+	if (!s || !s->hwnd) return false;
+	if (pct < 0) pct = 0;
+	if (pct > 100) pct = 100;
+	SendMessageW(s->hwnd, PBM_SETPOS, (WPARAM)pct, 0);
+	return true;
+}
+
+char *__std_gui_get_text(int64_t widget_id) {
+	BazicGuiSlot *s = bazic_gui_find(widget_id);
+	if (!s || !s->hwnd) return bazic_arc_strdup("");
+	int len = GetWindowTextLengthW(s->hwnd);
+	if (len <= 0) return bazic_arc_strdup("");
+	wchar_t *buf = (wchar_t *)calloc((size_t)(len + 2), sizeof(wchar_t));
+	if (!buf) return bazic_arc_strdup("");
+	GetWindowTextW(s->hwnd, buf, len + 1);
+	char *out = bazic_wide_to_arc_utf8(buf);
+	free(buf);
+	return out;
+}
+
+bool __std_gui_set_text(int64_t widget_id, char *text) {
+	BazicGuiSlot *s = bazic_gui_find(widget_id);
+	if (!s || !s->hwnd) return false;
+	wchar_t *wt = bazic_utf8_to_wide(text ? text : "");
+	BOOL ok = SetWindowTextW(s->hwnd, wt ? wt : L"");
+	free(wt);
+	return ok != 0;
+}
+
+bool __std_gui_get_checked(int64_t widget_id) {
+	BazicGuiSlot *s = bazic_gui_find(widget_id);
+	if (!s || !s->hwnd) return false;
+	return SendMessageW(s->hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED;
+}
+
+bool __std_gui_set_checked(int64_t widget_id, bool checked) {
+	BazicGuiSlot *s = bazic_gui_find(widget_id);
+	if (!s || !s->hwnd) return false;
+	SendMessageW(s->hwnd, BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
+	return true;
+}
+
+int64_t __std_gui_canvas(int64_t win_id, int64_t x, int64_t y, int64_t w, int64_t h) {
+	BazicGuiSlot *win = bazic_gui_find(win_id);
+	if (!win || !win->hwnd) return 0;
+	BazicGuiSlot *s = bazic_gui_alloc_slot(9, win_id);
+	if (!s) return 0;
+	s->cw = (w > 0) ? (int)w : 1;
+	s->ch = (h > 0) ? (int)h : 1;
+	s->hwnd = CreateWindowExW(WS_EX_CLIENTEDGE, L"BazicNativeCanvas", L"", WS_CHILD | WS_VISIBLE,
+		(int)x, (int)y, s->cw, s->ch, win->hwnd, (HMENU)(intptr_t)s->id, GetModuleHandleW(NULL), NULL);
+	SetWindowLongPtrW(s->hwnd, GWLP_USERDATA, (LONG_PTR)s->id);
+	HDC screen = GetDC(s->hwnd);
+	s->mem_dc = CreateCompatibleDC(screen);
+	s->mem_bmp = CreateCompatibleBitmap(screen, s->cw, s->ch);
+	SelectObject(s->mem_dc, s->mem_bmp);
+	ReleaseDC(s->hwnd, screen);
+	if (g_gui_font) SelectObject(s->mem_dc, g_gui_font);
+	RECT rc = { 0, 0, s->cw, s->ch };
+	HBRUSH br = CreateSolidBrush(RGB(15, 23, 42));
+	FillRect(s->mem_dc, &rc, br);
+	DeleteObject(br);
+	return s->id;
+}
+
+bool __std_gui_canvas_clear(int64_t id, int64_t rgb) {
+	BazicGuiSlot *s = bazic_gui_find(id);
+	if (!s || !s->mem_dc) return false;
+	RECT rc = { 0, 0, s->cw, s->ch };
+	HBRUSH br = CreateSolidBrush(bazic_rgb_to_colorref(rgb));
+	FillRect(s->mem_dc, &rc, br);
+	DeleteObject(br);
+	InvalidateRect(s->hwnd, NULL, FALSE);
+	return true;
+}
+
+bool __std_gui_canvas_rect(int64_t id, int64_t x, int64_t y, int64_t w, int64_t h, int64_t rgb) {
+	BazicGuiSlot *s = bazic_gui_find(id);
+	if (!s || !s->mem_dc) return false;
+	RECT rc = { (LONG)x, (LONG)y, (LONG)(x + w), (LONG)(y + h) };
+	HBRUSH br = CreateSolidBrush(bazic_rgb_to_colorref(rgb));
+	FillRect(s->mem_dc, &rc, br);
+	DeleteObject(br);
+	InvalidateRect(s->hwnd, NULL, FALSE);
+	return true;
+}
+
+bool __std_gui_canvas_circle(int64_t id, int64_t cx, int64_t cy, int64_t r, int64_t rgb) {
+	BazicGuiSlot *s = bazic_gui_find(id);
+	if (!s || !s->mem_dc) return false;
+	COLORREF cr = bazic_rgb_to_colorref(rgb);
+	HBRUSH br = CreateSolidBrush(cr);
+	HPEN pen = CreatePen(PS_SOLID, 1, cr);
+	HGDIOBJ old_br = SelectObject(s->mem_dc, br);
+	HGDIOBJ old_pen = SelectObject(s->mem_dc, pen);
+	Ellipse(s->mem_dc, (int)(cx - r), (int)(cy - r), (int)(cx + r), (int)(cy + r));
+	SelectObject(s->mem_dc, old_br);
+	SelectObject(s->mem_dc, old_pen);
+	DeleteObject(br);
+	DeleteObject(pen);
+	InvalidateRect(s->hwnd, NULL, FALSE);
+	return true;
+}
+
+bool __std_gui_canvas_line(int64_t id, int64_t x1, int64_t y1, int64_t x2, int64_t y2, int64_t rgb) {
+	BazicGuiSlot *s = bazic_gui_find(id);
+	if (!s || !s->mem_dc) return false;
+	HPEN pen = CreatePen(PS_SOLID, 2, bazic_rgb_to_colorref(rgb));
+	HGDIOBJ old_pen = SelectObject(s->mem_dc, pen);
+	MoveToEx(s->mem_dc, (int)x1, (int)y1, NULL);
+	LineTo(s->mem_dc, (int)x2, (int)y2);
+	SelectObject(s->mem_dc, old_pen);
+	DeleteObject(pen);
+	InvalidateRect(s->hwnd, NULL, FALSE);
+	return true;
+}
+
+bool __std_gui_canvas_text(int64_t id, int64_t x, int64_t y, char *text, int64_t rgb) {
+	BazicGuiSlot *s = bazic_gui_find(id);
+	if (!s || !s->mem_dc) return false;
+	wchar_t *wt = bazic_utf8_to_wide(text ? text : "");
+	if (!wt) return false;
+	SetBkMode(s->mem_dc, TRANSPARENT);
+	SetTextColor(s->mem_dc, bazic_rgb_to_colorref(rgb));
+	TextOutW(s->mem_dc, (int)x, (int)y, wt, (int)wcslen(wt));
+	free(wt);
+	InvalidateRect(s->hwnd, NULL, FALSE);
+	return true;
+}
+
+bool __std_gui_message_box(int64_t win_id, char *title, char *message) {
+	BazicGuiSlot *win = bazic_gui_find(win_id);
+	HWND owner = (win && win->hwnd) ? win->hwnd : NULL;
+	wchar_t *wt = bazic_utf8_to_wide(title ? title : "Bazic");
+	wchar_t *wm = bazic_utf8_to_wide(message ? message : "");
+	MessageBoxW(owner, wm ? wm : L"", wt ? wt : L"Bazic", MB_OK | MB_ICONINFORMATION);
+	free(wt);
+	free(wm);
+	return true;
+}
+
+bool __std_gui_trigger_click(int64_t widget_id) {
+	BazicGuiSlot *s = bazic_gui_find(widget_id);
+	if (!s || s->kind != 3) return false;
+	BazicGuiSlot *win = bazic_gui_find(s->parent_win_id);
+	if (win && win->hwnd) {
+		SendMessageW(win->hwnd, WM_COMMAND, MAKEWPARAM((WORD)s->id, BN_CLICKED), (LPARAM)s->hwnd);
+		return true;
+	}
+	if (s->cb_fn) {
+		s->cb_fn(s->cb_env);
+		return true;
+	}
+	return false;
+}
+
+bool __std_gui_poll_events(void) {
+	MSG msg;
+	while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+		if (msg.message == WM_QUIT) return false;
+		TranslateMessage(&msg);
+		DispatchMessageW(&msg);
+	}
+	return true;
+}
+
+bool __std_gui_run(void) {
+	MSG msg;
+	while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+		TranslateMessage(&msg);
+		DispatchMessageW(&msg);
+	}
+	return true;
+}
+
+#else
+
+/* POSIX / headless widget-tree fallback (extensible to GTK3/Cocoa) */
+#define BAZIC_GUI_MAX_WIDGETS 1024
+typedef struct {
+	int64_t id;
+	int64_t parent_win_id;
+	int kind;
+	char *text;
+	bool checked;
+	int64_t progress;
+	char *selected_item;
+	BazicGuiClickFn cb_fn;
+	void *cb_env;
+} BazicGuiSlot;
+
+static BazicGuiSlot *g_gui_slots[BAZIC_GUI_MAX_WIDGETS];
+static int64_t g_gui_next_id = 1;
+
+static BazicGuiSlot *bazic_gui_alloc_posix(int kind, int64_t parent, const char *text) {
+	if (g_gui_next_id >= BAZIC_GUI_MAX_WIDGETS) return NULL;
+	int64_t id = g_gui_next_id++;
+	BazicGuiSlot *s = (BazicGuiSlot *)calloc(1, sizeof(BazicGuiSlot));
+	if (!s) return NULL;
+	s->id = id;
+	s->kind = kind;
+	s->parent_win_id = parent;
+	s->text = bazic_strdup(text ? text : "");
+	g_gui_slots[id] = s;
+	return s;
+}
+
+int64_t __std_gui_window(char *title, int64_t w, int64_t h) { (void)w; (void)h; BazicGuiSlot *s = bazic_gui_alloc_posix(1, 0, title); return s ? s->id : 0; }
+bool __std_gui_show(int64_t id) { return id > 0 && id < BAZIC_GUI_MAX_WIDGETS && g_gui_slots[id] != NULL; }
+bool __std_gui_close(int64_t id) {
+	if (id <= 0 || id >= BAZIC_GUI_MAX_WIDGETS || !g_gui_slots[id]) return false;
+	for (int64_t i = 1; i < g_gui_next_id; i++) {
+		BazicGuiSlot *c = g_gui_slots[i];
+		if (c && (c->id == id || c->parent_win_id == id)) {
+			if (c->cb_env) __bazic_rc_release(c->cb_env);
+			free(c->text);
+			free(c->selected_item);
+			g_gui_slots[i] = NULL;
+			free(c);
+		}
+	}
+	return true;
+}
+bool __std_gui_set_title(int64_t id, char *title) { return __std_gui_set_text(id, title); }
+int64_t __std_gui_label(int64_t win, char *t, int64_t x, int64_t y, int64_t w, int64_t h) { (void)x;(void)y;(void)w;(void)h; BazicGuiSlot *s = bazic_gui_alloc_posix(2, win, t); return s ? s->id : 0; }
+int64_t __std_gui_button(int64_t win, char *l, int64_t x, int64_t y, int64_t w, int64_t h, BazicGuiClickFn fn, void *env) {
+	(void)x;(void)y;(void)w;(void)h;
+	BazicGuiSlot *s = bazic_gui_alloc_posix(3, win, l);
+	if (!s) return 0;
+	s->cb_fn = fn;
+	s->cb_env = env;
+	if (env) __bazic_rc_retain(env);
+	return s->id;
+}
+int64_t __std_gui_input(int64_t win, char *p, int64_t x, int64_t y, int64_t w, int64_t h) { (void)p;(void)x;(void)y;(void)w;(void)h; BazicGuiSlot *s = bazic_gui_alloc_posix(4, win, ""); return s ? s->id : 0; }
+int64_t __std_gui_textarea(int64_t win, int64_t x, int64_t y, int64_t w, int64_t h) { (void)x;(void)y;(void)w;(void)h; BazicGuiSlot *s = bazic_gui_alloc_posix(5, win, ""); return s ? s->id : 0; }
+int64_t __std_gui_checkbox(int64_t win, char *l, int64_t x, int64_t y, int64_t w, int64_t h, bool checked) { (void)x;(void)y;(void)w;(void)h; BazicGuiSlot *s = bazic_gui_alloc_posix(6, win, l); if (!s) return 0; s->checked = checked; return s->id; }
+int64_t __std_gui_listbox(int64_t win, int64_t x, int64_t y, int64_t w, int64_t h) { (void)x;(void)y;(void)w;(void)h; BazicGuiSlot *s = bazic_gui_alloc_posix(7, win, ""); return s ? s->id : 0; }
+bool __std_gui_listbox_add(int64_t id, char *item) {
+	if (id <= 0 || id >= BAZIC_GUI_MAX_WIDGETS || !g_gui_slots[id]) return false;
+	if (!g_gui_slots[id]->selected_item) g_gui_slots[id]->selected_item = bazic_strdup(item ? item : "");
+	return true;
+}
+char *__std_gui_listbox_selected(int64_t id) {
+	if (id <= 0 || id >= BAZIC_GUI_MAX_WIDGETS || !g_gui_slots[id] || !g_gui_slots[id]->selected_item) return bazic_arc_strdup("");
+	return bazic_arc_strdup(g_gui_slots[id]->selected_item);
+}
+int64_t __std_gui_progress(int64_t win, int64_t x, int64_t y, int64_t w, int64_t h) { (void)x;(void)y;(void)w;(void)h; BazicGuiSlot *s = bazic_gui_alloc_posix(8, win, ""); return s ? s->id : 0; }
+bool __std_gui_progress_set(int64_t id, int64_t pct) { if (id <= 0 || id >= BAZIC_GUI_MAX_WIDGETS || !g_gui_slots[id]) return false; g_gui_slots[id]->progress = pct; return true; }
+char *__std_gui_get_text(int64_t id) { if (id <= 0 || id >= BAZIC_GUI_MAX_WIDGETS || !g_gui_slots[id]) return bazic_arc_strdup(""); return bazic_arc_strdup(g_gui_slots[id]->text); }
+bool __std_gui_set_text(int64_t id, char *text) { if (id <= 0 || id >= BAZIC_GUI_MAX_WIDGETS || !g_gui_slots[id]) return false; free(g_gui_slots[id]->text); g_gui_slots[id]->text = bazic_strdup(text ? text : ""); return true; }
+bool __std_gui_get_checked(int64_t id) { return (id > 0 && id < BAZIC_GUI_MAX_WIDGETS && g_gui_slots[id]) ? g_gui_slots[id]->checked : false; }
+bool __std_gui_set_checked(int64_t id, bool checked) { if (id <= 0 || id >= BAZIC_GUI_MAX_WIDGETS || !g_gui_slots[id]) return false; g_gui_slots[id]->checked = checked; return true; }
+int64_t __std_gui_canvas(int64_t win, int64_t x, int64_t y, int64_t w, int64_t h) { (void)x;(void)y;(void)w;(void)h; BazicGuiSlot *s = bazic_gui_alloc_posix(9, win, ""); return s ? s->id : 0; }
+bool __std_gui_canvas_clear(int64_t id, int64_t rgb) { (void)rgb; return id > 0 && id < BAZIC_GUI_MAX_WIDGETS && g_gui_slots[id] != NULL; }
+bool __std_gui_canvas_rect(int64_t id, int64_t x, int64_t y, int64_t w, int64_t h, int64_t rgb) { (void)x;(void)y;(void)w;(void)h;(void)rgb; return __std_gui_canvas_clear(id, 0); }
+bool __std_gui_canvas_circle(int64_t id, int64_t cx, int64_t cy, int64_t r, int64_t rgb) { (void)cx;(void)cy;(void)r;(void)rgb; return __std_gui_canvas_clear(id, 0); }
+bool __std_gui_canvas_line(int64_t id, int64_t x1, int64_t y1, int64_t x2, int64_t y2, int64_t rgb) { (void)x1;(void)y1;(void)x2;(void)y2;(void)rgb; return __std_gui_canvas_clear(id, 0); }
+bool __std_gui_canvas_text(int64_t id, int64_t x, int64_t y, char *t, int64_t rgb) { (void)x;(void)y;(void)t;(void)rgb; return __std_gui_canvas_clear(id, 0); }
+bool __std_gui_message_box(int64_t win, char *t, char *m) { (void)win;(void)t;(void)m; return true; }
+bool __std_gui_trigger_click(int64_t id) {
+	if (id <= 0 || id >= BAZIC_GUI_MAX_WIDGETS || !g_gui_slots[id]) return false;
+	if (g_gui_slots[id]->cb_fn) g_gui_slots[id]->cb_fn(g_gui_slots[id]->cb_env);
+	return true;
+}
+bool __std_gui_poll_events(void) { return true; }
+bool __std_gui_run(void) { return true; }
+
+#endif
+
+int64_t __std_str_index_of(char *s, char *needle) {
+	if (!s || !needle) return -1;
+	if (needle[0] == '\0') return 0;
+	char *p = strstr(s, needle);
+	if (!p) return -1;
+	return (int64_t)(p - s);
+}
+
+char *__std_str_slice(char *s, int64_t start, int64_t length) {
+	if (!s || length <= 0) return bazic_arc_strdup("");
+	int64_t n = (int64_t)strlen(s);
+	if (start < 0) start = 0;
+	if (start >= n) return bazic_arc_strdup("");
+	int64_t take = length;
+	if (start + take > n) take = n - start;
+	return bazic_arc_strndup(s + start, (size_t)take);
 }

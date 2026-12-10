@@ -617,6 +617,211 @@ func __std_ws_close(id int64) {
 		_ = ws.conn.Close()
 	}
 }
+
+// ===== Native GUI Runtime Parity (Go backend widget model) =====
+type __std_gui_widget struct {
+	id       int64
+	winID    int64
+	kind     string
+	text     string
+	checked  bool
+	progress int64
+	items    []string
+	selIdx   int
+	onClick  func()
+	drawOps  int64
+}
+
+var __std_gui_mu sync.Mutex
+var __std_gui_seq int64 = 100
+var __std_gui_widgets = map[int64]*__std_gui_widget{}
+
+func __std_gui_alloc(winID int64, kind, text string) *__std_gui_widget {
+	__std_gui_mu.Lock()
+	defer __std_gui_mu.Unlock()
+	__std_gui_seq++
+	w := &__std_gui_widget{id: __std_gui_seq, winID: winID, kind: kind, text: text, selIdx: -1}
+	__std_gui_widgets[w.id] = w
+	return w
+}
+
+func __std_gui_window(title string, width, height int64) int64 {
+	return __std_gui_alloc(0, "window", title).id
+}
+func __std_gui_show(win int64) bool {
+	__std_gui_mu.Lock()
+	_, ok := __std_gui_widgets[win]
+	__std_gui_mu.Unlock()
+	return ok
+}
+func __std_gui_close(win int64) bool {
+	__std_gui_mu.Lock()
+	defer __std_gui_mu.Unlock()
+	if _, ok := __std_gui_widgets[win]; !ok {
+		return false
+	}
+	delete(__std_gui_widgets, win)
+	for id, w := range __std_gui_widgets {
+		if w.winID == win {
+			delete(__std_gui_widgets, id)
+		}
+	}
+	return true
+}
+func __std_gui_set_title(win int64, title string) bool { return __std_gui_set_text(win, title) }
+func __std_gui_label(win int64, text string, x, y, w, h int64) int64 {
+	return __std_gui_alloc(win, "label", text).id
+}
+func __std_gui_button(win int64, label string, x, y, w, h int64, cb func()) int64 {
+	btn := __std_gui_alloc(win, "button", label)
+	btn.onClick = cb
+	return btn.id
+}
+func __std_gui_input(win int64, placeholder string, x, y, w, h int64) int64 {
+	return __std_gui_alloc(win, "input", "").id
+}
+func __std_gui_textarea(win int64, x, y, w, h int64) int64 {
+	return __std_gui_alloc(win, "textarea", "").id
+}
+func __std_gui_checkbox(win int64, label string, x, y, w, h int64, checked bool) int64 {
+	cb := __std_gui_alloc(win, "checkbox", label)
+	cb.checked = checked
+	return cb.id
+}
+func __std_gui_listbox(win int64, x, y, w, h int64) int64 {
+	return __std_gui_alloc(win, "listbox", "").id
+}
+func __std_gui_listbox_add(id int64, item string) bool {
+	__std_gui_mu.Lock()
+	defer __std_gui_mu.Unlock()
+	w := __std_gui_widgets[id]
+	if w == nil {
+		return false
+	}
+	w.items = append(w.items, item)
+	if w.selIdx < 0 {
+		w.selIdx = 0
+	}
+	return true
+}
+func __std_gui_listbox_selected(id int64) string {
+	__std_gui_mu.Lock()
+	defer __std_gui_mu.Unlock()
+	w := __std_gui_widgets[id]
+	if w == nil || w.selIdx < 0 || w.selIdx >= len(w.items) {
+		return ""
+	}
+	return w.items[w.selIdx]
+}
+func __std_gui_progress(win int64, x, y, w, h int64) int64 {
+	return __std_gui_alloc(win, "progress", "").id
+}
+func __std_gui_progress_set(id int64, pct int64) bool {
+	__std_gui_mu.Lock()
+	defer __std_gui_mu.Unlock()
+	w := __std_gui_widgets[id]
+	if w == nil {
+		return false
+	}
+	w.progress = pct
+	return true
+}
+func __std_gui_get_text(id int64) string {
+	__std_gui_mu.Lock()
+	defer __std_gui_mu.Unlock()
+	if w := __std_gui_widgets[id]; w != nil {
+		return w.text
+	}
+	return ""
+}
+func __std_gui_set_text(id int64, text string) bool {
+	__std_gui_mu.Lock()
+	defer __std_gui_mu.Unlock()
+	if w := __std_gui_widgets[id]; w != nil {
+		w.text = text
+		return true
+	}
+	return false
+}
+func __std_gui_get_checked(id int64) bool {
+	__std_gui_mu.Lock()
+	defer __std_gui_mu.Unlock()
+	if w := __std_gui_widgets[id]; w != nil {
+		return w.checked
+	}
+	return false
+}
+func __std_gui_set_checked(id int64, checked bool) bool {
+	__std_gui_mu.Lock()
+	defer __std_gui_mu.Unlock()
+	if w := __std_gui_widgets[id]; w != nil {
+		w.checked = checked
+		return true
+	}
+	return false
+}
+func __std_gui_canvas(win int64, x, y, w, h int64) int64 {
+	return __std_gui_alloc(win, "canvas", "").id
+}
+func __std_gui_canvas_clear(id int64, rgb int64) bool {
+	__std_gui_mu.Lock()
+	defer __std_gui_mu.Unlock()
+	if w := __std_gui_widgets[id]; w != nil {
+		w.drawOps++
+		return true
+	}
+	return false
+}
+func __std_gui_canvas_rect(id, x, y, width, height, rgb int64) bool {
+	return __std_gui_canvas_clear(id, rgb)
+}
+func __std_gui_canvas_circle(id, cx, cy, r, rgb int64) bool {
+	return __std_gui_canvas_clear(id, rgb)
+}
+func __std_gui_canvas_line(id, x1, y1, x2, y2, rgb int64) bool {
+	return __std_gui_canvas_clear(id, rgb)
+}
+func __std_gui_canvas_text(id, x, y int64, text string, rgb int64) bool {
+	return __std_gui_canvas_clear(id, rgb)
+}
+func __std_gui_message_box(win int64, title, message string) bool { return true }
+func __std_gui_trigger_click(id int64) bool {
+	__std_gui_mu.Lock()
+	w := __std_gui_widgets[id]
+	var cb func()
+	if w != nil {
+		cb = w.onClick
+	}
+	__std_gui_mu.Unlock()
+	if w == nil {
+		return false
+	}
+	if cb != nil {
+		cb()
+	}
+	return true
+}
+func __std_gui_poll_events() bool { return true }
+func __std_gui_run() bool { return true }
+
+func __std_str_index_of(s, needle string) int64 {
+	return int64(strings.Index(s, needle))
+}
+
+func __std_str_slice(s string, start, length int64) string {
+	n := int64(len(s))
+	if start < 0 {
+		start = 0
+	}
+	if start >= n || length <= 0 {
+		return ""
+	}
+	end := start + length
+	if end > n {
+		end = n
+	}
+	return s[start:end]
+}
 `)
 	return b.String()
 }

@@ -132,4 +132,46 @@ int main(void) {
 			t.Fatalf("robotics controller run failed: err=%v out=%q", err, string(out))
 		}
 	})
+
+	t.Run("NativeFullStackWebApp_GoAndLLVM", func(t *testing.T) {
+		entry := filepath.Join(root, "examples", "native_webapp", "main.bz")
+		tmpDir := t.TempDir()
+		goExe := filepath.Join(tmpDir, "native_webapp_go.exe")
+		if err := Build(BuildOptions{Input: entry, Out: goExe, Target: "native", Backend: "go"}); err != nil {
+			t.Fatalf("native_webapp go build failed: %v", err)
+		}
+		if out, err := exec.Command(goExe, "--verify").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "NATIVE_WEBAPP_OK" {
+			t.Fatalf("native_webapp go verify failed: err=%v out=%q", err, string(out))
+		}
+		if _, err := findTool("clang", "BAZIC_CLANG"); err == nil {
+			llvmExe := filepath.Join(tmpDir, "native_webapp_llvm.exe")
+			if err := Build(BuildOptions{Input: entry, Out: llvmExe, Target: "native", Backend: "llvm"}); err != nil {
+				t.Fatalf("native_webapp llvm build failed: %v", err)
+			}
+			if out, err := exec.Command(llvmExe, "--verify").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "NATIVE_WEBAPP_OK" {
+				t.Fatalf("native_webapp llvm verify failed: err=%v out=%q", err, string(out))
+			}
+		}
+	})
+
+	t.Run("NativeWin32DesktopGUI_GoAndLLVM", func(t *testing.T) {
+		entry := filepath.Join(root, "examples", "native_desktop", "main.bz")
+		tmpDir := t.TempDir()
+		goExe := filepath.Join(tmpDir, "native_desktop_go.exe")
+		if err := Build(BuildOptions{Input: entry, Out: goExe, Target: "native", Backend: "go"}); err != nil {
+			t.Fatalf("native_desktop go build failed: %v", err)
+		}
+		if out, err := exec.Command(goExe, "--verify").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "NATIVE_DESKTOP_OK" {
+			t.Fatalf("native_desktop go verify failed: err=%v out=%q", err, string(out))
+		}
+		if _, err := findTool("clang", "BAZIC_CLANG"); err == nil {
+			llvmExe := filepath.Join(tmpDir, "native_desktop_llvm.exe")
+			if err := Build(BuildOptions{Input: entry, Out: llvmExe, Target: "native", Backend: "llvm"}); err != nil {
+				t.Fatalf("native_desktop llvm build failed: %v", err)
+			}
+			if out, err := exec.Command(llvmExe, "--verify").CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "NATIVE_DESKTOP_OK" {
+				t.Fatalf("native_desktop llvm verify failed: err=%v out=%q", err, string(out))
+			}
+		}
+	})
 }

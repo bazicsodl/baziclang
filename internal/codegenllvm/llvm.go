@@ -1633,6 +1633,7 @@ func emitRepeat(strs stringPool) string {
 	b.WriteString("  %one = icmp eq i64 %count, 1\n")
 	b.WriteString("  br i1 %one, label %repeat_single, label %cont\n")
 	b.WriteString("repeat_single:\n")
+	b.WriteString("  call void @__bazic_rc_retain(ptr %s_safe)\n")
 	b.WriteString("  ret ptr %s_safe\n")
 	b.WriteString("cont:\n")
 	b.WriteString("  %len = call i64 @strlen(ptr %s_safe)\n")
@@ -1674,6 +1675,7 @@ func emitReplace(strs stringPool) string {
 	b.WriteString("  %zero = icmp eq i64 %oldLen, 0\n")
 	b.WriteString("  br i1 %zero, label %retorig, label %count_block\n")
 	b.WriteString("retorig:\n")
+	b.WriteString("  call void @__bazic_rc_retain(ptr %s_safe)\n")
 	b.WriteString("  ret ptr %s_safe\n")
 	b.WriteString("count_block:\n")
 	b.WriteString("  %count = alloca i64, align 8\n")
@@ -2752,6 +2754,39 @@ func (p llvmCallEmitPlan) emit() (string, string, ast.Type, bool) {
 		b.WriteString(fmt.Sprintf("  %s = call i64 @__std_thread_spawn(ptr %s, ptr %s)\n", res, fnPtr, envPtr))
 		if isOwnedFreshExpr(st.Args[0]) {
 			emitARCReleaseValue(&b, ctx, t, val)
+		}
+		return b.String(), res, ast.TypeInt, true
+	}
+	if st.Func == "__std_gui_button" && len(st.Args) == 7 {
+		var b strings.Builder
+		winCode, winVal, _, ok0 := emitExprMIRLLVM(ctx, st.Args[0], funcs)
+		lblCode, lblVal, lblT, ok1 := emitExprMIRLLVM(ctx, st.Args[1], funcs)
+		xCode, xVal, _, ok2 := emitExprMIRLLVM(ctx, st.Args[2], funcs)
+		yCode, yVal, _, ok3 := emitExprMIRLLVM(ctx, st.Args[3], funcs)
+		wCode, wVal, _, ok4 := emitExprMIRLLVM(ctx, st.Args[4], funcs)
+		hCode, hVal, _, ok5 := emitExprMIRLLVM(ctx, st.Args[5], funcs)
+		cbCode, cbVal, cbT, ok6 := emitExprMIRLLVM(ctx, st.Args[6], funcs)
+		if !ok0 || !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || !baztypes.IsFunc(cbT) {
+			return "", "", ast.TypeInvalid, false
+		}
+		b.WriteString(winCode)
+		b.WriteString(lblCode)
+		b.WriteString(xCode)
+		b.WriteString(yCode)
+		b.WriteString(wCode)
+		b.WriteString(hCode)
+		b.WriteString(cbCode)
+		fnPtr := ctx.ir.nextTmp()
+		envPtr := ctx.ir.nextTmp()
+		res := ctx.ir.nextTmp()
+		b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicClosure %s, 0\n", fnPtr, cbVal))
+		b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicClosure %s, 1\n", envPtr, cbVal))
+		b.WriteString(fmt.Sprintf("  %s = call i64 @__std_gui_button(i64 %s, ptr %s, i64 %s, i64 %s, i64 %s, i64 %s, ptr %s, ptr %s)\n", res, winVal, lblVal, xVal, yVal, wVal, hVal, fnPtr, envPtr))
+		if isOwnedFreshExpr(st.Args[1]) {
+			emitARCReleaseValue(&b, ctx, lblT, lblVal)
+		}
+		if isOwnedFreshExpr(st.Args[6]) {
+			emitARCReleaseValue(&b, ctx, cbT, cbVal)
 		}
 		return b.String(), res, ast.TypeInt, true
 	}

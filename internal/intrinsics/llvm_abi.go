@@ -482,6 +482,9 @@ func FormatLLVMIntrinsicDecl(fn FunctionSpec, mapType func(ast.Type) (string, bo
 	if fn.Name == "__std_thread_spawn" {
 		return "declare i64 @__std_thread_spawn(ptr, ptr)\n", true
 	}
+	if fn.Name == "__std_gui_button" {
+		return "declare i64 @__std_gui_button(i64, ptr, i64, i64, i64, i64, ptr, ptr)\n", true
+	}
 	params := make([]string, 0, len(fn.Params)+1)
 	if ClassifyLLVMCallConvention(fn.Name, fn.Ret, hasStruct) == LLVMCallSRet {
 		params = append(params, fmt.Sprintf("ptr sret(%%%s) align 8", fn.Ret))

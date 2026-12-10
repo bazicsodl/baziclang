@@ -1,0 +1,695 @@
+/// Bazic Native UI Kit — Typed VNode tree, Reactive Signals, SSR HTML5 Renderer,
+/// and 35+ zero-dependency native UI components with built-in design tokens.
+
+struct VNode {
+    kind: string
+    tag: string
+    text: string
+    attrs: Map[string, string]
+    children: []VNode
+}
+
+struct Signal[T] {
+    box: []T
+    version: []int
+}
+
+struct UIStore {
+    values: Map[string, string]
+    rev: []int
+}
+
+// ===== Reactive State Primitives =====
+
+fn signal_new[T](initial: T): Signal[T] {
+    return Signal[T] {
+        box: [initial],
+        version: [1]
+    }
+}
+
+fn signal_get[T](s: Signal[T]): T {
+    return s.box[0]
+}
+
+fn signal_set[T](s: Signal[T], next: T): void {
+    s.box[0] = next
+    s.version[0] = s.version[0] + 1
+}
+
+fn signal_version[T](s: Signal[T]): int {
+    return s.version[0]
+}
+
+fn ui_store_new(): UIStore {
+    return UIStore {
+        values: Map[string, string] {},
+        rev: [1]
+    }
+}
+
+fn ui_store_read(st: UIStore, key: string, fallback: string): string {
+    if has(st.values, key) {
+        return st.values[key]
+    }
+    return fallback
+}
+
+fn ui_store_write(st: UIStore, key: string, val: string): void {
+    st.values[key] = val
+    st.rev[0] = st.rev[0] + 1
+}
+
+fn ui_store_read_int(st: UIStore, key: string, fallback: int): int {
+    let raw = ui_store_read(st, key, str(fallback))
+    let p = parse_int(raw)
+    if p.is_ok {
+        return p.value
+    }
+    return fallback
+}
+
+fn ui_store_write_int(st: UIStore, key: string, val: int): void {
+    ui_store_write(st, key, str(val))
+}
+
+fn ui_store_inc(st: UIStore, key: string, delta: int): int {
+    let next = ui_store_read_int(st, key, 0) + delta
+    ui_store_write_int(st, key, next)
+    return next
+}
+
+// ===== Core VNode Builders =====
+
+fn bz_el(tag: string, attrs: Map[string, string], children: []VNode): VNode {
+    return VNode {
+        kind: "elem",
+        tag: tag,
+        text: "",
+        attrs: attrs,
+        children: children
+    }
+}
+
+fn bz_no_children(): []VNode {
+    let out: []VNode = []
+    return out
+}
+
+fn bz_text(value: string): VNode {
+    return VNode {
+        kind: "text",
+        tag: "",
+        text: value,
+        attrs: Map[string, string] {},
+        children: bz_no_children()
+    }
+}
+
+fn bz_raw(html: string): VNode {
+    return VNode {
+        kind: "raw",
+        tag: "",
+        text: html,
+        attrs: Map[string, string] {},
+        children: bz_no_children()
+    }
+}
+
+fn bz_fragment(children: []VNode): VNode {
+    return VNode {
+        kind: "fragment",
+        tag: "",
+        text: "",
+        attrs: Map[string, string] {},
+        children: children
+    }
+}
+
+fn bz_empty(): VNode {
+    return bz_fragment(bz_no_children())
+}
+
+fn bz_when(cond: bool, node: VNode): VNode {
+    if cond {
+        return node
+    }
+    return bz_empty()
+}
+
+fn bz_with_attr(node: VNode, key: string, val: string): VNode {
+    let attrs = node.attrs
+    attrs[key] = val
+    return VNode {
+        kind: node.kind,
+        tag: node.tag,
+        text: node.text,
+        attrs: attrs,
+        children: node.children
+    }
+}
+
+fn bz_with_id(node: VNode, id: string): VNode {
+    return bz_with_attr(node, "id", id)
+}
+
+fn bz_with_key(node: VNode, key: string): VNode {
+    return bz_with_attr(node, "data-bz-key", key)
+}
+
+fn bz_on_click(node: VNode, action: string): VNode {
+    return bz_with_attr(node, "data-bz-click", action)
+}
+
+fn bz_on_input(node: VNode, action: string): VNode {
+    return bz_with_attr(node, "data-bz-input", action)
+}
+
+fn bz_on_submit(node: VNode, action: string): VNode {
+    return bz_with_attr(node, "data-bz-submit", action)
+}
+
+// ===== HTML5 Escaping & SSR Compiler =====
+
+fn bz_escape_html(s: string): string {
+    let a = replace(s, "&", "&amp;")
+    let b = replace(a, "<", "&lt;")
+    let c = replace(b, ">", "&gt;")
+    let d = replace(c, "\"", "&quot;")
+    return replace(d, "'", "&#39;")
+}
+
+fn bz_is_void_tag(tag: string): bool {
+    return tag == "input" || tag == "img" || tag == "br" || tag == "hr" || tag == "meta" || tag == "link"
+}
+
+fn vnode_to_html(node: VNode): string {
+    if node.kind == "text" {
+        return bz_escape_html(node.text)
+    }
+    if node.kind == "raw" {
+        return node.text
+    }
+    if node.kind == "fragment" {
+        let out = ""
+        for ch in node.children {
+            out = out + vnode_to_html(ch)
+        }
+        return out
+    }
+    let out = "<" + node.tag
+    let ks = keys(node.attrs)
+    for k in ks {
+        let v = node.attrs[k]
+        if v == "__bool_true__" {
+            out = out + " " + k
+        } else {
+            out = out + " " + k + "=\"" + bz_escape_html(v) + "\""
+        }
+    }
+    if bz_is_void_tag(node.tag) {
+        return out + " />"
+    }
+    out = out + ">"
+    for ch in node.children {
+        out = out + vnode_to_html(ch)
+    }
+    return out + "</" + node.tag + ">"
+}
+
+// ===== Layout Components =====
+
+fn bz_box(class_name: string, children: []VNode): VNode {
+    return bz_el("div", Map[string, string] { "class": class_name }, children)
+}
+
+fn bz_container(children: []VNode): VNode {
+    return bz_box("bz-container", children)
+}
+
+fn bz_vstack(children: []VNode): VNode {
+    return bz_box("bz-vstack", children)
+}
+
+fn bz_hstack(children: []VNode): VNode {
+    return bz_box("bz-hstack", children)
+}
+
+fn bz_grid(cols: int, children: []VNode): VNode {
+    return bz_el("div", Map[string, string] {
+        "class": "bz-grid bz-grid-" + str(cols)
+    }, children)
+}
+
+fn bz_divider(): VNode {
+    return bz_el("hr", Map[string, string] { "class": "bz-divider" }, bz_no_children())
+}
+
+fn bz_section(title: string, subtitle: string, children: []VNode): VNode {
+    let header_nodes: []VNode = [bz_h2(title)]
+    if subtitle != "" {
+        header_nodes = push(header_nodes, bz_muted(subtitle))
+    }
+    let body: []VNode = [bz_box("bz-section-head", header_nodes), bz_box("bz-section-body", children)]
+    return bz_el("section", Map[string, string] { "class": "bz-section" }, body)
+}
+
+fn bz_navbar(brand: string, links: []VNode, right: []VNode): VNode {
+    return bz_el("header", Map[string, string] { "class": "bz-navbar" }, [
+        bz_el("a", Map[string, string] { "class": "bz-brand", "href": "/", "data-bz-nav": "/" }, [bz_text(brand)]),
+        bz_el("nav", Map[string, string] { "class": "bz-nav-links" }, links),
+        bz_box("bz-nav-right", right)
+    ])
+}
+
+fn bz_sidebar(title: string, items: []VNode): VNode {
+    return bz_el("aside", Map[string, string] { "class": "bz-sidebar" }, [
+        bz_el("div", Map[string, string] { "class": "bz-sidebar-title" }, [bz_text(title)]),
+        bz_el("nav", Map[string, string] { "class": "bz-sidebar-nav" }, items)
+    ])
+}
+
+fn bz_footer(text: string): VNode {
+    return bz_el("footer", Map[string, string] { "class": "bz-footer" }, [bz_text(text)])
+}
+
+fn bz_hero(eyebrow: string, title: string, subtitle: string, actions: []VNode): VNode {
+    let nodes: []VNode = []
+    if eyebrow != "" {
+        nodes = push(nodes, bz_badge(eyebrow, "primary"))
+    }
+    nodes = push(nodes, bz_h1(title))
+    if subtitle != "" {
+        nodes = push(nodes, bz_el("p", Map[string, string] { "class": "bz-hero-sub" }, [bz_text(subtitle)]))
+    }
+    if len(actions) > 0 {
+        nodes = push(nodes, bz_box("bz-hero-actions", actions))
+    }
+    return bz_el("section", Map[string, string] { "class": "bz-hero" }, nodes)
+}
+
+fn bz_app_shell(navbar: VNode, sidebar: VNode, main_content: []VNode, footer: VNode): VNode {
+    return bz_box("bz-shell", [
+        navbar,
+        bz_box("bz-shell-body", [
+            sidebar,
+            bz_el("main", Map[string, string] { "class": "bz-main" }, main_content)
+        ]),
+        footer
+    ])
+}
+
+// ===== Typography, Navigation & Media =====
+
+fn bz_h1(text: string): VNode {
+    return bz_el("h1", Map[string, string] { "class": "bz-h1" }, [bz_text(text)])
+}
+
+fn bz_h2(text: string): VNode {
+    return bz_el("h2", Map[string, string] { "class": "bz-h2" }, [bz_text(text)])
+}
+
+fn bz_h3(text: string): VNode {
+    return bz_el("h3", Map[string, string] { "class": "bz-h3" }, [bz_text(text)])
+}
+
+fn bz_p(text: string): VNode {
+    return bz_el("p", Map[string, string] { "class": "bz-p" }, [bz_text(text)])
+}
+
+fn bz_muted(text: string): VNode {
+    return bz_el("p", Map[string, string] { "class": "bz-muted" }, [bz_text(text)])
+}
+
+fn bz_code(text: string): VNode {
+    return bz_el("code", Map[string, string] { "class": "bz-code" }, [bz_text(text)])
+}
+
+fn bz_code_block(lang: string, code: string): VNode {
+    return bz_el("pre", Map[string, string] { "class": "bz-pre", "data-lang": lang }, [
+        bz_el("code", Map[string, string] {}, [bz_text(code)])
+    ])
+}
+
+fn bz_nav_link(label: string, href: string, active: bool): VNode {
+    let cls = "bz-nav-link"
+    if active {
+        cls = "bz-nav-link bz-active"
+    }
+    return bz_el("a", Map[string, string] {
+        "class": cls,
+        "href": href,
+        "data-bz-nav": href
+    }, [bz_text(label)])
+}
+
+fn bz_link(label: string, href: string): VNode {
+    return bz_el("a", Map[string, string] { "class": "bz-link", "href": href }, [bz_text(label)])
+}
+
+fn bz_image(src: string, alt: string, class_name: string): VNode {
+    return bz_el("img", Map[string, string] { "src": src, "alt": alt, "class": "bz-img " + class_name }, bz_no_children())
+}
+
+fn bz_avatar(initials: string): VNode {
+    return bz_el("span", Map[string, string] { "class": "bz-avatar" }, [bz_text(initials)])
+}
+
+// ===== Interactive Controls & Forms =====
+
+fn bz_button(label: string, variant: string, click_action: string): VNode {
+    let cls = "bz-btn bz-btn-" + variant
+    let attrs = Map[string, string] { "type": "button", "class": cls }
+    if click_action != "" {
+        attrs["data-bz-click"] = click_action
+    }
+    return bz_el("button", attrs, [bz_text(label)])
+}
+
+fn bz_submit_button(label: string, variant: string): VNode {
+    return bz_el("button", Map[string, string] {
+        "type": "submit",
+        "class": "bz-btn bz-btn-" + variant
+    }, [bz_text(label)])
+}
+
+fn bz_input(name: string, placeholder: string, value: string, input_action: string): VNode {
+    let attrs = Map[string, string] {
+        "class": "bz-input",
+        "name": name,
+        "id": "field-" + name,
+        "placeholder": placeholder,
+        "value": value
+    }
+    if input_action != "" {
+        attrs["data-bz-input"] = input_action
+    }
+    return bz_el("input", attrs, bz_no_children())
+}
+
+fn bz_textarea(name: string, placeholder: string, value: string, rows: int, input_action: string): VNode {
+    let attrs = Map[string, string] {
+        "class": "bz-textarea",
+        "name": name,
+        "id": "field-" + name,
+        "placeholder": placeholder,
+        "rows": str(rows)
+    }
+    if input_action != "" {
+        attrs["data-bz-input"] = input_action
+    }
+    return bz_el("textarea", attrs, [bz_text(value)])
+}
+
+fn bz_select(name: string, selected: string, options: []string, change_action: string): VNode {
+    let opt_nodes: []VNode = []
+    for opt in options {
+        let oa = Map[string, string] { "value": opt }
+        if opt == selected {
+            oa["selected"] = "__bool_true__"
+        }
+        opt_nodes = push(opt_nodes, bz_el("option", oa, [bz_text(opt)]))
+    }
+    let attrs = Map[string, string] { "class": "bz-select", "name": name, "id": "field-" + name }
+    if change_action != "" {
+        attrs["data-bz-input"] = change_action
+    }
+    return bz_el("select", attrs, opt_nodes)
+}
+
+fn bz_checkbox(name: string, label: string, checked: bool, toggle_action: string): VNode {
+    let attrs = Map[string, string] { "type": "checkbox", "name": name, "class": "bz-checkbox" }
+    if checked {
+        attrs["checked"] = "__bool_true__"
+    }
+    if toggle_action != "" {
+        attrs["data-bz-click"] = toggle_action
+    }
+    return bz_el("label", Map[string, string] { "class": "bz-check-label" }, [
+        bz_el("input", attrs, bz_no_children()),
+        bz_el("span", Map[string, string] {}, [bz_text(label)])
+    ])
+}
+
+fn bz_switch(name: string, label: string, checked: bool, toggle_action: string): VNode {
+    let cls = "bz-switch"
+    if checked {
+        cls = "bz-switch bz-switch-on"
+    }
+    let attrs = Map[string, string] { "type": "button", "class": cls, "role": "switch", "name": name }
+    if toggle_action != "" {
+        attrs["data-bz-click"] = toggle_action
+    }
+    return bz_el("button", attrs, [
+        bz_el("span", Map[string, string] { "class": "bz-switch-thumb" }, bz_no_children()),
+        bz_el("span", Map[string, string] { "class": "bz-switch-label" }, [bz_text(label)])
+    ])
+}
+
+fn bz_range(name: string, value: int, min_val: int, max_val: int, input_action: string): VNode {
+    let attrs = Map[string, string] {
+        "type": "range",
+        "class": "bz-range",
+        "name": name,
+        "value": str(value),
+        "min": str(min_val),
+        "max": str(max_val)
+    }
+    if input_action != "" {
+        attrs["data-bz-input"] = input_action
+    }
+    return bz_el("input", attrs, bz_no_children())
+}
+
+fn bz_form(submit_action: string, children: []VNode): VNode {
+    return bz_el("form", Map[string, string] {
+        "class": "bz-form",
+        "data-bz-submit": submit_action
+    }, children)
+}
+
+fn bz_form_field(label: string, control: VNode, hint: string): VNode {
+    let nodes: []VNode = [
+        bz_el("label", Map[string, string] { "class": "bz-label" }, [bz_text(label)]),
+        control
+    ]
+    if hint != "" {
+        nodes = push(nodes, bz_el("small", Map[string, string] { "class": "bz-hint" }, [bz_text(hint)]))
+    }
+    return bz_box("bz-field", nodes)
+}
+
+fn bz_search_bar(name: string, placeholder: string, value: string, action: string): VNode {
+    return bz_box("bz-search", [bz_input(name, placeholder, value, action)])
+}
+
+// ===== Data Display & Feedback Components =====
+
+fn bz_card(title: string, children: []VNode): VNode {
+    let nodes: []VNode = []
+    if title != "" {
+        nodes = push(nodes, bz_el("div", Map[string, string] { "class": "bz-card-title" }, [bz_text(title)]))
+    }
+    nodes = push(nodes, bz_box("bz-card-body", children))
+    return bz_box("bz-card", nodes)
+}
+
+fn bz_stat_card(label: string, value: string, delta: string, tone: string): VNode {
+    let nodes: []VNode = [
+        bz_el("div", Map[string, string] { "class": "bz-stat-label" }, [bz_text(label)]),
+        bz_el("div", Map[string, string] { "class": "bz-stat-value" }, [bz_text(value)])
+    ]
+    if delta != "" {
+        nodes = push(nodes, bz_badge(delta, tone))
+    }
+    return bz_box("bz-card bz-stat", nodes)
+}
+
+fn bz_badge(text: string, tone: string): VNode {
+    return bz_el("span", Map[string, string] { "class": "bz-badge bz-tone-" + tone }, [bz_text(text)])
+}
+
+fn bz_alert(title: string, message: string, tone: string): VNode {
+    return bz_el("div", Map[string, string] { "class": "bz-alert bz-tone-" + tone, "role": "alert" }, [
+        bz_el("strong", Map[string, string] {}, [bz_text(title)]),
+        bz_el("span", Map[string, string] {}, [bz_text(" " + message)])
+    ])
+}
+
+fn bz_progress(percent: int, label: string): VNode {
+    let pct = math_clamp_int(percent, 0, 100)
+    return bz_box("bz-progress-wrap", [
+        bz_box("bz-progress-track", [
+            bz_el("div", Map[string, string] { "class": "bz-progress-bar", "style": "width:" + str(pct) + "%" }, bz_no_children())
+        ]),
+        bz_el("span", Map[string, string] { "class": "bz-progress-label" }, [bz_text(label)])
+    ])
+}
+
+fn bz_spinner(label: string): VNode {
+    return bz_box("bz-spinner-wrap", [
+        bz_el("span", Map[string, string] { "class": "bz-spinner" }, bz_no_children()),
+        bz_el("span", Map[string, string] {}, [bz_text(label)])
+    ])
+}
+
+fn bz_skeleton(height_px: int): VNode {
+    return bz_el("div", Map[string, string] {
+        "class": "bz-skeleton",
+        "style": "height:" + str(height_px) + "px"
+    }, bz_no_children())
+}
+
+fn bz_table(headers: []string, rows: [][]string): VNode {
+    let ths: []VNode = []
+    for h in headers {
+        ths = push(ths, bz_el("th", Map[string, string] {}, [bz_text(h)]))
+    }
+    let trs: []VNode = []
+    for row in rows {
+        let tds: []VNode = []
+        for cell in row {
+            tds = push(tds, bz_el("td", Map[string, string] {}, [bz_text(cell)]))
+        }
+        trs = push(trs, bz_el("tr", Map[string, string] {}, tds))
+    }
+    return bz_el("div", Map[string, string] { "class": "bz-table-wrap" }, [
+        bz_el("table", Map[string, string] { "class": "bz-table" }, [
+            bz_el("thead", Map[string, string] {}, [bz_el("tr", Map[string, string] {}, ths)]),
+            bz_el("tbody", Map[string, string] {}, trs)
+        ])
+    ])
+}
+
+fn bz_list(items: []VNode): VNode {
+    let lis: []VNode = []
+    for item in items {
+        lis = push(lis, bz_el("li", Map[string, string] { "class": "bz-list-item" }, [item]))
+    }
+    return bz_el("ul", Map[string, string] { "class": "bz-list" }, lis)
+}
+
+fn bz_tabs(labels: []string, ids: []string, active_id: string, action_prefix: string): VNode {
+    let btns: []VNode = []
+    let i = 0
+    while i < len(labels) && i < len(ids) {
+        let tid = ids[i]
+        let cls = "bz-tab"
+        if tid == active_id {
+            cls = "bz-tab bz-tab-active"
+        }
+        btns = push(btns, bz_el("button", Map[string, string] {
+            "type": "button",
+            "class": cls,
+            "data-bz-click": action_prefix + tid
+        }, [bz_text(labels[i])]))
+        i = i + 1
+    }
+    return bz_box("bz-tabs", btns)
+}
+
+fn bz_accordion(title: string, body: VNode, open: bool, toggle_action: string): VNode {
+    let cls = "bz-accordion"
+    let nodes: []VNode = [
+        bz_el("button", Map[string, string] {
+            "type": "button",
+            "class": "bz-accordion-head",
+            "data-bz-click": toggle_action
+        }, [bz_text(title)])
+    ]
+    if open {
+        cls = "bz-accordion bz-open"
+        nodes = push(nodes, bz_box("bz-accordion-body", [body]))
+    }
+    return bz_box(cls, nodes)
+}
+
+fn bz_modal(title: string, open: bool, close_action: string, body: []VNode): VNode {
+    if !open {
+        return bz_empty()
+    }
+    return bz_box("bz-modal-backdrop", [
+        bz_box("bz-modal-panel", [
+            bz_box("bz-modal-head", [
+                bz_h3(title),
+                bz_button("Close", "ghost", close_action)
+            ]),
+            bz_box("bz-modal-body", body)
+        ])
+    ])
+}
+
+fn bz_toast(message: string, tone: string): VNode {
+    if message == "" {
+        return bz_empty()
+    }
+    return bz_box("bz-toast bz-tone-" + tone, [bz_text(message)])
+}
+
+fn bz_breadcrumb(labels: []string, hrefs: []string): VNode {
+    let nodes: []VNode = []
+    let i = 0
+    while i < len(labels) && i < len(hrefs) {
+        if i > 0 {
+            nodes = push(nodes, bz_el("span", Map[string, string] { "class": "bz-crumb-sep" }, [bz_text("/")]))
+        }
+        nodes = push(nodes, bz_nav_link(labels[i], hrefs[i], i == len(labels) - 1))
+        i = i + 1
+    }
+    return bz_el("nav", Map[string, string] { "class": "bz-breadcrumb" }, nodes)
+}
+
+fn bz_pagination(page: int, total_pages: int, action_prefix: string): VNode {
+    let prev_page = page - 1
+    if prev_page < 1 {
+        prev_page = 1
+    }
+    let next_page = page + 1
+    if next_page > total_pages {
+        next_page = total_pages
+    }
+    return bz_box("bz-pagination", [
+        bz_button("Prev", "secondary", action_prefix + str(prev_page)),
+        bz_el("span", Map[string, string] { "class": "bz-page-info" }, [bz_text("Page " + str(page) + " of " + str(total_pages))]),
+        bz_button("Next", "secondary", action_prefix + str(next_page))
+    ])
+}
+
+fn bz_empty_state(title: string, subtitle: string, action: VNode): VNode {
+    return bz_box("bz-empty", [bz_h3(title), bz_muted(subtitle), action])
+}
+
+// ===== Built-in Bazic Design System CSS (Dark & Light Tokens) =====
+
+fn bz_default_css(): string {
+    return ":root{--bz-bg:#0b1020;--bz-surface:#131a2e;--bz-surface-2:#1b2542;--bz-border:#273459;--bz-text:#f1f5f9;--bz-muted:#94a3b8;--bz-primary:#3b82f6;--bz-primary-hover:#2563eb;--bz-danger:#ef4444;--bz-success:#10b981;--bz-warn:#f59e0b;--bz-radius:10px}" +
+        "[data-theme='light']{--bz-bg:#f8fafc;--bz-surface:#ffffff;--bz-surface-2:#f1f5f9;--bz-border:#e2e8f0;--bz-text:#0f172a;--bz-muted:#64748b}" +
+        "*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bz-bg);color:var(--bz-text);line-height:1.5}" +
+        ".bz-shell{min-height:100vh;display:flex;flex-direction:column}.bz-navbar{display:flex;align-items:center;justify-content:space-between;padding:.85rem 1.5rem;background:var(--bz-surface);border-bottom:1px solid var(--bz-border);gap:1rem}" +
+        ".bz-brand{font-weight:700;font-size:1.1rem;color:var(--bz-text);text-decoration:none}.bz-nav-links{display:flex;gap:.5rem;flex-wrap:wrap}.bz-nav-right{display:flex;gap:.5rem;align-items:center}" +
+        ".bz-nav-link{color:var(--bz-muted);text-decoration:none;padding:.4rem .75rem;border-radius:8px;font-size:.92rem}.bz-nav-link:hover,.bz-nav-link.bz-active{background:var(--bz-surface-2);color:var(--bz-text)}" +
+        ".bz-shell-body{display:flex;flex:1}.bz-sidebar{width:220px;background:var(--bz-surface);border-right:1px solid var(--bz-border);padding:1rem}.bz-sidebar-title{font-size:.75rem;text-transform:uppercase;letter-spacing:.08em;color:var(--bz-muted);margin-bottom:.6rem}.bz-sidebar-nav{display:flex;flex-direction:column;gap:.25rem}" +
+        ".bz-main{flex:1;padding:1.5rem;max-width:1100px;margin:0 auto;width:100%}.bz-footer{padding:1rem 1.5rem;border-top:1px solid var(--bz-border);color:var(--bz-muted);font-size:.85rem;text-align:center}" +
+        ".bz-container{max-width:1080px;margin:0 auto;padding:1.5rem}.bz-vstack{display:flex;flex-direction:column;gap:1rem}.bz-hstack{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap}" +
+        ".bz-grid{display:grid;gap:1rem}.bz-grid-2{grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}.bz-grid-3{grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}.bz-grid-4{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}" +
+        ".bz-card{background:var(--bz-surface);border:1px solid var(--bz-border);border-radius:var(--bz-radius);padding:1.1rem 1.25rem}.bz-card-title{font-weight:600;margin-bottom:.75rem;font-size:1.02rem}" +
+        ".bz-stat-label{font-size:.82rem;color:var(--bz-muted)}.bz-stat-value{font-size:1.75rem;font-weight:700;margin:.2rem 0 .45rem}" +
+        ".bz-hero{padding:2rem 0 1.5rem}.bz-hero-sub{color:var(--bz-muted);font-size:1.05rem;max-width:650px}.bz-hero-actions{display:flex;gap:.75rem;margin-top:1rem;flex-wrap:wrap}" +
+        ".bz-h1{margin:.4rem 0;font-size:2rem}.bz-h2{margin:0 0 .35rem;font-size:1.35rem}.bz-h3{margin:0 0 .3rem;font-size:1.05rem}.bz-p{margin:.25rem 0}.bz-muted{color:var(--bz-muted);margin:.2rem 0;font-size:.92rem}" +
+        ".bz-btn{cursor:pointer;border:1px solid transparent;border-radius:8px;padding:.5rem .95rem;font-size:.92rem;font-weight:500;transition:background .15s}" +
+        ".bz-btn-primary{background:var(--bz-primary);color:#fff}.bz-btn-primary:hover{background:var(--bz-primary-hover)}" +
+        ".bz-btn-secondary{background:var(--bz-surface-2);color:var(--bz-text);border-color:var(--bz-border)}.bz-btn-danger{background:var(--bz-danger);color:#fff}.bz-btn-ghost{background:transparent;color:var(--bz-text);border-color:var(--bz-border)}" +
+        ".bz-input,.bz-textarea,.bz-select{width:100%;padding:.55rem .75rem;border-radius:8px;border:1px solid var(--bz-border);background:var(--bz-bg);color:var(--bz-text);font-size:.94rem}" +
+        ".bz-form{display:flex;flex-direction:column;gap:.9rem}.bz-field{display:flex;flex-direction:column;gap:.3rem}.bz-label{font-size:.88rem;font-weight:500}.bz-hint{color:var(--bz-muted);font-size:.8rem}" +
+        ".bz-badge{display:inline-block;padding:.18rem .55rem;border-radius:999px;font-size:.78rem;font-weight:600;background:var(--bz-surface-2);color:var(--bz-text)}" +
+        ".bz-tone-primary{background:#1d4ed8;color:#dbeafe}.bz-tone-success{background:#065f46;color:#d1fae5}.bz-tone-warn{background:#92400e;color:#fef3c7}.bz-tone-danger,.bz-tone-error{background:#991b1b;color:#fee2e2}" +
+        ".bz-alert{padding:.75rem 1rem;border-radius:8px;font-size:.92rem}.bz-progress-track{height:10px;border-radius:999px;background:var(--bz-surface-2);overflow:hidden}.bz-progress-bar{height:100%;background:var(--bz-primary)}" +
+        ".bz-table-wrap{overflow-x:auto}.bz-table{width:100%;border-collapse:collapse}.bz-table th,.bz-table td{padding:.65rem .75rem;border-bottom:1px solid var(--bz-border);text-align:left;font-size:.92rem}.bz-table th{color:var(--bz-muted);font-weight:600}" +
+        ".bz-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.5rem}.bz-list-item{padding:.6rem .75rem;background:var(--bz-surface-2);border-radius:8px}" +
+        ".bz-tabs{display:flex;gap:.35rem;border-bottom:1px solid var(--bz-border);padding-bottom:.4rem}.bz-tab{background:transparent;border:0;color:var(--bz-muted);padding:.4rem .8rem;border-radius:6px;cursor:pointer}.bz-tab-active{background:var(--bz-surface-2);color:var(--bz-text);font-weight:600}" +
+        ".bz-switch{display:inline-flex;align-items:center;gap:.5rem;background:var(--bz-surface-2);border:1px solid var(--bz-border);color:var(--bz-text);padding:.35rem .7rem;border-radius:999px;cursor:pointer}.bz-switch-on{border-color:var(--bz-primary);background:#1e3a8a}" +
+        ".bz-modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:1rem}.bz-modal-panel{background:var(--bz-surface);border:1px solid var(--bz-border);border-radius:12px;max-width:480px;width:100%;padding:1.25rem}.bz-modal-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:.75rem}" +
+        ".bz-toast{padding:.7rem 1rem;border-radius:8px;font-size:.9rem}.bz-divider{border:0;border-top:1px solid var(--bz-border);margin:1rem 0}.bz-pre{background:#020617;border:1px solid var(--bz-border);padding:1rem;border-radius:8px;overflow:auto}.bz-code{background:var(--bz-surface-2);padding:.15rem .4rem;border-radius:4px;font-size:.88em}" +
+        ".bz-breadcrumb{display:flex;align-items:center;gap:.35rem;font-size:.88rem}.bz-pagination{display:flex;align-items:center;gap:.75rem}.bz-empty{text-align:center;padding:2rem;border:1px dashed var(--bz-border);border-radius:10px}" +
+        "@media(max-width:768px){.bz-shell-body{flex-direction:column}.bz-sidebar{width:100%;border-right:0;border-bottom:1px solid var(--bz-border)}}"
+}

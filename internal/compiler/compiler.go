@@ -333,7 +333,7 @@ func buildLLVM(opts BuildOptions) error {
 	args = append(args, extraFlags...)
 	args = append(args, irFile, runtimeInput)
 	if runtime.GOOS == "windows" {
-		args = append(args, "-lwinhttp", "-lws2_32", "-lbcrypt")
+		args = append(args, "-lwinhttp", "-lws2_32", "-lbcrypt", "-luser32", "-lgdi32", "-lcomctl32")
 	} else {
 		args = append(args, "-lcurl", "-lpthread", "-lm")
 	}
@@ -471,7 +471,7 @@ func buildLLVMSharedLib(opts BuildOptions, clangPath, irFile, runtimeFile, optFl
 	args = append(args, extraFlags...)
 	args = append(args, irFile, runtimeFile)
 	if runtime.GOOS == "windows" {
-		args = append(args, "-static-libgcc", "-Wl,--export-all-symbols", "-lwinhttp", "-lws2_32", "-lbcrypt")
+		args = append(args, "-static-libgcc", "-Wl,--export-all-symbols", "-lwinhttp", "-lws2_32", "-lbcrypt", "-luser32", "-lgdi32", "-lcomctl32")
 	} else {
 		args = append(args, "-lcurl", "-lpthread", "-lm")
 	}

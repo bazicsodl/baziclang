@@ -1,0 +1,513 @@
+/// Bazic Native Full-Stack Web Framework (std/webapp.bz)
+/// SSR HTML5 rendering, dynamic route matching (/users/:id), layouts, API routes,
+/// zero-dependency live DOM hydration & server actions, and Static Site Generation.
+
+struct WebCtx {
+    method: string
+    path: string
+    query: Map[string, string]
+    params: Map[string, string]
+    headers: Map[string, string]
+    body: string
+    action: string
+    value: string
+    form: Map[string, string]
+}
+
+struct WebResp {
+    status: int
+    content_type: string
+    body: string
+}
+
+struct WebPageRoute {
+    pattern: string
+    render: fn(WebCtx): VNode
+}
+
+struct WebApiRoute {
+    method: string
+    pattern: string
+    handler: fn(WebCtx): WebResp
+}
+
+struct WebActionRoute {
+    prefix: string
+    handler: fn(WebCtx): void
+}
+
+struct WebApp {
+    title: string
+    theme: string
+    custom_css: string
+    pages: []WebPageRoute
+    apis: []WebApiRoute
+    actions: []WebActionRoute
+    has_layout: bool
+    layout: fn(WebCtx, VNode): VNode
+    store: UIStore
+}
+
+fn web_default_layout(_: WebCtx, body: VNode): VNode {
+    return body
+}
+
+fn webapp_new(title: string): WebApp {
+    let empty_pages: []WebPageRoute = []
+    let empty_apis: []WebApiRoute = []
+    let empty_actions: []WebActionRoute = []
+    return WebApp {
+        title: title,
+        theme: "dark",
+        custom_css: "",
+        pages: empty_pages,
+        apis: empty_apis,
+        actions: empty_actions,
+        has_layout: false,
+        layout: web_default_layout,
+        store: ui_store_new()
+    }
+}
+
+fn webapp_theme(app: WebApp, theme: string): WebApp {
+    app.theme = theme
+    return app
+}
+
+fn webapp_css(app: WebApp, css: string): WebApp {
+    app.custom_css = css
+    return app
+}
+
+fn webapp_layout(app: WebApp, layout_fn: fn(WebCtx, VNode): VNode): WebApp {
+    app.has_layout = true
+    app.layout = layout_fn
+    return app
+}
+
+fn webapp_page(app: WebApp, pattern: string, render_fn: fn(WebCtx): VNode): WebApp {
+    app.pages = push(app.pages, WebPageRoute { pattern: pattern, render: render_fn })
+    return app
+}
+
+fn webapp_api(app: WebApp, method: string, pattern: string, handler_fn: fn(WebCtx): WebResp): WebApp {
+    app.apis = push(app.apis, WebApiRoute { method: method, pattern: pattern, handler: handler_fn })
+    return app
+}
+
+fn webapp_action(app: WebApp, prefix: string, handler_fn: fn(WebCtx): void): WebApp {
+    app.actions = push(app.actions, WebActionRoute { prefix: prefix, handler: handler_fn })
+    return app
+}
+
+fn web_resp_json(status: int, json_body: string): WebResp {
+    return WebResp { status: status, content_type: "application/json; charset=utf-8", body: json_body }
+}
+
+fn web_resp_text(status: int, text_body: string): WebResp {
+    return WebResp { status: status, content_type: "text/plain; charset=utf-8", body: text_body }
+}
+
+fn web_resp_html(status: int, html_body: string): WebResp {
+    return WebResp { status: status, content_type: "text/html; charset=utf-8", body: html_body }
+}
+
+// ===== Dynamic Path Matcher (/users/:id -> params["id"]) =====
+
+fn webapp_match_pattern(pattern: string, path: string): Map[string, string] {
+    let params = Map[string, string] {}
+    if pattern == path {
+        params["__matched__"] = "1"
+        return params
+    }
+    let p_segs = str_split(pattern, "/")
+    let u_segs = str_split(path, "/")
+    if len(p_segs) != len(u_segs) {
+        return params
+    }
+    let i = 0
+    while i < len(p_segs) {
+        let ps = p_segs[i]
+        let us = u_segs[i]
+        if starts_with(ps, ":") {
+            let key = str_slice(ps, 1, len(ps) - 1)
+            params[key] = us
+        } else if ps != us {
+            return Map[string, string] {}
+        }
+        i = i + 1
+    }
+    params["__matched__"] = "1"
+    return params
+}
+
+fn webapp_url_decode(s: string): string {
+    let out = replace(s, "+", " ")
+    out = replace(out, "%20", " ")
+    out = replace(out, "%2F", "/")
+    out = replace(out, "%2f", "/")
+    out = replace(out, "%3A", ":")
+    out = replace(out, "%3a", ":")
+    out = replace(out, "%3D", "=")
+    out = replace(out, "%26", "&")
+    out = replace(out, "%3F", "?")
+    out = replace(out, "%40", "@")
+    return out
+}
+
+fn webapp_parse_kv(raw: string): Map[string, string] {
+    let m = Map[string, string] {}
+    if raw == "" {
+        return m
+    }
+    let pairs = str_split(raw, "&")
+    for pair in pairs {
+        if pair == "" {
+            continue
+        }
+        let eq = str_index_of(pair, "=")
+        if eq >= 0 {
+            let k = webapp_url_decode(str_slice(pair, 0, eq))
+            let v = webapp_url_decode(str_slice(pair, eq + 1, len(pair) - eq - 1))
+            m[k] = v
+        } else {
+            m[webapp_url_decode(pair)] = ""
+        }
+    }
+    return m
+}
+
+// ===== Zero-Dependency Bazic Client Hydrator (<2.5 KB) =====
+
+fn webapp_hydrator_js(): string {
+    return "(function(){" +
+        "const root=document.getElementById('__bazic_root');" +
+        "let busy=false;" +
+        "async function dispatch(path,action,value,formObj){" +
+        "if(busy)return;busy=true;" +
+        "try{" +
+        "const activeId=document.activeElement&&document.activeElement.id||'';" +
+        "const selStart=document.activeElement&&typeof document.activeElement.selectionStart==='number'?document.activeElement.selectionStart:null;" +
+        "const params=new URLSearchParams();" +
+        "params.set('_path',path);params.set('_action',action||'');params.set('_value',value||'');" +
+        "if(formObj){for(const [k,v] of Object.entries(formObj))params.set(k,String(v));}" +
+        "const res=await fetch('/_bazic/dispatch',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:params.toString()});" +
+        "if(res.ok){" +
+        "const html=await res.text();" +
+        "if(root)root.innerHTML=html;" +
+        "const nextTheme=res.headers.get('X-Bazic-Theme');" +
+        "if(nextTheme)document.documentElement.setAttribute('data-theme',nextTheme);" +
+        "if(activeId){const el=document.getElementById(activeId);if(el&&el.focus){el.focus();if(selStart!==null&&el.setSelectionRange){try{el.setSelectionRange(selStart,selStart);}catch(_){}}}}" +
+        "}" +
+        "}finally{busy=false;}" +
+        "}" +
+        "document.addEventListener('click',function(e){" +
+        "const nav=e.target.closest&&e.target.closest('[data-bz-nav]');" +
+        "if(nav){e.preventDefault();const href=nav.getAttribute('data-bz-nav');history.pushState({},'',href);dispatch(href,'','',null);return;}" +
+        "const clk=e.target.closest&&e.target.closest('[data-bz-click]');" +
+        "if(clk){const act=clk.getAttribute('data-bz-click');dispatch(location.pathname+location.search,act,clk.value||'',null);}" +
+        "});" +
+        "let inputTimer=null;" +
+        "document.addEventListener('input',function(e){" +
+        "const inp=e.target.closest&&e.target.closest('[data-bz-input]');" +
+        "if(!inp)return;" +
+        "const act=inp.getAttribute('data-bz-input');const val=inp.value||'';" +
+        "clearTimeout(inputTimer);inputTimer=setTimeout(function(){dispatch(location.pathname+location.search,act,val,null);},120);" +
+        "});" +
+        "document.addEventListener('submit',function(e){" +
+        "const frm=e.target.closest&&e.target.closest('[data-bz-submit]');" +
+        "if(!frm)return;e.preventDefault();" +
+        "const fd=new FormData(frm);const obj={};fd.forEach(function(v,k){obj[k]=v;});" +
+        "dispatch(location.pathname+location.search,frm.getAttribute('data-bz-submit'),'',obj);" +
+        "});" +
+        "window.addEventListener('popstate',function(){dispatch(location.pathname+location.search,'','',null);});" +
+        "})();"
+}
+
+fn webapp_render_fragment(app: WebApp, ctx: WebCtx): WebResp {
+    for pr in app.pages {
+        let matched = webapp_match_pattern(pr.pattern, ctx.path)
+        if has(matched, "__matched__") {
+            ctx.params = matched
+            let page_vnode = pr.render(ctx)
+            let final_vnode = page_vnode
+            if app.has_layout {
+                final_vnode = app.layout(ctx, page_vnode)
+            }
+            return web_resp_html(200, vnode_to_html(final_vnode))
+        }
+    }
+    return web_resp_html(404, vnode_to_html(bz_container([
+        bz_empty_state("404 - Page Not Found", "No route matched " + ctx.path, bz_nav_link("Return Home", "/", false))
+    ])))
+}
+
+fn webapp_render_document(app: WebApp, ctx: WebCtx): WebResp {
+    let frag = webapp_render_fragment(app, ctx)
+    let theme = ui_store_read(app.store, "__theme__", app.theme)
+    let doc = "<!doctype html><html lang=\"en\" data-theme=\"" + bz_escape_html(theme) + "\"><head>" +
+        "<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
+        "<title>" + bz_escape_html(app.title) + "</title>" +
+        "<style>" + bz_default_css() + app.custom_css + "</style>" +
+        "</head><body><div id=\"__bazic_root\">" + frag.body + "</div>" +
+        "<script>" + webapp_hydrator_js() + "</script></body></html>"
+    return web_resp_html(frag.status, doc)
+}
+
+fn webapp_dispatch(app: WebApp, ctx: WebCtx): WebResp {
+    // 1. Live reactive action / SPA navigation endpoint
+    if ctx.method == "POST" && ctx.path == "/_bazic/dispatch" {
+        let form = webapp_parse_kv(ctx.body)
+        let target_full = "/"
+        if has(form, "_path") && form["_path"] != "" {
+            target_full = form["_path"]
+        }
+        let target_path = target_full
+        let target_query = Map[string, string] {}
+        let qidx = str_index_of(target_full, "?")
+        if qidx >= 0 {
+            target_path = str_slice(target_full, 0, qidx)
+            target_query = webapp_parse_kv(str_slice(target_full, qidx + 1, len(target_full) - qidx - 1))
+        }
+        let act = ""
+        if has(form, "_action") {
+            act = form["_action"]
+        }
+        let val = ""
+        if has(form, "_value") {
+            val = form["_value"]
+        }
+        let act_ctx = WebCtx {
+            method: "POST",
+            path: target_path,
+            query: target_query,
+            params: Map[string, string] {},
+            headers: ctx.headers,
+            body: ctx.body,
+            action: act,
+            value: val,
+            form: form
+        }
+        if act != "" {
+            for ar in app.actions {
+                if ar.prefix == "*" || ar.prefix == act || starts_with(act, ar.prefix) {
+                    ar.handler(act_ctx)
+                }
+            }
+        }
+        return webapp_render_fragment(app, act_ctx)
+    }
+
+    // 2. API routes
+    for api in app.apis {
+        if api.method == ctx.method || api.method == "*" {
+            let matched = webapp_match_pattern(api.pattern, ctx.path)
+            if has(matched, "__matched__") {
+                ctx.params = matched
+                return api.handler(ctx)
+            }
+        }
+    }
+
+    // 3. SSR Page routes
+    return webapp_render_document(app, ctx)
+}
+
+// ===== Raw HTTP/1.1 Parser & Native Multi-Threaded Server =====
+
+fn webapp_status_text(code: int): string {
+    if code == 200 { return "OK" }
+    if code == 201 { return "Created" }
+    if code == 204 { return "No Content" }
+    if code == 400 { return "Bad Request" }
+    if code == 401 { return "Unauthorized" }
+    if code == 404 { return "Not Found" }
+    if code == 500 { return "Internal Server Error" }
+    return "OK"
+}
+
+fn webapp_parse_http_request(raw: string): WebCtx {
+    let headers = Map[string, string] {}
+    let method = "GET"
+    let path = "/"
+    let query = Map[string, string] {}
+    let body = ""
+
+    let sep = str_index_of(raw, "\r\n\r\n")
+    let head_part = raw
+    if sep >= 0 {
+        head_part = str_slice(raw, 0, sep)
+        body = str_slice(raw, sep + 4, len(raw) - sep - 4)
+    }
+    let lines = str_split(head_part, "\r\n")
+    if len(lines) > 0 {
+        let req_parts = str_split(lines[0], " ")
+        if len(req_parts) >= 2 {
+            method = req_parts[0]
+            let full_target = req_parts[1]
+            let qidx = str_index_of(full_target, "?")
+            if qidx >= 0 {
+                path = str_slice(full_target, 0, qidx)
+                query = webapp_parse_kv(str_slice(full_target, qidx + 1, len(full_target) - qidx - 1))
+            } else {
+                path = full_target
+            }
+        }
+        let i = 1
+        while i < len(lines) {
+            let line = lines[i]
+            let cidx = str_index_of(line, ":")
+            if cidx > 0 {
+                let hk = to_lower(trim_space(str_slice(line, 0, cidx)))
+                let hv = trim_space(str_slice(line, cidx + 1, len(line) - cidx - 1))
+                headers[hk] = hv
+            }
+            i = i + 1
+        }
+    }
+    return WebCtx {
+        method: method,
+        path: path,
+        query: query,
+        params: Map[string, string] {},
+        headers: headers,
+        body: body,
+        action: "",
+        value: "",
+        form: Map[string, string] {}
+    }
+}
+
+fn webapp_format_http_response(app: WebApp, resp: WebResp): string {
+    let theme = ui_store_read(app.store, "__theme__", app.theme)
+    return "HTTP/1.1 " + str(resp.status) + " " + webapp_status_text(resp.status) + "\r\n" +
+        "Content-Type: " + resp.content_type + "\r\n" +
+        "Content-Length: " + str(len(resp.body)) + "\r\n" +
+        "X-Bazic-Theme: " + theme + "\r\n" +
+        "Connection: close\r\n\r\n" +
+        resp.body
+}
+
+fn webapp_extract_content_length(head: string): int {
+    let lines = str_split(head, "\r\n")
+    let i = 1
+    while i < len(lines) {
+        let line = lines[i]
+        let cidx = str_index_of(line, ":")
+        if cidx > 0 {
+            let hk = to_lower(trim_space(str_slice(line, 0, cidx)))
+            if hk == "content-length" {
+                let hv = trim_space(str_slice(line, cidx + 1, len(line) - cidx - 1))
+                let p = parse_int(hv)
+                if p.is_ok && p.value > 0 {
+                    return p.value
+                }
+            }
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn webapp_read_http_request(conn: int): string {
+    let raw = ""
+    let guard = 0
+    while guard < 64 {
+        let sep = str_index_of(raw, "\r\n\r\n")
+        if sep >= 0 {
+            let head = str_slice(raw, 0, sep)
+            let body_so_far = len(raw) - (sep + 4)
+            let cl = webapp_extract_content_length(head)
+            if body_so_far >= cl {
+                return raw
+            }
+        }
+        let chunk = tcp_read(conn, 65536)
+        if !chunk.is_ok || len(chunk.value) == 0 {
+            break
+        }
+        raw = raw + chunk.value
+        guard = guard + 1
+    }
+    return raw
+}
+
+fn webapp_handle_conn(app: WebApp, conn: int): void {
+    let raw = webapp_read_http_request(conn)
+    if len(raw) > 0 {
+        let ctx = webapp_parse_http_request(raw)
+        let resp = webapp_dispatch(app, ctx)
+        let wire = webapp_format_http_response(app, resp)
+        let _ = tcp_write(conn, wire)
+    }
+    tcp_close(conn)
+}
+
+fn webapp_serve_on_listener(app: WebApp, ln: int, max_requests: int): void {
+    let served = 0
+    while max_requests <= 0 || served < max_requests {
+        let acc = tcp_accept(ln)
+        if !acc.is_ok {
+            break
+        }
+        let conn = acc.value
+        served = served + 1
+        let _ = thread_spawn(fn(): void {
+            webapp_handle_conn(app, conn)
+        })
+    }
+}
+
+fn webapp_listen(app: WebApp, addr: string): Result[bool, Error] {
+    let ln_res = tcp_listen(addr)
+    if !ln_res.is_ok {
+        return err(false, ln_res.err)
+    }
+    let ln = ln_res.value
+    let actual = tcp_local_addr(ln)
+    if actual.is_ok {
+        println("Bazic WebApp '" + app.title + "' listening at http://" + actual.value)
+    }
+    webapp_serve_on_listener(app, ln, 0)
+    tcp_close(ln)
+    return ok(true, Error { message: "" })
+}
+
+// ===== Static Site Generation (SSG) =====
+
+fn webapp_export_static(app: WebApp, out_dir: string, paths: []string): Result[int, Error] {
+    let mk = fs_mkdir_all(out_dir)
+    if !mk.is_ok {
+        return err(0, mk.err)
+    }
+    let exported = 0
+    for p in paths {
+        let ctx = WebCtx {
+            method: "GET",
+            path: p,
+            query: Map[string, string] {},
+            params: Map[string, string] {},
+            headers: Map[string, string] {},
+            body: "",
+            action: "",
+            value: "",
+            form: Map[string, string] {}
+        }
+        let resp = webapp_render_document(app, ctx)
+        let filename = "index.html"
+        if p != "/" {
+            let clean = trim_space(p)
+            if starts_with(clean, "/") {
+                clean = str_slice(clean, 1, len(clean) - 1)
+            }
+            filename = replace(clean, "/", "_") + ".html"
+        }
+        let full = out_dir + "/" + filename
+        let wr = fs_write_file(full, resp.body)
+        if !wr.is_ok {
+            return err(exported, wr.err)
+        }
+        exported = exported + 1
+    }
+    return ok(exported, Error { message: "" })
+}
