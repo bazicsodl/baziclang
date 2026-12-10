@@ -174,3 +174,63 @@ fn test_gzip_compress_decompress(): bool {
     let dec = gzip_decompress_base64(std_gz)
     return dec.is_ok && dec.value == "hello bazic"
 }
+
+fn test_math_suite(): bool {
+    let s = math_sqrt(16.0)
+    let p = math_pow(2.0, 10.0)
+    let fl = math_floor(3.9)
+    let cl = math_ceil(3.1)
+    let rd = math_round(3.6)
+    let ab = math_abs_float(-7.5)
+    let c0 = math_cos(0.0)
+    let clamped = math_clamp_int(150, 0, 100)
+    return s == 4.0 && p == 1024.0 && fl == 3.0 && cl == 4.0 && rd == 4.0 && ab == 7.5 && c0 == 1.0 && clamped == 100 && math_abs_int(-9) == 9 && math_min_int(3, 8) == 3 && math_max_int(3, 8) == 8
+}
+
+fn test_structured_log(): bool {
+    let fields = Map[string, string] { "service": "api", "status": "ok" }
+    let line = log_format("INFO", "server started", fields)
+    return json_validate(line) && contains(line, "\"level\":\"INFO\"") && contains(line, "\"msg\":\"server started\"") && contains(line, "\"service\":\"api\"")
+}
+
+fn test_websocket_rfc6455_echo(): bool {
+    // Verify RFC 6455 Section 1.3 canonical test vector
+    let acc_vec = ws_accept_key("dGhlIHNhbXBsZSBub25jZQ==")
+    if acc_vec != "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=" {
+        return false
+    }
+    let ln_res = tcp_listen("127.0.0.1:0")
+    if !ln_res.is_ok {
+        return false
+    }
+    let ln = ln_res.value
+    let addr_res = tcp_local_addr(ln)
+    if !addr_res.is_ok {
+        tcp_close(ln)
+        return false
+    }
+    let srv = thread_spawn(fn(): void {
+        let ws_res = ws_accept(ln)
+        if ws_res.is_ok {
+            let ws = ws_res.value
+            let msg = ws_recv(ws)
+            if msg.is_ok {
+                let _ = ws_send(ws, "ws_echo:" + msg.value)
+            }
+            ws_close(ws)
+        }
+    })
+    let cli_res = ws_connect(addr_res.value, "/chat")
+    if !cli_res.is_ok {
+        tcp_close(ln)
+        let _ = thread_join(srv)
+        return false
+    }
+    let cli = cli_res.value
+    let sent = ws_send(cli, "hello_websocket")
+    let reply = ws_recv(cli)
+    ws_close(cli)
+    let joined = thread_join(srv)
+    tcp_close(ln)
+    return sent.is_ok && sent.value && reply.is_ok && reply.value == "ws_echo:hello_websocket" && joined
+}

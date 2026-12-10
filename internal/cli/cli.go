@@ -150,13 +150,14 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 	backendProvided := hasBackendArg(args)
 	targetProvided := hasTargetArg(args)
 	args = normalizeArgs(args, map[string]bool{
-		"-o":        true,
-		"--target":  true,
-		"--backend": true,
-		"--emit":    true,
-		"--keep-go": false,
-		"-g":        false,
-		"--debug":   false,
+		"-o":               true,
+		"--target":         true,
+		"--backend":        true,
+		"--emit":           true,
+		"--keep-go":        false,
+		"-g":               false,
+		"--debug":          false,
+		"--check-overflow": false,
 	})
 	fs := flag.NewFlagSet("build", flag.ExitOnError)
 	out := fs.String("o", "", "output binary path")
@@ -166,11 +167,12 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 	keepGo := fs.Bool("keep-go", false, "also write generated Go source")
 	debugShort := fs.Bool("g", false, "emit debug information (DWARF for LLVM)")
 	debugLong := fs.Bool("debug", false, "emit debug information (DWARF for LLVM)")
+	checkOverflow := fs.Bool("check-overflow", false, "trap on signed 64-bit integer overflow (LLVM)")
 	_ = fs.Parse(args)
 	debugInfo := *debugShort || *debugLong
 	input, err := defaultInputIfMissing(fs.NArg(), fs.Arg(0))
 	if err != nil {
-		return die(fmt.Sprintf("usage: %s build [--backend go|llvm] [--target native|wasm] [--emit exe|staticlib] [-o output] [-g|--debug] [--keep-go] <file.bz|dir>", binaryName))
+		return die(fmt.Sprintf("usage: %s build [--backend go|llvm] [--target native|wasm] [--emit exe|staticlib] [-o output] [-g|--debug] [--check-overflow] [--keep-go] <file.bz|dir>", binaryName))
 	}
 	if strings.EqualFold(*emit, "staticlib") && !backendProvided {
 		*backend = "llvm"
@@ -196,7 +198,7 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 			output = defaultOutputPath(input, *target)
 		}
 	}
-	if err := compiler.Build(compiler.BuildOptions{Input: input, Out: output, Target: *target, KeepGoSrc: *keepGo, Backend: *backend, Debug: debugInfo, Emit: *emit}); err != nil {
+	if err := compiler.Build(compiler.BuildOptions{Input: input, Out: output, Target: *target, KeepGoSrc: *keepGo, Backend: *backend, Debug: debugInfo, CheckOverflow: *checkOverflow, Emit: *emit}); err != nil {
 		return die(err.Error())
 	}
 	fmt.Printf("Built %s\n", output)
@@ -206,20 +208,21 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 func runCmd(binaryName string, defaultBackend string, args []string) int {
 	runArgs, progArgs := splitRunArgs(args)
 	backendProvided := hasBackendArg(runArgs)
-	runArgs = normalizeArgs(runArgs, map[string]bool{"--backend": true, "-g": false, "--debug": false})
+	runArgs = normalizeArgs(runArgs, map[string]bool{"--backend": true, "-g": false, "--debug": false, "--check-overflow": false})
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	backend := fs.String("backend", defaultBackend, "backend: go|llvm")
 	debugShort := fs.Bool("g", false, "emit debug information")
 	debugLong := fs.Bool("debug", false, "emit debug information")
+	checkOverflow := fs.Bool("check-overflow", false, "trap on signed 64-bit integer overflow (LLVM)")
 	_ = fs.Parse(runArgs)
 	input, err := defaultInputIfMissing(fs.NArg(), fs.Arg(0))
 	if err != nil {
-		return die(fmt.Sprintf("usage: %s run [--backend go|llvm] [-g|--debug] <file.bz|dir> [-- args...]", binaryName))
+		return die(fmt.Sprintf("usage: %s run [--backend go|llvm] [-g|--debug] [--check-overflow] <file.bz|dir> [-- args...]", binaryName))
 	}
 	if !backendProvided && *backend == "llvm" && !runtimeAvailableForInput(input) {
 		*backend = "go"
 	}
-	if err := compiler.RunWithOptions(compiler.RunOptions{Input: input, Backend: *backend, Args: progArgs, Debug: *debugShort || *debugLong}); err != nil {
+	if err := compiler.RunWithOptions(compiler.RunOptions{Input: input, Backend: *backend, Args: progArgs, Debug: *debugShort || *debugLong, CheckOverflow: *checkOverflow}); err != nil {
 		return die(err.Error())
 	}
 	return 0

@@ -148,6 +148,25 @@ func FunctionSpecs(typeAliases map[string]ast.Type) []FunctionSpec {
 		// Compression (std/compress)
 		spec("__std_gzip_compress_b64", ast.Type("Result[string,Error]"), ast.TypeString),
 		spec("__std_gzip_decompress_b64", ast.Type("Result[string,Error]"), ast.TypeString),
+		// Math (std/math)
+		spec("__std_math_sqrt", ast.TypeFloat, ast.TypeFloat),
+		spec("__std_math_pow", ast.TypeFloat, ast.TypeFloat, ast.TypeFloat),
+		spec("__std_math_sin", ast.TypeFloat, ast.TypeFloat),
+		spec("__std_math_cos", ast.TypeFloat, ast.TypeFloat),
+		spec("__std_math_tan", ast.TypeFloat, ast.TypeFloat),
+		spec("__std_math_log", ast.TypeFloat, ast.TypeFloat),
+		spec("__std_math_exp", ast.TypeFloat, ast.TypeFloat),
+		spec("__std_math_floor", ast.TypeFloat, ast.TypeFloat),
+		spec("__std_math_ceil", ast.TypeFloat, ast.TypeFloat),
+		spec("__std_math_round", ast.TypeFloat, ast.TypeFloat),
+		spec("__std_math_abs_float", ast.TypeFloat, ast.TypeFloat),
+		// WebSockets RFC 6455 (std/ws)
+		spec("__std_ws_accept_key", ast.TypeString, ast.TypeString),
+		spec("__std_ws_connect", ast.Type("Result[int,Error]"), ast.TypeString, ast.TypeString),
+		spec("__std_ws_accept", ast.Type("Result[int,Error]"), ast.TypeInt),
+		spec("__std_ws_send", ast.Type("Result[bool,Error]"), ast.TypeInt, ast.TypeString),
+		spec("__std_ws_recv", ast.Type("Result[string,Error]"), ast.TypeInt),
+		spec("__std_ws_close", ast.TypeVoid, ast.TypeInt),
 	}
 	out := make([]FunctionSpec, 0, len(raw))
 	for _, fn := range raw {

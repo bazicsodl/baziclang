@@ -331,6 +331,292 @@ func __std_proc_exec(command string, argsNL string) Result[string, Error] {
 	packed := strconv.Itoa(exitCode) + "\n" + strconv.Itoa(len(outStr)) + "\n" + outStr + errStr
 	return Result[string, Error]{Is_ok: true, Value: packed, Err: Error{Message: ""}}
 }
+
+// Math (std/math)
+func __std_math_sqrt(x float64) float64 { return math.Sqrt(x) }
+func __std_math_pow(x float64, y float64) float64 { return math.Pow(x, y) }
+func __std_math_sin(x float64) float64 { return math.Sin(x) }
+func __std_math_cos(x float64) float64 { return math.Cos(x) }
+func __std_math_tan(x float64) float64 { return math.Tan(x) }
+func __std_math_log(x float64) float64 { return math.Log(x) }
+func __std_math_exp(x float64) float64 { return math.Exp(x) }
+func __std_math_floor(x float64) float64 { return math.Floor(x) }
+func __std_math_ceil(x float64) float64 { return math.Ceil(x) }
+func __std_math_round(x float64) float64 { return math.Round(x) }
+func __std_math_abs_float(x float64) float64 { return math.Abs(x) }
+
+// RFC 6455 WebSocket (std/ws) — pure Go SHA-1 + frame codec over net.Conn (zero extra imports!)
+func __std_sha1_bytes(data []byte) [20]byte {
+	var h0, h1, h2, h3, h4 uint32 = 0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0
+	ml := uint64(len(data)) * 8
+	msg := append([]byte(nil), data...)
+	msg = append(msg, 0x80)
+	for len(msg)%64 != 56 {
+		msg = append(msg, 0)
+	}
+	for i := 7; i >= 0; i-- {
+		msg = append(msg, byte(ml>>(uint(i)*8)))
+	}
+	rotl := func(x uint32, n uint) uint32 { return (x << n) | (x >> (32 - n)) }
+	for off := 0; off < len(msg); off += 64 {
+		var w [80]uint32
+		for i := 0; i < 16; i++ {
+			w[i] = uint32(msg[off+4*i])<<24 | uint32(msg[off+4*i+1])<<16 | uint32(msg[off+4*i+2])<<8 | uint32(msg[off+4*i+3])
+		}
+		for i := 16; i < 80; i++ {
+			w[i] = rotl(w[i-3]^w[i-8]^w[i-14]^w[i-16], 1)
+		}
+		a, b, c, d, e := h0, h1, h2, h3, h4
+		for i := 0; i < 80; i++ {
+			var f, k uint32
+			switch {
+			case i < 20:
+				f = (b & c) | ((^b) & d)
+				k = 0x5A827999
+			case i < 40:
+				f = b ^ c ^ d
+				k = 0x6ED9EBA1
+			case i < 60:
+				f = (b & c) | (b & d) | (c & d)
+				k = 0x8F1BBCDC
+			default:
+				f = b ^ c ^ d
+				k = 0xCA62C1D6
+			}
+			temp := rotl(a, 5) + f + e + k + w[i]
+			e, d, c, b, a = d, c, rotl(b, 30), a, temp
+		}
+		h0 += a; h1 += b; h2 += c; h3 += d; h4 += e
+	}
+	var out [20]byte
+	for i, hv := range [5]uint32{h0, h1, h2, h3, h4} {
+		out[4*i] = byte(hv >> 24)
+		out[4*i+1] = byte(hv >> 16)
+		out[4*i+2] = byte(hv >> 8)
+		out[4*i+3] = byte(hv)
+	}
+	return out
+}
+
+func __std_ws_accept_key(key string) string {
+	sum := __std_sha1_bytes([]byte(strings.TrimSpace(key) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	return base64.StdEncoding.EncodeToString(sum[:])
+}
+
+type __std_ws_conn struct {
+	conn     net.Conn
+	br       *bufio.Reader
+	isClient bool
+}
+var __std_ws_conns = map[int64]*__std_ws_conn{}
+
+func __std_ws_connect(addr string, path string) Result[int64, Error] {
+	if path == "" {
+		path = "/"
+	}
+	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+	if err != nil {
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: err.Error()}}
+	}
+	var nonce [16]byte
+	_, _ = rand.Read(nonce[:])
+	key := base64.StdEncoding.EncodeToString(nonce[:])
+	req := "GET " + path + " HTTP/1.1\r\nHost: " + addr + "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " + key + "\r\nSec-WebSocket-Version: 13\r\n\r\n"
+	if _, err := conn.Write([]byte(req)); err != nil {
+		_ = conn.Close()
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: err.Error()}}
+	}
+	br := bufio.NewReader(conn)
+	statusLine, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(statusLine, "101") {
+		_ = conn.Close()
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: "ws_connect: handshake rejected"}}
+	}
+	expectAccept := __std_ws_accept_key(key)
+	gotAccept := ""
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			_ = conn.Close()
+			return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: err.Error()}}
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			break
+		}
+		if colon := strings.IndexByte(trimmed, ':'); colon > 0 {
+			if strings.EqualFold(strings.TrimSpace(trimmed[:colon]), "Sec-WebSocket-Accept") {
+				gotAccept = strings.TrimSpace(trimmed[colon+1:])
+			}
+		}
+	}
+	if gotAccept != expectAccept {
+		_ = conn.Close()
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: "ws_connect: invalid Sec-WebSocket-Accept"}}
+	}
+	__std_net_mu.Lock()
+	__std_net_seq++
+	id := __std_net_seq
+	__std_ws_conns[id] = &__std_ws_conn{conn: conn, br: br, isClient: true}
+	__std_net_mu.Unlock()
+	return Result[int64, Error]{Is_ok: true, Value: id, Err: Error{Message: ""}}
+}
+
+func __std_ws_accept(listenerID int64) Result[int64, Error] {
+	__std_net_mu.Lock()
+	ln := __std_tcp_listeners[listenerID]
+	__std_net_mu.Unlock()
+	if ln == nil {
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: "ws_accept: invalid listener"}}
+	}
+	conn, err := ln.Accept()
+	if err != nil {
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: err.Error()}}
+	}
+	br := bufio.NewReader(conn)
+	if _, err := br.ReadString('\n'); err != nil {
+		_ = conn.Close()
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: err.Error()}}
+	}
+	wsKey := ""
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			_ = conn.Close()
+			return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: err.Error()}}
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			break
+		}
+		if colon := strings.IndexByte(trimmed, ':'); colon > 0 {
+			if strings.EqualFold(strings.TrimSpace(trimmed[:colon]), "Sec-WebSocket-Key") {
+				wsKey = strings.TrimSpace(trimmed[colon+1:])
+			}
+		}
+	}
+	if wsKey == "" {
+		_ = conn.Close()
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: "ws_accept: missing Sec-WebSocket-Key"}}
+	}
+	resp := "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + __std_ws_accept_key(wsKey) + "\r\n\r\n"
+	if _, err := conn.Write([]byte(resp)); err != nil {
+		_ = conn.Close()
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: err.Error()}}
+	}
+	__std_net_mu.Lock()
+	__std_net_seq++
+	id := __std_net_seq
+	__std_ws_conns[id] = &__std_ws_conn{conn: conn, br: br, isClient: false}
+	__std_net_mu.Unlock()
+	return Result[int64, Error]{Is_ok: true, Value: id, Err: Error{Message: ""}}
+}
+
+func __std_ws_send(id int64, text string) Result[bool, Error] {
+	__std_net_mu.Lock()
+	ws := __std_ws_conns[id]
+	__std_net_mu.Unlock()
+	if ws == nil {
+		return Result[bool, Error]{Is_ok: false, Value: false, Err: Error{Message: "ws_send: invalid ws handle"}}
+	}
+	payload := []byte(text)
+	var frame bytes.Buffer
+	frame.WriteByte(0x81) // FIN + text frame
+	maskBit := byte(0)
+	if ws.isClient {
+		maskBit = 0x80
+	}
+	n := len(payload)
+	if n < 126 {
+		frame.WriteByte(maskBit | byte(n))
+	} else if n < 65536 {
+		frame.WriteByte(maskBit | 126)
+		frame.WriteByte(byte(n >> 8))
+		frame.WriteByte(byte(n))
+	} else {
+		frame.WriteByte(maskBit | 127)
+		for i := 7; i >= 0; i-- {
+			frame.WriteByte(byte(uint64(n) >> (uint(i) * 8)))
+		}
+	}
+	if ws.isClient {
+		var mask [4]byte
+		_, _ = rand.Read(mask[:])
+		frame.Write(mask[:])
+		masked := make([]byte, n)
+		for i := 0; i < n; i++ {
+			masked[i] = payload[i] ^ mask[i%4]
+		}
+		frame.Write(masked)
+	} else {
+		frame.Write(payload)
+	}
+	if _, err := ws.conn.Write(frame.Bytes()); err != nil {
+		return Result[bool, Error]{Is_ok: false, Value: false, Err: Error{Message: err.Error()}}
+	}
+	return Result[bool, Error]{Is_ok: true, Value: true, Err: Error{Message: ""}}
+}
+
+func __std_ws_recv(id int64) Result[string, Error] {
+	__std_net_mu.Lock()
+	ws := __std_ws_conns[id]
+	__std_net_mu.Unlock()
+	if ws == nil {
+		return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: "ws_recv: invalid ws handle"}}
+	}
+	var hdr [2]byte
+	if _, err := io.ReadFull(ws.br, hdr[:]); err != nil {
+		return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: err.Error()}}
+	}
+	opcode := hdr[0] & 0x0F
+	if opcode == 0x8 {
+		return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: "ws closed"}}
+	}
+	masked := (hdr[1] & 0x80) != 0
+	plen := uint64(hdr[1] & 0x7F)
+	if plen == 126 {
+		var ext [2]byte
+		if _, err := io.ReadFull(ws.br, ext[:]); err != nil {
+			return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: err.Error()}}
+		}
+		plen = uint64(ext[0])<<8 | uint64(ext[1])
+	} else if plen == 127 {
+		var ext [8]byte
+		if _, err := io.ReadFull(ws.br, ext[:]); err != nil {
+			return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: err.Error()}}
+		}
+		plen = 0
+		for i := 0; i < 8; i++ {
+			plen = (plen << 8) | uint64(ext[i])
+		}
+	}
+	var mask [4]byte
+	if masked {
+		if _, err := io.ReadFull(ws.br, mask[:]); err != nil {
+			return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: err.Error()}}
+		}
+	}
+	data := make([]byte, plen)
+	if _, err := io.ReadFull(ws.br, data); err != nil {
+		return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: err.Error()}}
+	}
+	if masked {
+		for i := range data {
+			data[i] ^= mask[i%4]
+		}
+	}
+	return Result[string, Error]{Is_ok: true, Value: string(data), Err: Error{Message: ""}}
+}
+
+func __std_ws_close(id int64) {
+	__std_net_mu.Lock()
+	ws, ok := __std_ws_conns[id]
+	delete(__std_ws_conns, id)
+	__std_net_mu.Unlock()
+	if ok && ws != nil {
+		_ = ws.conn.Close()
+	}
+}
 `)
 	return b.String()
 }

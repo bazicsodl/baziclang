@@ -1,0 +1,65 @@
+const LOG_DEBUG: int = 0
+const LOG_INFO: int = 1
+const LOG_WARN: int = 2
+const LOG_ERROR: int = 3
+
+
+struct Logger {
+    service: string
+    min_level: int
+}
+
+
+fn logger_new(service: string, min_level: int): Logger {
+    return Logger { service: service, min_level: min_level }
+}
+
+
+fn log_format(level: string, msg: string, fields: Map[string, string]): string {
+    let sb = sb_new()
+    sb = sb_append(sb, "{\"ts\":\"")
+    sb = sb_append(sb, __std_now_rfc3339())
+    sb = sb_append(sb, "\",\"level\":\"")
+    sb = sb_append(sb, __std_json_escape(level))
+    sb = sb_append(sb, "\",\"msg\":\"")
+    sb = sb_append(sb, __std_json_escape(msg))
+    sb = sb_append(sb, "\"")
+    let ks = keys(fields)
+    for k in ks {
+        sb = sb_append(sb, ",\"")
+        sb = sb_append(sb, __std_json_escape(k))
+        sb = sb_append(sb, "\":\"")
+        sb = sb_append(sb, __std_json_escape(fields[k]))
+        sb = sb_append(sb, "\"")
+    }
+    sb = sb_append(sb, "}")
+    return sb_string(sb)
+}
+
+
+fn log_emit(logger: Logger, level_num: int, level_name: string, msg: string, fields: Map[string, string]): void {
+    if level_num >= logger.min_level {
+        fields["service"] = logger.service
+        println(log_format(level_name, msg, fields))
+    }
+}
+
+
+fn log_debug(msg: string): void {
+    println(log_format("DEBUG", msg, Map[string, string] {}))
+}
+
+
+fn log_info(msg: string): void {
+    println(log_format("INFO", msg, Map[string, string] {}))
+}
+
+
+fn log_warn(msg: string): void {
+    println(log_format("WARN", msg, Map[string, string] {}))
+}
+
+
+fn log_error(msg: string): void {
+    println(log_format("ERROR", msg, Map[string, string] {}))
+}

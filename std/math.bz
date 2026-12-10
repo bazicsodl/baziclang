@@ -1,0 +1,121 @@
+const MATH_PI: float = 3.141592653589793
+const MATH_E: float = 2.718281828459045
+const MATH_TAU: float = 6.283185307179586
+const MATH_SQRT2: float = 1.4142135623730951
+
+
+fn math_sqrt(x: float): float {
+    return __std_math_sqrt(x)
+}
+
+
+fn math_pow(x: float, y: float): float {
+    return __std_math_pow(x, y)
+}
+
+
+fn math_sin(x: float): float {
+    return __std_math_sin(x)
+}
+
+
+fn math_cos(x: float): float {
+    return __std_math_cos(x)
+}
+
+
+fn math_tan(x: float): float {
+    return __std_math_tan(x)
+}
+
+
+fn math_log(x: float): float {
+    return __std_math_log(x)
+}
+
+
+fn math_exp(x: float): float {
+    return __std_math_exp(x)
+}
+
+
+fn math_floor(x: float): float {
+    return __std_math_floor(x)
+}
+
+
+fn math_ceil(x: float): float {
+    return __std_math_ceil(x)
+}
+
+
+fn math_round(x: float): float {
+    return __std_math_round(x)
+}
+
+
+fn math_abs_float(x: float): float {
+    return __std_math_abs_float(x)
+}
+
+
+fn math_abs_int(x: int): int {
+    if x < 0 {
+        return -x
+    }
+    return x
+}
+
+
+fn math_min_int(a: int, b: int): int {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+
+fn math_max_int(a: int, b: int): int {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+
+fn math_clamp_int(x: int, lo: int, hi: int): int {
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}
+
+
+fn math_min_float(a: float, b: float): float {
+    if a < b {
+        return a
+    }
+    return b
+}
+
+
+fn math_max_float(a: float, b: float): float {
+    if a > b {
+        return a
+    }
+    return b
+}
+
+
+fn math_clamp_float(x: float, lo: float, hi: float): float {
+    if x < lo {
+        return lo
+    }
+    if x > hi {
+        return hi
+    }
+    return x
+}

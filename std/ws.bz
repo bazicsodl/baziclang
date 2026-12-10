@@ -1,0 +1,28 @@
+fn ws_accept_key(sec_websocket_key: string): string {
+    return __std_ws_accept_key(sec_websocket_key)
+}
+
+
+fn ws_connect(addr: string, path: string): Result[int,Error] {
+    return __std_ws_connect(addr, path)
+}
+
+
+fn ws_accept(tcp_listener_id: int): Result[int,Error] {
+    return __std_ws_accept(tcp_listener_id)
+}
+
+
+fn ws_send(ws_id: int, text: string): Result[bool,Error] {
+    return __std_ws_send(ws_id, text)
+}
+
+
+fn ws_recv(ws_id: int): Result[string,Error] {
+    return __std_ws_recv(ws_id)
+}
+
+
+fn ws_close(ws_id: int): void {
+    __std_ws_close(ws_id)
+}

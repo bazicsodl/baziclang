@@ -22,6 +22,7 @@
 #include <stdbool.h>
 #include <ctype.h>
 #include <errno.h>
+#include <math.h>
 #include <time.h>
 
 #ifdef _WIN32
@@ -8171,4 +8172,363 @@ Result_string_Error __std_gzip_decompress_b64(char *b64) {
 	}
 	out[len] = '\0';
 	return ok_string_owned((char *)out);
+}
+
+
+/* =========================================================================
+ * Stage A2 Standard Library Native Runtime:
+ *   - Checked Integer Overflow Trap
+ *   - Math (std/math)
+ *   - RFC 6455 WebSocket Client & Server (std/ws)
+ * ========================================================================= */
+
+void __bazic_overflow_trap(void) {
+	fprintf(stderr, "bazic runtime error: integer arithmetic overflow\n");
+	exit(1);
+}
+
+double __std_math_sqrt(double x) { return sqrt(x); }
+double __std_math_pow(double x, double y) { return pow(x, y); }
+double __std_math_sin(double x) { return sin(x); }
+double __std_math_cos(double x) { return cos(x); }
+double __std_math_tan(double x) { return tan(x); }
+double __std_math_log(double x) { return log(x); }
+double __std_math_exp(double x) { return exp(x); }
+double __std_math_floor(double x) { return floor(x); }
+double __std_math_ceil(double x) { return ceil(x); }
+double __std_math_round(double x) { return round(x); }
+double __std_math_abs_float(double x) { return fabs(x); }
+
+/* ---- RFC 6455 WebSockets (SHA-1 + Handshake + Framing) ---- */
+
+static uint32_t bazic_sha1_rotl(uint32_t x, unsigned n) {
+	return (x << n) | (x >> (32u - n));
+}
+
+static void bazic_sha1(const uint8_t *data, size_t len, uint8_t out[20]) {
+	uint32_t h0 = 0x67452301u, h1 = 0xEFCDAB89u, h2 = 0x98BADCFEu, h3 = 0x10325476u, h4 = 0xC3D2E1F0u;
+	size_t padded_len = ((len + 9 + 63) / 64) * 64;
+	uint8_t *msg = (uint8_t *)calloc(1, padded_len);
+	if (len > 0) memcpy(msg, data, len);
+	msg[len] = 0x80;
+	uint64_t bit_len = (uint64_t)len * 8ULL;
+	for (int i = 0; i < 8; i++) {
+		msg[padded_len - 1 - i] = (uint8_t)((bit_len >> (i * 8)) & 0xFFu);
+	}
+	for (size_t off = 0; off < padded_len; off += 64) {
+		uint32_t w[80];
+		for (int i = 0; i < 16; i++) {
+			w[i] = ((uint32_t)msg[off + 4*i] << 24) | ((uint32_t)msg[off + 4*i + 1] << 16) |
+			       ((uint32_t)msg[off + 4*i + 2] << 8) | (uint32_t)msg[off + 4*i + 3];
+		}
+		for (int i = 16; i < 80; i++) {
+			w[i] = bazic_sha1_rotl(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1);
+		}
+		uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+		for (int i = 0; i < 80; i++) {
+			uint32_t f, k;
+			if (i < 20) { f = (b & c) | ((~b) & d); k = 0x5A827999u; }
+			else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1u; }
+			else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDCu; }
+			else { f = b ^ c ^ d; k = 0xCA62C1D6u; }
+			uint32_t tmp = bazic_sha1_rotl(a, 5) + f + e + k + w[i];
+			e = d; d = c; c = bazic_sha1_rotl(b, 30); b = a; a = tmp;
+		}
+		h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+	}
+	free(msg);
+	uint32_t hs[5] = { h0, h1, h2, h3, h4 };
+	for (int i = 0; i < 5; i++) {
+		out[4*i]     = (uint8_t)(hs[i] >> 24);
+		out[4*i + 1] = (uint8_t)(hs[i] >> 16);
+		out[4*i + 2] = (uint8_t)(hs[i] >> 8);
+		out[4*i + 3] = (uint8_t)(hs[i]);
+	}
+}
+
+char *__std_ws_accept_key(char *key) {
+	const char *guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+	const char *k = key ? key : "";
+	while (*k == ' ' || *k == '\t' || *k == '\r' || *k == '\n') k++;
+	size_t klen = strlen(k);
+	while (klen > 0 && (k[klen-1] == ' ' || k[klen-1] == '\t' || k[klen-1] == '\r' || k[klen-1] == '\n')) klen--;
+	size_t glen = strlen(guid);
+	uint8_t *buf = (uint8_t *)malloc(klen + glen);
+	if (klen > 0) memcpy(buf, k, klen);
+	memcpy(buf + klen, guid, glen);
+	uint8_t digest[20];
+	bazic_sha1(buf, klen + glen, digest);
+	free(buf);
+	return bazic_arc_take_cstr(bazic_base64_encode_bytes_table(digest, 20, bazic_b64_table, false));
+}
+
+typedef struct {
+	bazic_sock_t sock;
+	bool is_client;
+} BazicWsSlot;
+
+static BazicWsSlot **bazic_ws_slots = NULL;
+static size_t bazic_ws_cap = 0;
+
+static int64_t bazic_ws_store(bazic_sock_t s, bool is_client) {
+	bazic_sync_ensure_init();
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	int64_t id = ++bazic_sync_next_id;
+	size_t idx = (size_t)id;
+	if (idx >= bazic_ws_cap) {
+		size_t new_cap = bazic_ws_cap == 0 ? 64 : bazic_ws_cap * 2;
+		while (new_cap <= idx) new_cap *= 2;
+		bazic_ws_slots = (BazicWsSlot **)realloc(bazic_ws_slots, new_cap * sizeof(BazicWsSlot *));
+		memset(bazic_ws_slots + bazic_ws_cap, 0, (new_cap - bazic_ws_cap) * sizeof(BazicWsSlot *));
+		bazic_ws_cap = new_cap;
+	}
+	BazicWsSlot *slot = (BazicWsSlot *)calloc(1, sizeof(BazicWsSlot));
+	slot->sock = s;
+	slot->is_client = is_client;
+	bazic_ws_slots[idx] = slot;
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+	return id;
+}
+
+static BazicWsSlot *bazic_ws_lookup(int64_t id) {
+	if (id <= 0) return NULL;
+	bazic_sync_ensure_init();
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	BazicWsSlot *slot = ((size_t)id < bazic_ws_cap) ? bazic_ws_slots[id] : NULL;
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+	return slot;
+}
+
+static bool bazic_sock_send_all(bazic_sock_t s, const uint8_t *buf, size_t len) {
+	size_t sent = 0;
+	while (sent < len) {
+		int n = (int)send(s, (const char *)(buf + sent), (int)(len - sent), 0);
+		if (n <= 0) return false;
+		sent += (size_t)n;
+	}
+	return true;
+}
+
+static bool bazic_sock_recv_exact(bazic_sock_t s, uint8_t *buf, size_t len) {
+	size_t got = 0;
+	while (got < len) {
+		int n = (int)recv(s, (char *)(buf + got), (int)(len - got), 0);
+		if (n <= 0) return false;
+		got += (size_t)n;
+	}
+	return true;
+}
+
+static bool bazic_sock_read_http_headers(bazic_sock_t s, char *out, size_t out_cap) {
+	size_t len = 0;
+	while (len + 1 < out_cap) {
+		char ch = 0;
+		int n = (int)recv(s, &ch, 1, 0);
+		if (n <= 0) return false;
+		out[len++] = ch;
+		out[len] = '\0';
+		if (len >= 4 && memcmp(out + len - 4, "\r\n\r\n", 4) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool bazic_http_extract_header_ci(const char *hdrs, const char *name, char *val, size_t val_cap) {
+	size_t nlen = strlen(name);
+	const char *p = hdrs;
+	while (*p) {
+		const char *eol = strstr(p, "\r\n");
+		if (!eol) eol = p + strlen(p);
+		if ((size_t)(eol - p) > nlen + 1 && p[nlen] == ':') {
+			bool eq = true;
+			for (size_t i = 0; i < nlen; i++) {
+				if (tolower((unsigned char)p[i]) != tolower((unsigned char)name[i])) { eq = false; break; }
+			}
+			if (eq) {
+				const char *v = p + nlen + 1;
+				while (v < eol && (*v == ' ' || *v == '\t')) v++;
+				size_t vl = (size_t)(eol - v);
+				while (vl > 0 && (v[vl - 1] == ' ' || v[vl - 1] == '\t')) vl--;
+				if (vl >= val_cap) vl = val_cap - 1;
+				memcpy(val, v, vl);
+				val[vl] = '\0';
+				return true;
+			}
+		}
+		if (!*eol) break;
+		p = eol + 2;
+	}
+	return false;
+}
+
+Result_int_Error __std_ws_connect(char *addr, char *path) {
+	bazic_net_ensure_wsa();
+	char host[256], port[32];
+	if (!bazic_parse_host_port(addr, host, sizeof(host), port, sizeof(port))) {
+		return err_int("ws_connect: invalid address");
+	}
+	struct addrinfo hints, *res = NULL;
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_STREAM;
+	if (getaddrinfo(host, port, &hints, &res) != 0 || !res) {
+		return err_int("ws_connect: resolve failed");
+	}
+	bazic_sock_t s = BAZIC_INVALID_SOCK;
+	for (struct addrinfo *p = res; p; p = p->ai_next) {
+		s = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+		if (s == BAZIC_INVALID_SOCK) continue;
+		if (connect(s, p->ai_addr, (int)p->ai_addrlen) == 0) break;
+		bazic_sock_close_raw(s);
+		s = BAZIC_INVALID_SOCK;
+	}
+	freeaddrinfo(res);
+	if (s == BAZIC_INVALID_SOCK) return err_int("ws_connect: connect failed");
+
+	const char *pstr = (path && *path) ? path : "/";
+	const char *ws_key = "dGhlIHNhbXBsZSBub25jZQ==";
+	char req[1024];
+	int rlen = snprintf(req, sizeof(req),
+		"GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
+		pstr, addr, ws_key);
+	if (!bazic_sock_send_all(s, (const uint8_t *)req, (size_t)rlen)) {
+		bazic_sock_close_raw(s);
+		return err_int("ws_connect: send handshake failed");
+	}
+	char hdrs[4096];
+	if (!bazic_sock_read_http_headers(s, hdrs, sizeof(hdrs)) || !strstr(hdrs, "101")) {
+		bazic_sock_close_raw(s);
+		return err_int("ws_connect: handshake rejected");
+	}
+	char got_accept[128];
+	char *expect_accept = __std_ws_accept_key((char *)ws_key);
+	bool valid = bazic_http_extract_header_ci(hdrs, "Sec-WebSocket-Accept", got_accept, sizeof(got_accept)) &&
+	             strcmp(got_accept, expect_accept) == 0;
+	__bazic_rc_release(expect_accept);
+	if (!valid) {
+		bazic_sock_close_raw(s);
+		return err_int("ws_connect: invalid Sec-WebSocket-Accept");
+	}
+	return ok_int(bazic_ws_store(s, true));
+}
+
+Result_int_Error __std_ws_accept(int64_t listener_id) {
+	bazic_sock_t ln = bazic_net_lookup(listener_id, 1);
+	if (ln == BAZIC_INVALID_SOCK) return err_int("ws_accept: invalid listener");
+	struct sockaddr_storage ss;
+	socklen_t slen = (socklen_t)sizeof(ss);
+	bazic_sock_t s = accept(ln, (struct sockaddr *)&ss, &slen);
+	if (s == BAZIC_INVALID_SOCK) return err_int("ws_accept: accept failed");
+	char hdrs[4096];
+	if (!bazic_sock_read_http_headers(s, hdrs, sizeof(hdrs))) {
+		bazic_sock_close_raw(s);
+		return err_int("ws_accept: read handshake failed");
+	}
+	char ws_key[128];
+	if (!bazic_http_extract_header_ci(hdrs, "Sec-WebSocket-Key", ws_key, sizeof(ws_key))) {
+		bazic_sock_close_raw(s);
+		return err_int("ws_accept: missing Sec-WebSocket-Key");
+	}
+	char *accept_key = __std_ws_accept_key(ws_key);
+	char resp[512];
+	int rlen = snprintf(resp, sizeof(resp),
+		"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n",
+		accept_key);
+	__bazic_rc_release(accept_key);
+	if (!bazic_sock_send_all(s, (const uint8_t *)resp, (size_t)rlen)) {
+		bazic_sock_close_raw(s);
+		return err_int("ws_accept: send handshake failed");
+	}
+	return ok_int(bazic_ws_store(s, false));
+}
+
+Result_bool_Error __std_ws_send(int64_t id, char *text) {
+	BazicWsSlot *ws = bazic_ws_lookup(id);
+	if (!ws) return err_bool("ws_send: invalid ws handle");
+	const uint8_t *payload = (const uint8_t *)(text ? text : "");
+	size_t n = strlen((const char *)payload);
+	uint8_t hdr[14];
+	size_t hlen = 0;
+	hdr[hlen++] = 0x81; /* FIN + text */
+	uint8_t mask_bit = ws->is_client ? 0x80u : 0x00u;
+	if (n < 126) {
+		hdr[hlen++] = (uint8_t)(mask_bit | (uint8_t)n);
+	} else if (n < 65536) {
+		hdr[hlen++] = (uint8_t)(mask_bit | 126);
+		hdr[hlen++] = (uint8_t)((n >> 8) & 0xFF);
+		hdr[hlen++] = (uint8_t)(n & 0xFF);
+	} else {
+		hdr[hlen++] = (uint8_t)(mask_bit | 127);
+		uint64_t u = (uint64_t)n;
+		for (int i = 7; i >= 0; i--) hdr[hlen++] = (uint8_t)((u >> (i * 8)) & 0xFF);
+	}
+	uint8_t mask[4] = { 0x37, 0xFA, 0x21, 0x3D };
+	if (ws->is_client) {
+		memcpy(hdr + hlen, mask, 4);
+		hlen += 4;
+	}
+	if (!bazic_sock_send_all(ws->sock, hdr, hlen)) return err_bool("ws_send: header write failed");
+	if (n > 0) {
+		if (ws->is_client) {
+			uint8_t *masked = (uint8_t *)malloc(n);
+			for (size_t i = 0; i < n; i++) masked[i] = payload[i] ^ mask[i & 3];
+			bool ok = bazic_sock_send_all(ws->sock, masked, n);
+			free(masked);
+			if (!ok) return err_bool("ws_send: payload write failed");
+		} else {
+			if (!bazic_sock_send_all(ws->sock, payload, n)) return err_bool("ws_send: payload write failed");
+		}
+	}
+	return ok_bool(true);
+}
+
+Result_string_Error __std_ws_recv(int64_t id) {
+	BazicWsSlot *ws = bazic_ws_lookup(id);
+	if (!ws) return err_string("ws_recv: invalid ws handle");
+	uint8_t hdr[2];
+	if (!bazic_sock_recv_exact(ws->sock, hdr, 2)) return err_string("ws_recv: connection closed");
+	uint8_t opcode = hdr[0] & 0x0Fu;
+	if (opcode == 0x8u) return err_string("ws closed");
+	bool masked = (hdr[1] & 0x80u) != 0;
+	uint64_t plen = hdr[1] & 0x7Fu;
+	if (plen == 126) {
+		uint8_t ext[2];
+		if (!bazic_sock_recv_exact(ws->sock, ext, 2)) return err_string("ws_recv: truncated length");
+		plen = ((uint64_t)ext[0] << 8) | (uint64_t)ext[1];
+	} else if (plen == 127) {
+		uint8_t ext[8];
+		if (!bazic_sock_recv_exact(ws->sock, ext, 8)) return err_string("ws_recv: truncated length");
+		plen = 0;
+		for (int i = 0; i < 8; i++) plen = (plen << 8) | (uint64_t)ext[i];
+	}
+	uint8_t mask[4] = {0, 0, 0, 0};
+	if (masked && !bazic_sock_recv_exact(ws->sock, mask, 4)) return err_string("ws_recv: truncated mask");
+	char *buf = (char *)__bazic_rc_alloc_raw((int64_t)(plen + 1), BAZIC_ARC_STRING);
+	if (plen > 0 && !bazic_sock_recv_exact(ws->sock, (uint8_t *)buf, (size_t)plen)) {
+		__bazic_rc_release(buf);
+		return err_string("ws_recv: truncated payload");
+	}
+	if (masked) {
+		for (size_t i = 0; i < (size_t)plen; i++) buf[i] ^= (char)mask[i & 3];
+	}
+	buf[plen] = '\0';
+	Result_string_Error r;
+	r.is_ok = true;
+	r.value = buf;
+	r.err = bazic_error("");
+	return r;
+}
+
+void __std_ws_close(int64_t id) {
+	if (id <= 0) return;
+	bazic_sync_ensure_init();
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	BazicWsSlot *slot = ((size_t)id < bazic_ws_cap) ? bazic_ws_slots[id] : NULL;
+	if (slot) bazic_ws_slots[id] = NULL;
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+	if (slot) {
+		if (slot->sock != BAZIC_INVALID_SOCK) bazic_sock_close_raw(slot->sock);
+		free(slot);
+	}
 }

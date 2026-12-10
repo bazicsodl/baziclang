@@ -28,13 +28,14 @@ import (
 )
 
 type BuildOptions struct {
-	Input     string
-	Out       string
-	Target    string
-	KeepGoSrc bool
-	Backend   string
-	Debug     bool
-	Emit      string // "" / "exe" | "staticlib"
+	Input         string
+	Out           string
+	Target        string
+	KeepGoSrc     bool
+	Backend       string
+	Debug         bool
+	CheckOverflow bool
+	Emit          string // "" / "exe" | "staticlib"
 }
 
 func CompileToGo(src string) (string, error) {
@@ -223,8 +224,9 @@ func buildLLVM(opts BuildOptions) error {
 	entryAbs, _ := filepath.Abs(opts.Input)
 	isStaticLib := strings.EqualFold(opts.Emit, "staticlib")
 	ir, err := compileProgramToLLVMWithOptions(opts.Input, codegenllvm.Options{
-		Debug:      opts.Debug,
-		SourceFile: entryAbs,
+		Debug:         opts.Debug,
+		SourceFile:    entryAbs,
+		CheckOverflow: opts.CheckOverflow || opts.Debug,
 	}, isStaticLib)
 	if err != nil {
 		return err
@@ -304,7 +306,7 @@ func buildLLVM(opts BuildOptions) error {
 	if runtime.GOOS == "windows" {
 		args = append(args, "-lwinhttp", "-lws2_32", "-lbcrypt")
 	} else {
-		args = append(args, "-lcurl", "-lpthread")
+		args = append(args, "-lcurl", "-lpthread", "-lm")
 	}
 	if sqliteEnabled {
 		args = append(args, "-lsqlite3")
@@ -665,10 +667,11 @@ func Run(input string) error {
 }
 
 type RunOptions struct {
-	Input   string
-	Backend string
-	Args    []string
-	Debug   bool
+	Input         string
+	Backend       string
+	Args          []string
+	Debug         bool
+	CheckOverflow bool
 }
 
 func RunWithOptions(opts RunOptions) error {
@@ -678,7 +681,7 @@ func RunWithOptions(opts RunOptions) error {
 	}
 	defer os.RemoveAll(tmpDir)
 	tmpExe := filepath.Join(tmpDir, "bazic-run.exe")
-	if err := Build(BuildOptions{Input: opts.Input, Out: tmpExe, Target: "native", Backend: opts.Backend, Debug: opts.Debug}); err != nil {
+	if err := Build(BuildOptions{Input: opts.Input, Out: tmpExe, Target: "native", Backend: opts.Backend, Debug: opts.Debug, CheckOverflow: opts.CheckOverflow}); err != nil {
 		return err
 	}
 	cmd := exec.Command(tmpExe, opts.Args...)

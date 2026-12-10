@@ -212,3 +212,46 @@ fn main(): void {
 		t.Fatalf("unexpected output from debug binary: %q", string(out))
 	}
 }
+
+func TestLLVMCheckedOverflowTraps(t *testing.T) {
+	if _, err := findTool("clang", "BAZIC_CLANG"); err != nil {
+		t.Skip("clang not available")
+	}
+	root, err := projectRoot()
+	if err != nil {
+		t.Fatalf("project root: %v", err)
+	}
+	t.Setenv("BAZIC_HOME", root)
+
+	src := `fn bump(x: int): int {
+    return x + 1;
+}
+
+fn main(): void {
+    let max_i64 = 9223372036854775807;
+    println(str(bump(max_i64)));
+}
+`
+	tmpDir := t.TempDir()
+	entry := filepath.Join(tmpDir, "ov_trap.bz")
+	if err := os.WriteFile(entry, []byte(src), 0644); err != nil {
+		t.Fatalf("write entry: %v", err)
+	}
+	exePath := filepath.Join(tmpDir, "ov_trap.exe")
+	if err := Build(BuildOptions{
+		Input:         entry,
+		Out:           exePath,
+		Target:        "native",
+		Backend:       "llvm",
+		CheckOverflow: true,
+	}); err != nil {
+		t.Fatalf("build with CheckOverflow failed: %v", err)
+	}
+	out, err := exec.Command(exePath).CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected overflow trap non-zero exit, got success: %q", string(out))
+	}
+	if !strings.Contains(string(out), "integer arithmetic overflow") {
+		t.Fatalf("expected overflow message, got: %q", string(out))
+	}
+}

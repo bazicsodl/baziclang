@@ -25,34 +25,38 @@ const (
 )
 
 type llvmProgramPlan struct {
-	shape    backendmeta.ProgramShapeMeta
-	enums    enumInfo
-	structs  structPool
-	ifaces   interfacePool
-	globals  globalSet
-	funcSigs map[string]llvmFuncSig
-	strs     stringPool
-	funcRefs []string
+	shape         backendmeta.ProgramShapeMeta
+	enums         enumInfo
+	structs       structPool
+	ifaces        interfacePool
+	globals       globalSet
+	funcSigs      map[string]llvmFuncSig
+	strs          stringPool
+	funcRefs      []string
+	checkOverflow bool
 }
 
 type llvmFunctionRenderer struct {
-	funcs   map[string]llvmFuncSig
-	globals map[string]globalSlot
-	enums   enumInfo
-	structs structPool
-	ifaces  interfacePool
-	strs    stringPool
+	funcs         map[string]llvmFuncSig
+	globals       map[string]globalSlot
+	enums         enumInfo
+	structs       structPool
+	ifaces        interfacePool
+	strs          stringPool
+	checkOverflow bool
 }
 
 type llvmMainRenderPlan struct {
-	fn         *mir.FuncDecl
-	hasGlobals bool
+	fn            *mir.FuncDecl
+	hasGlobals    bool
+	checkOverflow bool
 }
 
 type llvmFuncRenderPlan struct {
-	fn     *mir.FuncDecl
-	abi    intrinsics.LLVMFunctionABI
-	params []intrinsics.LLVMNamedType
+	fn            *mir.FuncDecl
+	abi           intrinsics.LLVMFunctionABI
+	params        []intrinsics.LLVMNamedType
+	checkOverflow bool
 }
 
 type llvmFuncBodyPlan struct {
@@ -419,12 +423,13 @@ func (p llvmProgramPlan) buildFunctionLoopPlan() llvmFunctionLoopPlan {
 		funcRefs:   p.funcRefs,
 		hasGlobals: len(p.globals.order) > 0,
 		renderer: llvmFunctionRenderer{
-			funcs:   p.funcSigs,
-			globals: p.globals.slots,
-			enums:   p.enums,
-			structs: p.structs,
-			ifaces:  p.ifaces,
-			strs:    p.strs,
+			funcs:         p.funcSigs,
+			globals:       p.globals.slots,
+			enums:         p.enums,
+			structs:       p.structs,
+			ifaces:        p.ifaces,
+			strs:          p.strs,
+			checkOverflow: p.checkOverflow,
 		},
 	}
 }
@@ -522,7 +527,11 @@ func (p llvmDeclPreludePlan) render() (string, error) {
 	b.WriteString("declare void @__bazic_map_delete(ptr, i64)\n")
 	b.WriteString("declare void @__bazic_map_keys(ptr, ptr, i64)\n")
 	b.WriteString("declare void @__bazic_slice_bounds_check(i64, i64, i64)\n")
-	b.WriteString("declare ptr @__bazic_str_slice(ptr, i64, i64)\n\n")
+	b.WriteString("declare ptr @__bazic_str_slice(ptr, i64, i64)\n")
+	b.WriteString("declare void @__bazic_overflow_trap()\n")
+	b.WriteString("declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)\n")
+	b.WriteString("declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)\n")
+	b.WriteString("declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)\n\n")
 	return b.String(), nil
 }
 
@@ -623,7 +632,7 @@ func (r llvmFunctionRenderer) render(fn *mir.FuncDecl, hasGlobals bool) (string,
 		return r.renderExternDecl(fn)
 	}
 	if fn.Name == "main" {
-		return r.renderMain(llvmMainRenderPlan{fn: fn, hasGlobals: hasGlobals})
+		return r.renderMain(llvmMainRenderPlan{fn: fn, hasGlobals: hasGlobals, checkOverflow: r.checkOverflow})
 	}
 	return r.renderFunction(fn)
 }
@@ -671,7 +680,7 @@ func (r llvmFunctionRenderer) buildFunctionPlan(fn *mir.FuncDecl) (llvmFuncRende
 	if err != nil {
 		return llvmFuncRenderPlan{}, err
 	}
-	return llvmFuncRenderPlan{fn: fn, abi: abi, params: params}, nil
+	return llvmFuncRenderPlan{fn: fn, abi: abi, params: params, checkOverflow: r.checkOverflow}, nil
 }
 
 func (r llvmFunctionRenderer) renderFunction(fn *mir.FuncDecl) (string, error) {
@@ -788,7 +797,12 @@ func GenerateLLVMIR(p *ast.Program) (string, error) {
 }
 
 func GenerateLLVMIRFromMIR(mp *mir.Program) (string, error) {
+	return generateLLVMIRFromMIR(mp, false)
+}
+
+func generateLLVMIRFromMIR(mp *mir.Program, checkOverflow bool) (string, error) {
 	plan := buildLLVMProgramPlan(mp)
+	plan.checkOverflow = checkOverflow
 	prelude, err := plan.renderPrelude()
 	if err != nil {
 		return "", err
@@ -1901,6 +1915,7 @@ func renderLLVMMainBody(plan llvmMainRenderPlan, funcs map[string]llvmFuncSig, g
 	renderLLVMMainPrelude(&b, plan.hasGlobals)
 	ctx := newFuncCtx(enums, structs, ifaces, strs, true, globals)
 	ctx.returnType = ast.TypeVoid
+	ctx.checkOverflow = plan.checkOverflow
 	if err := emitFunctionBodyMIR(&b, ctx, plan.fn, funcs); err != nil {
 		return "", err
 	}
@@ -1946,6 +1961,7 @@ func renderLLVMFunctionBody(plan llvmFuncRenderPlan, funcs map[string]llvmFuncSi
 	b.WriteString(renderLLVMFunctionHeader(plan))
 	ctx := newFuncCtx(enums, structs, ifaces, strs, false, globals)
 	ctx.returnType = plan.abi.NormalizedRet
+	ctx.checkOverflow = plan.checkOverflow
 	if plan.fn.IsClosure && len(plan.fn.ClosureCaptures) > 0 {
 		capABIs := make([]intrinsics.LLVMValueABI, 0, len(plan.fn.ClosureCaptures))
 		capLLVMTypes := make([]string, 0, len(plan.fn.ClosureCaptures))
@@ -2028,6 +2044,7 @@ type funcCtx struct {
 	terminated     bool
 	isMain         bool
 	hoistAllocas   bool
+	checkOverflow  bool
 	entryAllocas   strings.Builder
 	singleUseTemps map[string]bool
 }
@@ -2498,6 +2515,25 @@ func (p llvmBinaryEmitPlan) emit() (string, string, ast.Type, bool) {
 	}
 	code := lc + rc
 	if lt == ast.TypeInt {
+		if ctx.checkOverflow && (st.Op == "+" || st.Op == "-" || st.Op == "*") {
+			intr := "llvm.sadd.with.overflow.i64"
+			if st.Op == "-" {
+				intr = "llvm.ssub.with.overflow.i64"
+			} else if st.Op == "*" {
+				intr = "llvm.smul.with.overflow.i64"
+			}
+			pair := ctx.ir.nextTmp()
+			res := ctx.ir.nextTmp()
+			ov := ctx.ir.nextTmp()
+			trapLbl := ctx.ir.nextLabel("ov_trap")
+			okLbl := ctx.ir.nextLabel("ov_ok")
+			code += fmt.Sprintf("  %s = call { i64, i1 } @%s(i64 %s, i64 %s)\n", pair, intr, lv, rv)
+			code += fmt.Sprintf("  %s = extractvalue { i64, i1 } %s, 0\n", res, pair)
+			code += fmt.Sprintf("  %s = extractvalue { i64, i1 } %s, 1\n", ov, pair)
+			code += fmt.Sprintf("  br i1 %s, label %%%s, label %%%s\n", ov, trapLbl, okLbl)
+			code += fmt.Sprintf("%s:\n  call void @__bazic_overflow_trap()\n  unreachable\n%s:\n", trapLbl, okLbl)
+			return code, res, ast.TypeInt, true
+		}
 		if op, ok := mapIntArithOp(st.Op); ok {
 			tmp := ctx.ir.nextTmp()
 			return code + fmt.Sprintf("  %s = %s i64 %s, %s\n", tmp, op, lv, rv), tmp, ast.TypeInt, true
