@@ -154,6 +154,7 @@ type FuncDecl struct {
 	Public          bool
 	IsExtern        bool
 	ExternABI       string
+	IsAsync         bool
 	PackageID       string
 	Name            string
 	InternalName    string
@@ -313,6 +314,15 @@ type TryExpr struct {
 
 func (*TryExpr) node() {}
 func (*TryExpr) expr() {}
+
+type AwaitExpr struct {
+	NodeInfo
+	Expr       Expr
+	ResultType Type
+}
+
+func (*AwaitExpr) node() {}
+func (*AwaitExpr) expr() {}
 
 type ReturnStmt struct {
 	NodeInfo

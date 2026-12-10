@@ -207,7 +207,15 @@ func (p declCollector) collectFunc(decl *ast.FuncDecl) error {
 		return fmt.Errorf("in function '%s': %w", decl.Name, err)
 	}
 	decl.ReturnType = ret
-	sig := genericFuncSig(decl.TypeParams, decl.TypeParamBounds, params, decl.ReturnType)
+	sigRet := decl.ReturnType
+	if decl.IsAsync {
+		innerRet := decl.ReturnType
+		if innerRet == ast.TypeVoid {
+			innerRet = ast.TypeBool
+		}
+		sigRet = ast.Type("Task[" + string(innerRet) + "]")
+	}
+	sig := genericFuncSig(decl.TypeParams, decl.TypeParamBounds, params, sigRet)
 	sig.PackageID = decl.PackageID
 	sig.Public = decl.Public
 	sig.InternalName = decl.InternalName

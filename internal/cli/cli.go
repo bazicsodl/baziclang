@@ -161,9 +161,9 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 	})
 	fs := flag.NewFlagSet("build", flag.ExitOnError)
 	out := fs.String("o", "", "output binary path")
-	target := fs.String("target", "native", "build target: native|wasm")
+	target := fs.String("target", "native", "build target: native|wasm|wasm32")
 	backend := fs.String("backend", defaultBackend, "backend: go|llvm")
-	emit := fs.String("emit", "exe", "output artifact: exe|staticlib")
+	emit := fs.String("emit", "exe", "output artifact: exe|staticlib|sharedlib")
 	keepGo := fs.Bool("keep-go", false, "also write generated Go source")
 	debugShort := fs.Bool("g", false, "emit debug information (DWARF for LLVM)")
 	debugLong := fs.Bool("debug", false, "emit debug information (DWARF for LLVM)")
@@ -172,22 +172,34 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 	debugInfo := *debugShort || *debugLong
 	input, err := defaultInputIfMissing(fs.NArg(), fs.Arg(0))
 	if err != nil {
-		return die(fmt.Sprintf("usage: %s build [--backend go|llvm] [--target native|wasm] [--emit exe|staticlib] [-o output] [-g|--debug] [--check-overflow] [--keep-go] <file.bz|dir>", binaryName))
+		return die(fmt.Sprintf("usage: %s build [--backend go|llvm] [--target native|wasm|wasm32] [--emit exe|staticlib|sharedlib] [-o output] [-g|--debug] [--check-overflow] [--keep-go] <file.bz|dir>", binaryName))
 	}
-	if strings.EqualFold(*emit, "staticlib") && !backendProvided {
+	if (strings.EqualFold(*emit, "staticlib") || strings.EqualFold(*emit, "sharedlib") || strings.EqualFold(*target, "wasm32")) && !backendProvided {
 		*backend = "llvm"
 	}
 	if *target == "wasm" && !backendProvided {
 		*backend = "go"
 	}
-	if !backendProvided && *backend == "llvm" && !runtimeAvailableForInput(input) {
+	if !backendProvided && *backend == "llvm" && !runtimeAvailableForInput(input) && !strings.EqualFold(*target, "wasm32") {
 		*backend = "go"
 	}
 	output := *out
 	if output == "" {
+		base := strings.TrimSuffix(filepath.Base(input), filepath.Ext(input))
 		if strings.EqualFold(*emit, "staticlib") {
-			base := strings.TrimSuffix(filepath.Base(input), filepath.Ext(input))
 			output = filepath.Join(filepath.Dir(input), "lib"+base+".a")
+		} else if strings.EqualFold(*emit, "sharedlib") {
+			ext := ".so"
+			prefix := "lib"
+			if runtime.GOOS == "windows" {
+				ext = ".dll"
+				prefix = ""
+			} else if runtime.GOOS == "darwin" {
+				ext = ".dylib"
+			}
+			output = filepath.Join(filepath.Dir(input), prefix+base+ext)
+		} else if strings.EqualFold(*target, "wasm32") {
+			output = filepath.Join(filepath.Dir(input), base+".wasm")
 		} else {
 			if !targetProvided && looksLikeWebTarget(input) {
 				*target = "wasm"
@@ -587,22 +599,33 @@ func checkCmd(binaryName string, args []string) int {
 }
 
 func emitLLVMCmd(binaryName string, args []string) int {
-	args = normalizeArgs(args, map[string]bool{"-o": true, "--check": false, "-g": false, "--debug": false})
+	args = normalizeArgs(args, map[string]bool{"-o": true, "--target": true, "--check": false, "-g": false, "--debug": false})
 	fs := flag.NewFlagSet("emit-llvm", flag.ExitOnError)
 	out := fs.String("o", "", "output LLVM IR file path")
+	target := fs.String("target", "", "optional LLVM target triple or 'wasm32'")
 	check := fs.Bool("check", false, "fail if unsupported LLVM features are detected")
 	debugShort := fs.Bool("g", false, "emit LLVM DWARF debug metadata")
 	debugLong := fs.Bool("debug", false, "emit LLVM DWARF debug metadata")
 	_ = fs.Parse(args)
 	input, err := defaultInputIfMissing(fs.NArg(), fs.Arg(0))
 	if err != nil {
-		return die(fmt.Sprintf("usage: %s emit-llvm [-o out.ll] [--check] [-g|--debug] <file.bz|dir>", binaryName))
+		return die(fmt.Sprintf("usage: %s emit-llvm [-o out.ll] [--target wasm32|<triple>] [--check] [-g|--debug] <file.bz|dir>", binaryName))
 	}
-	ir, err := compiler.CompileEntryToLLVMWithOptions(input, codegenllvm.Options{Debug: *debugShort || *debugLong, SourceFile: input})
+	opts := codegenllvm.Options{Debug: *debugShort || *debugLong, SourceFile: input}
+	var ir string
+	if strings.EqualFold(*target, "wasm32") || strings.EqualFold(*target, "wasm32-unknown-unknown") {
+		ir, err = compiler.CompileLibraryToLLVMWithOptions(input, opts)
+	} else {
+		ir, err = compiler.CompileEntryToLLVMWithOptions(input, opts)
+	}
 	if err != nil {
 		return die(err.Error())
 	}
-	ir = compiler.MaybeInjectTargetTriple(ir)
+	if strings.EqualFold(*target, "wasm32") {
+		ir = compiler.InjectTargetTriple(ir, "wasm32-unknown-unknown")
+	} else {
+		ir = compiler.InjectTargetTriple(ir, *target)
+	}
 	if *check {
 		if err := compiler.RejectUnsupportedLLVM(ir); err != nil {
 			return die(err.Error())

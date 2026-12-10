@@ -234,3 +234,42 @@ fn test_websocket_rfc6455_echo(): bool {
     tcp_close(ln)
     return sent.is_ok && sent.value && reply.is_ok && reply.value == "ws_echo:hello_websocket" && joined
 }
+
+async fn async_square(x: int): int {
+    return x * x
+}
+
+async fn async_greet(name: string): string {
+    return "hi:" + name
+}
+
+async fn async_nested_sum(a: int, b: int): int {
+    let t1 = async_square(a)
+    let t2 = async_square(b)
+    return (await t1) + (await t2)
+}
+
+async fn async_mutate_cell(c: Cell[int], delta: int): void {
+    cell_set(c, cell_get(c) + delta)
+}
+
+fn test_async_await_parallel_and_cell(): bool {
+    let t1 = async_square(6)
+    let t2 = async_square(7)
+    let t3 = async_greet("bazic")
+    let t4 = async_nested_sum(3, 4)
+
+    let r1 = await t1
+    let r2 = await t2
+    let r3 = await t3
+    let r4 = await t4
+
+    let c = cell_new(10)
+    let mut_fn = fn(n: int): void {
+        cell_set(c, cell_get(c) + n)
+    }
+    mut_fn(5)
+    let t5 = async_mutate_cell(c, 27)
+    let done = await t5
+    return r1 == 36 && r2 == 49 && r3 == "hi:bazic" && r4 == 25 && done && cell_get(c) == 42
+}

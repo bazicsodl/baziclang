@@ -231,6 +231,9 @@ func writeDecl(b *strings.Builder, d ast.Decl, indent int) error {
 		indentWrite(b, indent, fmt.Sprintf("%senum %s { %s }", prefix, decl.Name, strings.Join(vParts, ", ")))
 	case *ast.FuncDecl:
 		head := "fn " + decl.Name
+		if decl.IsAsync {
+			head = "async " + head
+		}
 		if decl.IsExtern {
 			abi := decl.ExternABI
 			if abi == "" {
@@ -564,6 +567,12 @@ func formatExpr(e ast.Expr) (string, error) {
 			return "", err
 		}
 		return inner + "?", nil
+	case *ast.AwaitExpr:
+		inner, err := formatExpr(ex.Expr)
+		if err != nil {
+			return "", err
+		}
+		return "await " + inner, nil
 	case *ast.FuncLitExpr:
 		params := make([]string, 0, len(ex.Params))
 		for _, p := range ex.Params {

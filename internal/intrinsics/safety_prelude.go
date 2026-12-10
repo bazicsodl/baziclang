@@ -47,6 +47,16 @@ func SafetyPreludeDecls(hasStruct, hasFunc, hasGlobal map[string]bool) []ast.Dec
 			},
 		})
 	}
+	if !hasStruct["Task"] {
+		prelude = append(prelude, &ast.StructDecl{
+			Name:       "Task",
+			TypeParams: []string{"T"},
+			Fields: []ast.StructField{
+				{Name: "thread_id", Type: ast.TypeInt},
+				{Name: "result", Type: ast.Type("Array[T]")},
+			},
+		})
+	}
 	if !hasFunc["some"] {
 		prelude = append(prelude, &ast.FuncDecl{
 			Name:       "some",

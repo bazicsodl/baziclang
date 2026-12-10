@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"baziclang/internal/codegenllvm"
 )
 
 func TestLLVMExternCFFI(t *testing.T) {
@@ -195,5 +197,151 @@ func TestBuildWasmTarget(t *testing.T) {
 	magic := []byte{0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00}
 	if len(data) < 8 || !bytes.Equal(data[:8], magic) {
 		t.Fatalf("invalid WASM binary header: got %x", data[:min(8, len(data))])
+	}
+}
+
+func TestLLVMSharedLibDynamicLoad(t *testing.T) {
+	clangPath, err := findTool("clang", "BAZIC_CLANG")
+	if err != nil {
+		t.Skip("clang not available")
+	}
+	root, err := projectRoot()
+	if err != nil {
+		t.Fatalf("project root: %v", err)
+	}
+	t.Setenv("BAZIC_HOME", root)
+
+	tmpDir := t.TempDir()
+	bzLib := `pub fn bazic_fib(n: int): int {
+    if n <= 1 {
+        return n
+    }
+    return bazic_fib(n - 1) + bazic_fib(n - 2)
+}
+
+pub fn bazic_add(a: int, b: int): int {
+    return a + b
+}
+`
+	bzFile := filepath.Join(tmpDir, "shared_math.bz")
+	if err := os.WriteFile(bzFile, []byte(bzLib), 0644); err != nil {
+		t.Fatalf("write shared_math.bz: %v", err)
+	}
+	ext := ".so"
+	if runtime.GOOS == "windows" {
+		ext = ".dll"
+	} else if runtime.GOOS == "darwin" {
+		ext = ".dylib"
+	}
+	libPath := filepath.Join(tmpDir, "bazmath"+ext)
+	if err := Build(BuildOptions{
+		Input:   bzFile,
+		Out:     libPath,
+		Target:  "native",
+		Backend: "llvm",
+		Emit:    "sharedlib",
+	}); err != nil {
+		t.Fatalf("sharedlib build failed: %v", err)
+	}
+
+	hdrPath := filepath.Join(tmpDir, "bazmath.h")
+	hdrBytes, err := os.ReadFile(hdrPath)
+	if err != nil {
+		t.Fatalf("expected generated C header %s: %v", hdrPath, err)
+	}
+	if !strings.Contains(string(hdrBytes), "int64_t bazic_fib(int64_t n);") || !strings.Contains(string(hdrBytes), "int64_t bazic_add(int64_t a, int64_t b);") {
+		t.Fatalf("unexpected generated sharedlib header:\n%s", string(hdrBytes))
+	}
+
+	var hostC string
+	if runtime.GOOS == "windows" {
+		hostC = `#include <stdio.h>
+#include <stdint.h>
+#include <windows.h>
+typedef int64_t (*fib_fn)(int64_t);
+typedef int64_t (*add_fn)(int64_t, int64_t);
+int main(int argc, char **argv) {
+    HMODULE mod = LoadLibraryA(argv[1]);
+    if (!mod) { fprintf(stderr, "LoadLibraryA failed\n"); return 1; }
+    fib_fn fib = (fib_fn)GetProcAddress(mod, "bazic_fib");
+    add_fn add = (add_fn)GetProcAddress(mod, "bazic_add");
+    if (!fib || !add) { fprintf(stderr, "GetProcAddress failed\n"); return 2; }
+    printf("%lld|%lld\n", (long long)fib(10), (long long)add(19, 23));
+    FreeLibrary(mod);
+    return 0;
+}
+`
+	} else {
+		hostC = `#include <stdio.h>
+#include <stdint.h>
+#include <dlfcn.h>
+typedef int64_t (*fib_fn)(int64_t);
+typedef int64_t (*add_fn)(int64_t, int64_t);
+int main(int argc, char **argv) {
+    void *mod = dlopen(argv[1], RTLD_NOW);
+    if (!mod) { fprintf(stderr, "dlopen failed: %s\n", dlerror()); return 1; }
+    fib_fn fib = (fib_fn)dlsym(mod, "bazic_fib");
+    add_fn add = (add_fn)dlsym(mod, "bazic_add");
+    if (!fib || !add) { fprintf(stderr, "dlsym failed\n"); return 2; }
+    printf("%lld|%lld\n", (long long)fib(10), (long long)add(19, 23));
+    dlclose(mod);
+    return 0;
+}
+`
+	}
+	hostFile := filepath.Join(tmpDir, "dlhost.c")
+	hostExe := filepath.Join(tmpDir, "dlhost.exe")
+	if err := os.WriteFile(hostFile, []byte(hostC), 0644); err != nil {
+		t.Fatalf("write dlhost.c: %v", err)
+	}
+	args := []string{"-O2", "-o", hostExe, hostFile}
+	if runtime.GOOS != "windows" {
+		args = append(args, "-ldl")
+	}
+	if out, err := exec.Command(clangPath, args...).CombinedOutput(); err != nil {
+		t.Fatalf("compile dynamic loader host failed: %v\n%s", err, string(out))
+	}
+	out, err := exec.Command(hostExe, libPath).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run dynamic loader host failed: %v\n%s", err, string(out))
+	}
+	if strings.TrimSpace(string(out)) != "55|42" {
+		t.Fatalf("unexpected sharedlib dynamic load output: %q", string(out))
+	}
+}
+
+func TestLLVMWasm32TargetIR(t *testing.T) {
+	tmpDir := t.TempDir()
+	src := `pub fn wasm_add(a: int, b: int): int {
+    return a + b
+}
+
+pub fn wasm_fact(n: int): int {
+    let acc = 1
+    let i = 2
+    while i <= n {
+        acc = acc * i
+        i = i + 1
+    }
+    return acc
+}
+`
+	bzFile := filepath.Join(tmpDir, "wasm_mod.bz")
+	if err := os.WriteFile(bzFile, []byte(src), 0644); err != nil {
+		t.Fatalf("write wasm_mod.bz: %v", err)
+	}
+	ir, err := CompileLibraryToLLVMWithOptions(bzFile, codegenllvm.Options{SourceFile: bzFile})
+	if err != nil {
+		t.Fatalf("CompileLibraryToLLVMWithOptions failed: %v", err)
+	}
+	ir = InjectTargetTriple(ir, "wasm32-unknown-unknown")
+	if err := RejectUnsupportedLLVM(ir); err != nil {
+		t.Fatalf("unsupported LLVM IR in wasm32 module: %v", err)
+	}
+	if !strings.Contains(ir, `target triple = "wasm32-unknown-unknown"`) {
+		t.Fatalf("expected wasm32 target triple in IR")
+	}
+	if !strings.Contains(ir, "define i64 @wasm_add(i64") || !strings.Contains(ir, "define i64 @wasm_fact(i64") {
+		t.Fatalf("expected exported wasm functions in IR")
 	}
 }

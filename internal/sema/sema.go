@@ -1242,6 +1242,17 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 		return ast.TypeInvalid, c.nodeError(ex.Target, "cannot index into non-array type %s", targetType)
 	case *ast.FuncLitExpr:
 		return c.checkFuncLitExpr(ex)
+	case *ast.AwaitExpr:
+		taskType, err := c.exprType(ex.Expr)
+		if err != nil {
+			return ast.TypeInvalid, err
+		}
+		base, args, ok := splitGenericType(string(taskType))
+		if !ok || base != "Task" || len(args) != 1 {
+			return ast.TypeInvalid, c.nodeError(ex, "'await' requires a Task[T] expression, got %s", taskType)
+		}
+		ex.ResultType = ast.Type(args[0])
+		return ex.ResultType, nil
 	case *ast.TryExpr:
 		resType, err := c.exprType(ex.Expr)
 		if err != nil {

@@ -61,3 +61,23 @@ fn thread_spawn(task: fn(): void): Thread {
 fn thread_join(t: Thread): bool {
     return __std_thread_join(t.id)
 }
+
+
+struct Cell[T] {
+    box: []T
+}
+
+
+fn cell_new[T](initial: T): Cell[T] {
+    return Cell[T] { box: [initial] }
+}
+
+
+fn cell_get[T](c: Cell[T]): T {
+    return c.box[0]
+}
+
+
+fn cell_set[T](c: Cell[T], value: T): void {
+    c.box[0] = value
+}

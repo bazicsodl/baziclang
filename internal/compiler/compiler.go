@@ -35,7 +35,7 @@ type BuildOptions struct {
 	Backend       string
 	Debug         bool
 	CheckOverflow bool
-	Emit          string // "" / "exe" | "staticlib"
+	Emit          string // "" / "exe" | "staticlib" | "sharedlib"
 }
 
 func CompileToGo(src string) (string, error) {
@@ -46,6 +46,7 @@ func CompileToGo(src string) (string, error) {
 	if err := sema.New().Check(prog); err != nil {
 		return "", err
 	}
+	desugarAsync(prog)
 	hp, err := hir.Lower(prog)
 	if err != nil {
 		return "", err
@@ -84,6 +85,10 @@ func CompileEntryToLLVM(entry string) (string, error) {
 
 func CompileEntryToLLVMWithOptions(entry string, opts codegenllvm.Options) (string, error) {
 	return compileProgramToLLVMWithOptions(entry, opts, false)
+}
+
+func CompileLibraryToLLVMWithOptions(entry string, opts codegenllvm.Options) (string, error) {
+	return compileProgramToLLVMWithOptions(entry, opts, true)
 }
 
 func compileProgramToLLVMWithOptions(entry string, opts codegenllvm.Options, allowNoMain bool) (string, error) {
@@ -138,6 +143,7 @@ func loadCheckedProgram(entry string, allowNoMain bool) (*ast.Program, error) {
 	if err := checker.Check(merged); err != nil {
 		return nil, renderProgramError(err)
 	}
+	desugarAsync(merged)
 	return merged, nil
 }
 
@@ -162,13 +168,13 @@ func Build(opts BuildOptions) error {
 	}
 	switch strings.ToLower(opts.Backend) {
 	case "go":
-		if strings.EqualFold(opts.Emit, "staticlib") {
-			return fmt.Errorf("--emit staticlib requires --backend llvm")
+		if strings.EqualFold(opts.Emit, "staticlib") || strings.EqualFold(opts.Emit, "sharedlib") {
+			return fmt.Errorf("--emit %s requires --backend llvm", strings.ToLower(opts.Emit))
 		}
 		return buildGo(opts)
 	case "llvm":
 		if opts.Target == "wasm" {
-			return fmt.Errorf("llvm backend does not support wasm target yet")
+			return fmt.Errorf("llvm backend uses --target wasm32 for native WebAssembly (use --backend go --target wasm for Go JS/WASM)")
 		}
 		return buildLLVM(opts)
 	default:
@@ -223,11 +229,14 @@ var clangProbeCache sync.Map
 func buildLLVM(opts BuildOptions) error {
 	entryAbs, _ := filepath.Abs(opts.Input)
 	isStaticLib := strings.EqualFold(opts.Emit, "staticlib")
+	isSharedLib := strings.EqualFold(opts.Emit, "sharedlib")
+	isWasm32 := strings.EqualFold(opts.Target, "wasm32") || strings.EqualFold(opts.Target, "wasm32-unknown-unknown")
+	allowNoMain := isStaticLib || isSharedLib || isWasm32
 	ir, err := compileProgramToLLVMWithOptions(opts.Input, codegenllvm.Options{
 		Debug:         opts.Debug,
 		SourceFile:    entryAbs,
 		CheckOverflow: opts.CheckOverflow || opts.Debug,
-	}, isStaticLib)
+	}, allowNoMain)
 	if err != nil {
 		return err
 	}
@@ -245,7 +254,9 @@ func buildLLVM(opts BuildOptions) error {
 		clangProbeCache.Store("ver:"+clangPath, true)
 	}
 	var triple string
-	if cached, ok := clangProbeCache.Load("triple:" + clangPath); ok {
+	if isWasm32 {
+		triple = "wasm32-unknown-unknown"
+	} else if cached, ok := clangProbeCache.Load("triple:" + clangPath); ok {
 		triple, _ = cached.(string)
 	} else if t, err := clangTargetTriple(clangPath); err == nil && t != "" {
 		triple = t
@@ -263,6 +274,29 @@ func buildLLVM(opts BuildOptions) error {
 	if err := os.WriteFile(irFile, []byte(ir), 0644); err != nil {
 		return fmt.Errorf("write generated llvm: %w", err)
 	}
+	optFlag := "-O2"
+	if opts.Debug {
+		optFlag = "-O0"
+	}
+	var extraFlags []string
+	if v := strings.TrimSpace(os.Getenv("BAZIC_CLANG_FLAGS")); v != "" {
+		extraFlags = strings.Fields(v)
+	}
+	if isWasm32 {
+		if err := os.MkdirAll(filepath.Dir(opts.Out), 0755); err != nil {
+			return err
+		}
+		wArgs := []string{"--target=wasm32-unknown-unknown", optFlag, "-nostdlib", "-Wl,--no-entry", "-Wl,--export-all", "-w", "-o", opts.Out}
+		wArgs = append(wArgs, extraFlags...)
+		wArgs = append(wArgs, irFile)
+		cmd := exec.Command(clangPath, wArgs...)
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("clang wasm32 build failed (requires wasm-ld / lld in LLVM toolchain): %w", err)
+		}
+		return nil
+	}
 	if runtime.GOOS == "windows" {
 		if _, ok := clangProbeCache.Load("hdr:" + clangPath); !ok {
 			if err := ensureClangStdHeaders(clangPath); err != nil {
@@ -275,19 +309,14 @@ func buildLLVM(opts BuildOptions) error {
 	if err != nil {
 		return err
 	}
-	optFlag := "-O2"
-	if opts.Debug {
-		optFlag = "-O0"
-	}
-	var extraFlags []string
-	if v := strings.TrimSpace(os.Getenv("BAZIC_CLANG_FLAGS")); v != "" {
-		extraFlags = strings.Fields(v)
-	}
 	sqliteEnabled := strings.TrimSpace(os.Getenv("BAZIC_SQLITE")) != ""
 	runtimeInput := compileOrReuseRuntimeObject(clangPath, runtimeFile, optFlag, opts.Debug, extraFlags, sqliteEnabled)
 
-	if strings.EqualFold(opts.Emit, "staticlib") {
+	if isStaticLib {
 		return buildLLVMStaticLib(opts, clangPath, irFile, runtimeFile, runtimeInput, optFlag, extraFlags, sqliteEnabled, tmpDir)
+	}
+	if isSharedLib {
+		return buildLLVMSharedLib(opts, clangPath, irFile, runtimeFile, optFlag, extraFlags, sqliteEnabled)
 	}
 
 	args := []string{optFlag}
@@ -413,7 +442,50 @@ func buildLLVMStaticLib(opts BuildOptions, clangPath, irFile, runtimeFile, runti
 
 	// Auto-generate matching C header (<out_stem>.h) for all exported pub functions.
 	if merged, err := loadCheckedProgram(opts.Input, true); err == nil {
-		hdr := generateCHeader(merged)
+		hdr := generateCHeader(merged, "staticlib")
+		ext := filepath.Ext(opts.Out)
+		hdrPath := strings.TrimSuffix(opts.Out, ext) + ".h"
+		if err := os.WriteFile(hdrPath, []byte(hdr), 0644); err != nil {
+			return fmt.Errorf("write C header: %w", err)
+		}
+	}
+	return nil
+}
+
+func buildLLVMSharedLib(opts BuildOptions, clangPath, irFile, runtimeFile, optFlag string, extraFlags []string, sqliteEnabled bool) error {
+	_ = os.Remove(opts.Out)
+	if err := os.MkdirAll(filepath.Dir(opts.Out), 0755); err != nil {
+		return err
+	}
+	args := []string{"-shared", optFlag}
+	if opts.Debug {
+		args = append(args, "-g")
+	}
+	if runtime.GOOS != "windows" {
+		args = append(args, "-fPIC")
+	}
+	args = append(args, "-std=c11", "-w", "-o", opts.Out)
+	if sqliteEnabled {
+		args = append(args, "-DBAZIC_SQLITE")
+	}
+	args = append(args, extraFlags...)
+	args = append(args, irFile, runtimeFile)
+	if runtime.GOOS == "windows" {
+		args = append(args, "-static-libgcc", "-Wl,--export-all-symbols", "-lwinhttp", "-lws2_32", "-lbcrypt")
+	} else {
+		args = append(args, "-lcurl", "-lpthread", "-lm")
+	}
+	if sqliteEnabled {
+		args = append(args, "-lsqlite3")
+	}
+	cmd := exec.Command(clangPath, args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("clang sharedlib failed: %w", err)
+	}
+	if merged, err := loadCheckedProgram(opts.Input, true); err == nil {
+		hdr := generateCHeader(merged, "sharedlib")
 		ext := filepath.Ext(opts.Out)
 		hdrPath := strings.TrimSuffix(opts.Out, ext) + ".h"
 		if err := os.WriteFile(hdrPath, []byte(hdr), 0644); err != nil {
@@ -441,9 +513,9 @@ func findArchiver(clangPath string) (string, error) {
 	return "", fmt.Errorf("archiver tool (llvm-ar or ar) not found in toolchain")
 }
 
-func generateCHeader(prog *ast.Program) string {
+func generateCHeader(prog *ast.Program, emitMode string) string {
 	var b strings.Builder
-	b.WriteString("/* Auto-generated by Bazic-Lang compiler (--emit staticlib) */\n")
+	b.WriteString(fmt.Sprintf("/* Auto-generated by Bazic-Lang compiler (--emit %s) */\n", emitMode))
 	b.WriteString("#pragma once\n\n")
 	b.WriteString("#include <stdint.h>\n")
 	b.WriteString("#include <stdbool.h>\n\n")
@@ -522,21 +594,32 @@ func MaybeInjectTargetTriple(ir string) string {
 	return ir
 }
 
-func injectTargetTriple(ir string, triple string) string {
-	if strings.Contains(ir, "target triple") {
-		return ir
+func InjectTargetTriple(ir string, triple string) string {
+	if strings.TrimSpace(triple) == "" {
+		return MaybeInjectTargetTriple(ir)
 	}
-	line := fmt.Sprintf("target triple = \"%s\"\n", triple)
+	return injectTargetTriple(ir, triple)
+}
+
+func injectTargetTriple(ir string, triple string) string {
+	line := fmt.Sprintf("target triple = \"%s\"", triple)
+	if idx := strings.Index(ir, "target triple = "); idx != -1 {
+		end := strings.Index(ir[idx:], "\n")
+		if end == -1 {
+			return ir[:idx] + line
+		}
+		return ir[:idx] + line + ir[idx+end:]
+	}
 	idx := strings.Index(ir, "source_filename")
 	if idx == -1 {
-		return line + ir
+		return line + "\n" + ir
 	}
 	end := strings.Index(ir[idx:], "\n")
 	if end == -1 {
-		return ir + "\n" + line
+		return ir + "\n" + line + "\n"
 	}
 	pos := idx + end + 1
-	return ir[:pos] + line + ir[pos:]
+	return ir[:pos] + line + "\n" + ir[pos:]
 }
 
 func clangTargetTriple(path string) (string, error) {

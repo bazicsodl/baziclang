@@ -91,6 +91,18 @@ func (p *Parser) parseDecl() (ast.Decl, error) {
 	if p.peek().Kind == lexer.Ident && p.peek().Lexeme == "extern" {
 		return p.parseExternFuncDecl(public)
 	}
+	if p.peek().Kind == lexer.Ident && p.peek().Lexeme == "async" && p.peekNext().Kind == lexer.KwFn {
+		p.match(lexer.Ident) // consume 'async'
+		p.match(lexer.KwFn)  // consume 'fn'
+		decl, err := p.parseFuncDecl(public)
+		if err != nil {
+			return nil, err
+		}
+		if fn, ok := decl.(*ast.FuncDecl); ok {
+			fn.IsAsync = true
+		}
+		return decl, nil
+	}
 	if p.match(lexer.KwFn) {
 		return p.parseFuncDecl(public)
 	}
@@ -1161,6 +1173,21 @@ func (p *Parser) parseFactor() (ast.Expr, error) {
 }
 
 func (p *Parser) parseUnary() (ast.Expr, error) {
+	if p.peek().Kind == lexer.Ident && p.peek().Lexeme == "await" {
+		nk := p.peekNext().Kind
+		if nk != lexer.Equal && nk != lexer.Semicolon && nk != lexer.RParen && nk != lexer.Comma && nk != lexer.Dot && nk != lexer.LBracket && nk != lexer.RBracket && nk != lexer.RBrace && nk != lexer.EOF {
+			p.match(lexer.Ident)
+			opTok := p.previous()
+			inner, err := p.parseUnary()
+			if err != nil {
+				return nil, err
+			}
+			return &ast.AwaitExpr{
+				NodeInfo: ast.NodeInfo{Range: source.Join(opTok.Span, inner.Span())},
+				Expr:     inner,
+			}, nil
+		}
+	}
 	if p.match(lexer.Bang, lexer.Minus, lexer.BitNot) {
 		opTok := p.previous()
 		right, err := p.parseUnary()
