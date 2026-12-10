@@ -1,0 +1,63 @@
+extern "C" fn hal_joint_init(initial_angle: float): void
+extern "C" fn hal_joint_read_angle(): float
+extern "C" fn hal_joint_set_torque(torque: float): void
+extern "C" fn hal_joint_step(dt: float): void
+
+struct PID {
+    kp: float
+    ki: float
+    kd: float
+    integral: float
+    prev_error: float
+}
+
+fn clamp_torque(v: float, lo: float, hi: float): float {
+    if v < lo {
+        return lo
+    }
+    if v > hi {
+        return hi
+    }
+    return v
+}
+
+fn abs_f(x: float): float {
+    if x < 0.0 {
+        return 0.0 - x
+    }
+    return x
+}
+
+fn main(): void {
+    hal_joint_init(0.0)
+    let target = 90.0
+    let dt = 0.05
+    let pid = PID {
+        kp: 3.0,
+        ki: 0.12,
+        kd: 2.5,
+        integral: 0.0,
+        prev_error: target
+    }
+
+    let step = 0
+    while step < 250 {
+        let angle = hal_joint_read_angle()
+        let err = target - angle
+        pid.integral = clamp_torque(pid.integral + (err * dt), -25.0, 25.0)
+        let deriv = (err - pid.prev_error) / dt
+        pid.prev_error = err
+        let raw_torque = (pid.kp * err) + (pid.ki * pid.integral) + (pid.kd * deriv)
+        let cmd = clamp_torque(raw_torque, -50.0, 50.0)
+        hal_joint_set_torque(cmd)
+        hal_joint_step(dt)
+        step = step + 1
+    }
+
+    let final_angle = hal_joint_read_angle()
+    if abs_f(target - final_angle) < 1.0 {
+        println("ROBOTICS_PID_CONVERGED")
+    } else {
+        println("ROBOTICS_PID_DIVERGED:" + str(final_angle))
+    }
+}

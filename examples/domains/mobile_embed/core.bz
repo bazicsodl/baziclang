@@ -1,0 +1,27 @@
+/// Shared cross-platform mobile business logic compiled via:
+///   bazc build --backend llvm --emit staticlib -o libbazic_core.a core.bz
+
+pub fn bazic_core_version(): int {
+    return 100
+}
+
+pub fn bazic_score_risk(credit_score: int, debt_ratio_pct: int): int {
+    let base = credit_score - (debt_ratio_pct * 4)
+    if base < 0 {
+        return 0
+    }
+    if base > 1000 {
+        return 1000
+    }
+    return base
+}
+
+pub fn bazic_compound_balance(principal: float, rate: float, periods: int): float {
+    let bal = principal
+    let i = 0
+    while i < periods {
+        bal = bal * (1.0 + rate)
+        i = i + 1
+    }
+    return bal
+}

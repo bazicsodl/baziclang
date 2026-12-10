@@ -1,0 +1,70 @@
+import "std"
+
+struct PageResponse {
+    status: int
+    content_type: string
+    body: string
+}
+
+fn escape_html(s: string): string {
+    let a = replace(s, "&", "&amp;")
+    let b = replace(a, "<", "&lt;")
+    let c = replace(b, ">", "&gt;")
+    return replace(c, "\"", "&quot;")
+}
+
+fn render_layout(title: string, heading: string, content: string): string {
+    return "<!doctype html><html><head><meta charset=\"utf-8\"><title>" + escape_html(title) + "</title></head><body><main><h1>" + escape_html(heading) + "</h1><section>" + content + "</section></main></body></html>"
+}
+
+fn render_home_page(user: string, items: []string): string {
+    let list_html = "<ul>"
+    for item in items {
+        list_html = list_html + "<li>" + escape_html(item) + "</li>"
+    }
+    list_html = list_html + "</ul>"
+    return render_layout("Bazic Web SSR", "Welcome, " + user, list_html)
+}
+
+fn handle_route(method: string, path: string): PageResponse {
+    if method == "GET" && path == "/" {
+        let items = ["Native LLVM", "Deterministic ARC", "Axiom-PM"]
+        return PageResponse {
+            status: 200,
+            content_type: "text/html; charset=utf-8",
+            body: render_home_page("Bazic Developer", items)
+        }
+    }
+    if method == "GET" && path == "/api/status" {
+        let payload = "{\"service\":\"" + json_escape("bazic-web-ssr") + "\",\"status\":\"" + json_escape("healthy") + "\"}"
+        return PageResponse {
+            status: 200,
+            content_type: "application/json",
+            body: payload
+        }
+    }
+    return PageResponse {
+        status: 404,
+        content_type: "text/plain",
+        body: "not found"
+    }
+}
+
+fn main(): void {
+    let home = handle_route("GET", "/")
+    let api = handle_route("GET", "/api/status")
+    let miss = handle_route("GET", "/missing")
+    let log_line = log_format("INFO", "ssr_smoke_ok", Map[string, string] {
+        "home_status": str(home.status),
+        "api_status": str(api.status)
+    })
+    let ok_home = home.status == 200 && contains(home.body, "<h1>Welcome, Bazic Developer</h1>") && contains(home.body, "<li>Native LLVM</li>")
+    let ok_api = api.status == 200 && json_validate(api.body) && contains(api.body, "bazic-web-ssr")
+    let ok_miss = miss.status == 404
+    let ok_log = json_validate(log_line) && contains(log_line, "ssr_smoke_ok")
+    if ok_home && ok_api && ok_miss && ok_log {
+        println("WEB_SSR_OK")
+    } else {
+        println("WEB_SSR_FAIL")
+    }
+}

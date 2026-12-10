@@ -1,0 +1,4 @@
+module BazicCoreC {
+    header "../libbazic_core.h"
+    export *
+}
