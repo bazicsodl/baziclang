@@ -1,16 +1,16 @@
 {
   "name": "baziclang",
   "displayName": "Bazic Language",
-  "description": "Bazic language support (LSP diagnostics, completion, go-to-def, rename).",
-  "version": "0.1.0",
+  "description": "Bazic-Lang support: syntax highlighting, snippets, bazlsp diagnostics/completion/hover/go-to-definition, formatting, and LLVM DWARF debug build commands.",
+  "version": "0.2.0",
   "publisher": "baziclang",
   "icon": "images/icon.png",
-  "keywords": ["bazic", "language", "lsp", "compiler"],
+  "keywords": ["bazic", "language", "lsp", "compiler", "llvm"],
   "engines": {
     "vscode": "^1.80.0"
   },
-  "categories": ["Programming Languages"],
-  "activationEvents": ["*"],
+  "categories": ["Programming Languages", "Snippets", "Debuggers"],
+  "activationEvents": ["onLanguage:bazic", "workspaceContains:**/*.bz"],
   "main": "./extension.js",
   "contributes": {
     "languages": [
@@ -21,9 +21,34 @@
         "configuration": "./language-configuration.json"
       }
     ],
+    "commands": [
+      {
+        "command": "bazic.runFile",
+        "title": "Bazic: Run Active File"
+      },
+      {
+        "command": "bazic.testFile",
+        "title": "Bazic: Test Active File"
+      },
+      {
+        "command": "bazic.buildDebug",
+        "title": "Bazic: Build Debug Binary (LLVM -g)"
+      }
+    ],
     "configuration": {
       "title": "Bazic",
       "properties": {
+        "bazic.lspPath": {
+          "type": "string",
+          "default": "",
+          "description": "Optional path to the bazlsp binary. Leave empty to auto-detect."
+        },
+        "bazic.backend": {
+          "type": "string",
+          "enum": ["llvm", "go"],
+          "default": "llvm",
+          "description": "Compiler backend used for Bazic: Run/Test commands."
+        },
         "bazic.autoFixOnSave": {
           "type": "boolean",
           "default": true,
@@ -48,6 +73,12 @@
         "language": "bazic",
         "scopeName": "source.bazic",
         "path": "./syntaxes/bazic.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "bazic",
+        "path": "./snippets/bazic.json"
       }
     ]
   },

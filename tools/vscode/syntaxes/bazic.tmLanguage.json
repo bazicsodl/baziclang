@@ -16,8 +16,17 @@
     "comment": {
       "patterns": [
         {
+          "name": "comment.line.documentation.bazic",
+          "match": "///.*$"
+        },
+        {
           "name": "comment.line.double-slash.bazic",
           "match": "//.*$"
+        },
+        {
+          "name": "comment.block.bazic",
+          "begin": "/\\*",
+          "end": "\\*/"
         }
       ]
     },
@@ -30,7 +39,26 @@
           "patterns": [
             {
               "name": "constant.character.escape.bazic",
-              "match": "\\\\(\\\\|\"|n|r|t)"
+              "match": "\\\\(\\\\|\"|n|r|t|\\$)"
+            },
+            {
+              "name": "meta.interpolation.bazic",
+              "begin": "\\$\\{",
+              "beginCaptures": {
+                "0": { "name": "punctuation.section.interpolation.begin.bazic" }
+              },
+              "end": "\\}",
+              "endCaptures": {
+                "0": { "name": "punctuation.section.interpolation.end.bazic" }
+              },
+              "patterns": [
+                { "include": "#string" },
+                { "include": "#number" },
+                { "include": "#keyword" },
+                { "include": "#function" },
+                { "include": "#constant" },
+                { "include": "#operator" }
+              ]
             }
           ]
         }
@@ -39,12 +67,20 @@
     "number": {
       "patterns": [
         {
+          "name": "constant.numeric.hex.bazic",
+          "match": "\\b0[xX][0-9a-fA-F_]+\\b"
+        },
+        {
+          "name": "constant.numeric.binary.bazic",
+          "match": "\\b0[bB][01_]+\\b"
+        },
+        {
           "name": "constant.numeric.float.bazic",
-          "match": "\\b-?(?:\\d+\\.\\d+|\\d+\\.)(?:[eE][+-]?\\d+)?\\b"
+          "match": "\\b(?<!\\.)\\d+(?:_\\d+)*\\.\\d+(?:_\\d+)*(?:[eE][+-]?\\d+)?\\b"
         },
         {
           "name": "constant.numeric.integer.bazic",
-          "match": "\\b-?\\d+\\b"
+          "match": "\\b\\d+(?:_\\d+)*\\b"
         }
       ]
     },
@@ -52,15 +88,31 @@
       "patterns": [
         {
           "name": "keyword.control.bazic",
-          "match": "\\b(fn|let|const|if|else|while|for|match|return|break|continue|import|enum|struct|interface|impl)\\b"
+          "match": "\\b(if|else|while|for|in|match|return|break|continue|await)\\b"
+        },
+        {
+          "name": "keyword.declaration.bazic",
+          "match": "\\b(fn|let|const|struct|enum|interface|impl|package|import|as)\\b"
+        },
+        {
+          "name": "storage.modifier.bazic",
+          "match": "\\b(pub|async|extern)\\b"
         }
       ]
     },
     "type": {
       "patterns": [
         {
-          "name": "storage.type.bazic",
+          "name": "storage.type.primitive.bazic",
           "match": "\\b(int|float|string|bool|any|void)\\b"
+        },
+        {
+          "name": "support.type.stdlib.bazic",
+          "match": "\\b(Map|Result|Option|Task|Cell|Error|Logger|Array)\\b"
+        },
+        {
+          "name": "entity.name.type.bazic",
+          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
         }
       ]
     },
@@ -76,7 +128,7 @@
       "patterns": [
         {
           "name": "constant.language.bazic",
-          "match": "\\b(true|false)\\b"
+          "match": "\\b(true|false|nil)\\b"
         }
       ]
     },
@@ -84,7 +136,7 @@
       "patterns": [
         {
           "name": "keyword.operator.bazic",
-          "match": "==|!=|<=|>=|&&|\\|\\||\\+|\\-|\\*|/|%|=|<|>"
+          "match": "\\.\\.|<<|>>|\\+=|-=|\\*=|/=|%=|==|!=|<=|>=|&&|\\|\\||[+\\-*/%=<>!&|^~?]"
         }
       ]
     }

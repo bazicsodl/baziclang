@@ -1,0 +1,98 @@
+{
+  "Main Entry Point": {
+    "prefix": "main",
+    "body": [
+      "fn main(): void {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Bazic main entry point function"
+  },
+  "Function": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:arg}: ${3:int}): ${4:int} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Bazic function declaration"
+  },
+  "Public Function": {
+    "prefix": "pubfn",
+    "body": [
+      "/// ${1:Documentation for function}",
+      "pub fn ${2:name}(${3:arg}: ${4:int}): ${5:int} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Public documented Bazic function"
+  },
+  "Async Function": {
+    "prefix": "asyncfn",
+    "body": [
+      "async fn ${1:fetch_data}(${2:input}: ${3:string}): ${4:string} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Bazic async function returning Task[T]"
+  },
+  "Extern C Function": {
+    "prefix": "externc",
+    "body": [
+      "extern \"C\" fn ${1:c_symbol}(${2:a}: ${3:int}): ${4:int}"
+    ],
+    "description": "Foreign C ABI function declaration"
+  },
+  "Struct": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Name} {",
+      "\t${2:field}: ${3:string}",
+      "}"
+    ],
+    "description": "Bazic struct declaration"
+  },
+  "Enum": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Status} {",
+      "\t${2:Pending},",
+      "\t${3:Ready}(${4:string})",
+      "}"
+    ],
+    "description": "Bazic enum / algebraic data type"
+  },
+  "Match Statement": {
+    "prefix": "match",
+    "body": [
+      "match ${1:value} {",
+      "\t${2:VariantA}: {",
+      "\t\t$3",
+      "\t}",
+      "\t_: {",
+      "\t\t$0",
+      "\t}",
+      "}"
+    ],
+    "description": "Exhaustive match expression"
+  },
+  "For Range Loop": {
+    "prefix": "for",
+    "body": [
+      "for ${1:i} in ${2:0}..${3:10} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "Bazic for-in range loop"
+  },
+  "Unit Test": {
+    "prefix": "test",
+    "body": [
+      "fn test_${1:feature}(): bool {",
+      "\t$0",
+      "\treturn true",
+      "}"
+    ],
+    "description": "Bazic conformance/unit test function"
+  }
+}
