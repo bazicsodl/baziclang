@@ -25,6 +25,7 @@ foreach ($t in $targets) {
     $bazc = Join-Path $dir ("bazc" + $t.Ext)
     $bazlsp = Join-Path $dir ("bazlsp" + $t.Ext)
     $axiom = Join-Path $dir ("axiom-pm" + $t.Ext)
+    $axiomReg = Join-Path $dir ("axiom-registry" + $t.Ext)
     go build -trimpath -ldflags "-buildid=" -o $bazic .\cmd\bazic
     if ($LASTEXITCODE -ne 0) { throw "build failed: bazic ($($t.Os)/$($t.Arch))" }
     go build -trimpath -ldflags "-buildid=" -o $bazc .\cmd\bazc
@@ -33,6 +34,8 @@ foreach ($t in $targets) {
     if ($LASTEXITCODE -ne 0) { throw "build failed: bazlsp ($($t.Os)/$($t.Arch))" }
     go build -trimpath -ldflags "-buildid=" -o $axiom .\cmd\axiom-pm
     if ($LASTEXITCODE -ne 0) { throw "build failed: axiom-pm ($($t.Os)/$($t.Arch))" }
+    go build -trimpath -ldflags "-buildid=" -o $axiomReg .\cmd\axiom-registry
+    if ($LASTEXITCODE -ne 0) { throw "build failed: axiom-registry ($($t.Os)/$($t.Arch))" }
 
     Copy-Item -Recurse -Force .\std (Join-Path $dir "std")
     Copy-Item -Recurse -Force .\runtime (Join-Path $dir "runtime")

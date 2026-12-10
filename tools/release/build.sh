@@ -22,6 +22,7 @@ for t in "${targets[@]}"; do
   GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-buildid=" -o "$dir/bazc$ext" ./cmd/bazc
   GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-buildid=" -o "$dir/bazlsp$ext" ./cmd/bazlsp
   GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-buildid=" -o "$dir/axiom-pm$ext" ./cmd/axiom-pm
+  GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-buildid=" -o "$dir/axiom-registry$ext" ./cmd/axiom-registry
 
   rm -rf "$dir/std"
   cp -R ./std "$dir/std"
