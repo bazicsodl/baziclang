@@ -77,12 +77,33 @@ fn stress_closures(n: int): int {
     return total;
 }
 
+fn stress_nested_containers(n: int): int {
+    let total = 0;
+    let i = 0;
+    while i < n {
+        let strs: []string = [];
+        strs = push(strs, "s_" + str(i));
+        strs = push(strs, "t_" + str(i + 1));
+        strs[0] = "u_" + str(i + 2);
+        let grid = [[i, i + 1], [i + 2, i + 3]];
+        let m = Map[string, string] { "k1": "val_" + str(i) };
+        m["k1"] = "overwritten_" + str(i);
+        m["k2"] = "second_" + str(i);
+        let ks = keys(m);
+        delete(m, "k1");
+        total += len(strs) + len(grid) + len(ks) + len(m);
+        i += 1;
+    }
+    return total;
+}
+
 fn main(): void {
     let s = stress_strings(20000);
     let a = stress_arrays(10000);
     let m = stress_maps(5000);
     let c = stress_closures(5000);
-    println(str(s) + "|" + str(a) + "|" + str(m) + "|" + str(c));
+    let nested = stress_nested_containers(2000);
+    println(str(s) + "|" + str(a) + "|" + str(m) + "|" + str(c) + "|" + str(nested));
 }
 `
 	tmpDir := t.TempDir()
@@ -108,7 +129,7 @@ fn main(): void {
 		t.Fatalf("arc stress execution failed: %v\nstdout: %s\nstderr: %s", err, stdout.String(), stderr.String())
 	}
 	gotOut := strings.TrimSpace(stdout.String())
-	wantOut := "120000|20000|10000|5000"
+	wantOut := "120000|20000|10000|5000|14000"
 	if gotOut != wantOut {
 		t.Fatalf("unexpected stdout: got %q want %q", gotOut, wantOut)
 	}
@@ -164,6 +185,9 @@ fn main(): void {
 		`!DISubprogram(name: "compute"`,
 		`!DISubprogram(name: "main"`,
 		"!DILocation(",
+		"!DIBasicType(",
+		`!DILocalVariable(name: "x"`,
+		`!DILocalVariable(name: "ans"`,
 	} {
 		if !strings.Contains(ir, needle) {
 			t.Fatalf("expected debug IR to contain %q", needle)

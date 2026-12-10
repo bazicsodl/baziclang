@@ -405,11 +405,83 @@ typedef struct {
 	void *owner;
 } BazicArray;
 
-void *__bazic_arr_alloc(int64_t elem_size, int64_t count) {
+enum {
+	BAZIC_ELEM_NONE    = 0,
+	BAZIC_ELEM_PTR     = 1, /* string or Map */
+	BAZIC_ELEM_ARRAY   = 2, /* BazicArray (owner field) */
+	BAZIC_ELEM_CLOSURE = 3  /* { fn_ptr, env_ptr } */
+};
+
+typedef struct {
+	void *fn;
+	void *env;
+} BazicClosureSlot;
+
+static void bazic_elem_retain(int32_t ekind, const void *slot) {
+	if (!slot || ekind == BAZIC_ELEM_NONE) return;
+	if (ekind == BAZIC_ELEM_PTR) {
+		void *p = *(void *const *)slot;
+		if (p) __bazic_rc_retain(p);
+	} else if (ekind == BAZIC_ELEM_ARRAY) {
+		const BazicArray *a = (const BazicArray *)slot;
+		if (a->owner) __bazic_rc_retain(a->owner);
+	} else if (ekind == BAZIC_ELEM_CLOSURE) {
+		const BazicClosureSlot *c = (const BazicClosureSlot *)slot;
+		if (c->env) __bazic_rc_retain(c->env);
+	}
+}
+
+static void bazic_elem_release(int32_t ekind, const void *slot) {
+	if (!slot || ekind == BAZIC_ELEM_NONE) return;
+	if (ekind == BAZIC_ELEM_PTR) {
+		void *p = *(void *const *)slot;
+		if (p) __bazic_rc_release(p);
+	} else if (ekind == BAZIC_ELEM_ARRAY) {
+		const BazicArray *a = (const BazicArray *)slot;
+		if (a->owner) __bazic_rc_release(a->owner);
+	} else if (ekind == BAZIC_ELEM_CLOSURE) {
+		const BazicClosureSlot *c = (const BazicClosureSlot *)slot;
+		if (c->env) __bazic_rc_release(c->env);
+	}
+}
+
+static void bazic_arr_drop(void *buf) {
+	if (!buf) return;
+	BazicArcHeader *h = ((BazicArcHeader *)buf) - 1;
+	int32_t ekind = (int32_t)((h->kind >> 8) & 0xFF);
+	uint32_t cap = h->flags;
+	if (ekind == BAZIC_ELEM_PTR) {
+		void **ptrs = (void **)buf;
+		for (uint32_t i = 0; i < cap; i++) {
+			if (ptrs[i]) __bazic_rc_release(ptrs[i]);
+		}
+	} else if (ekind == BAZIC_ELEM_ARRAY) {
+		BazicArray *arrs = (BazicArray *)buf;
+		for (uint32_t i = 0; i < cap; i++) {
+			if (arrs[i].owner) __bazic_rc_release(arrs[i].owner);
+		}
+	} else if (ekind == BAZIC_ELEM_CLOSURE) {
+		BazicClosureSlot *clos = (BazicClosureSlot *)buf;
+		for (uint32_t i = 0; i < cap; i++) {
+			if (clos[i].env) __bazic_rc_release(clos[i].env);
+		}
+	}
+}
+
+void *__bazic_arr_alloc_managed(int64_t elem_size, int64_t count, int32_t elem_kind) {
 	if (count <= 0 || elem_size <= 0) {
 		return NULL;
 	}
-	return __bazic_rc_alloc_raw(count * elem_size, BAZIC_ARC_ARRAY);
+	int32_t kind = BAZIC_ARC_ARRAY | ((elem_kind & 0xFF) << 8);
+	BazicDropFn drop_fn = (elem_kind != BAZIC_ELEM_NONE) ? bazic_arr_drop : NULL;
+	void *buf = __bazic_rc_alloc(count * elem_size, kind, drop_fn);
+	BazicArcHeader *h = ((BazicArcHeader *)buf) - 1;
+	h->flags = (uint32_t)count;
+	return buf;
+}
+
+void *__bazic_arr_alloc(int64_t elem_size, int64_t count) {
+	return __bazic_arr_alloc_managed(elem_size, count, BAZIC_ELEM_NONE);
 }
 
 void *__bazic_closure_env_alloc(int64_t size) {
@@ -427,15 +499,22 @@ void __bazic_arr_bounds_check(int64_t idx, int64_t len) {
 	}
 }
 
-void __bazic_arr_grow(BazicArray *arr, int64_t elem_size) {
+void __bazic_arr_grow_managed(BazicArray *arr, int64_t elem_size, int32_t elem_kind) {
 	if (!arr || elem_size <= 0) {
 		return;
 	}
+	int32_t ekind = elem_kind;
 	bool can_reuse = false;
-	if (arr->owner != NULL && arr->data == arr->owner && arr->len < arr->cap) {
+	if (arr->owner != NULL) {
 		BazicArcHeader *h = ((BazicArcHeader *)arr->owner) - 1;
-		if (h->magic == BAZIC_ARC_MAGIC && __atomic_load_n(&h->refcount, __ATOMIC_ACQUIRE) == 1) {
-			can_reuse = true;
+		if (h->magic == BAZIC_ARC_MAGIC) {
+			if (ekind == BAZIC_ELEM_NONE) {
+				ekind = (int32_t)((h->kind >> 8) & 0xFF);
+			}
+			if (arr->data == arr->owner && arr->len < arr->cap &&
+				__atomic_load_n(&h->refcount, __ATOMIC_ACQUIRE) == 1) {
+				can_reuse = true;
+			}
 		}
 	}
 	if (can_reuse) {
@@ -452,13 +531,23 @@ void __bazic_arr_grow(BazicArray *arr, int64_t elem_size) {
 	if (new_cap < 4) {
 		new_cap = 4;
 	}
-	void *new_data = __bazic_rc_alloc_raw(new_cap * elem_size, BAZIC_ARC_ARRAY);
+	void *new_data = __bazic_arr_alloc_managed(elem_size, new_cap, ekind);
 	if (arr->len > 0 && arr->data != NULL) {
 		memcpy(new_data, arr->data, (size_t)(arr->len * elem_size));
+		if (ekind != BAZIC_ELEM_NONE) {
+			const uint8_t *p = (const uint8_t *)new_data;
+			for (int64_t i = 0; i < arr->len; i++) {
+				bazic_elem_retain(ekind, p + (size_t)i * (size_t)elem_size);
+			}
+		}
 	}
 	arr->data = new_data;
 	arr->owner = new_data;
 	arr->cap = new_cap;
+}
+
+void __bazic_arr_grow(BazicArray *arr, int64_t elem_size) {
+	__bazic_arr_grow_managed(arr, elem_size, BAZIC_ELEM_NONE);
 }
 
 static Error bazic_error(const char *msg) {
@@ -6040,6 +6129,7 @@ typedef struct {
 typedef struct {
 	int64_t key_kind;
 	int64_t val_size;
+	int32_t val_elem_kind;
 	int64_t len;
 	int64_t used;
 	int64_t cap;
@@ -6137,10 +6227,16 @@ static void bazic_map_drop(void *mp) {
 	if (!m) {
 		return;
 	}
-	if (m->key_kind == BAZIC_MAP_KEY_STRING && m->states && m->keys) {
+	if (m->states) {
 		for (int64_t i = 0; i < m->cap; i++) {
-			if (m->states[i] == 1 && m->keys[i] != 0) {
+			if (m->states[i] != 1) {
+				continue;
+			}
+			if (m->key_kind == BAZIC_MAP_KEY_STRING && m->keys && m->keys[i] != 0) {
 				free((void *)(uintptr_t)m->keys[i]);
+			}
+			if (m->val_elem_kind != BAZIC_ELEM_NONE && m->vals) {
+				bazic_elem_release(m->val_elem_kind, m->vals + (size_t)i * (size_t)m->val_size);
 			}
 		}
 	}
@@ -6154,11 +6250,16 @@ static void bazic_map_drop(void *mp) {
 	m->len = 0;
 }
 
-void *__bazic_map_new(int64_t key_kind, int64_t val_size) {
+void *__bazic_map_new_managed(int64_t key_kind, int64_t val_size, int32_t val_elem_kind) {
 	BazicMap *m = (BazicMap *)__bazic_rc_alloc((int64_t)sizeof(BazicMap), BAZIC_ARC_MAP, bazic_map_drop);
 	m->key_kind = key_kind;
 	m->val_size = val_size > 0 ? val_size : 1;
+	m->val_elem_kind = val_elem_kind;
 	return (void *)m;
+}
+
+void *__bazic_map_new(int64_t key_kind, int64_t val_size) {
+	return __bazic_map_new_managed(key_kind, val_size, BAZIC_ELEM_NONE);
 }
 
 int64_t __bazic_map_len(void *mp) {
@@ -6243,7 +6344,11 @@ void __bazic_map_set(void *mp, uint64_t key_bits, const void *val_ptr) {
 			return;
 		}
 		if (st == 1 && bazic_map_keys_equal(m->key_kind, m->keys[idx], key_bits)) {
-			memcpy(m->vals + (size_t)idx * (size_t)m->val_size, val_ptr, (size_t)m->val_size);
+			uint8_t *dst_val = m->vals + (size_t)idx * (size_t)m->val_size;
+			if (m->val_elem_kind != BAZIC_ELEM_NONE) {
+				bazic_elem_release(m->val_elem_kind, dst_val);
+			}
+			memcpy(dst_val, val_ptr, (size_t)m->val_size);
 			return;
 		}
 		if (st == 2 && first_tomb < 0) {
@@ -6269,6 +6374,10 @@ void __bazic_map_delete(void *mp, uint64_t key_bits) {
 			if (m->key_kind == BAZIC_MAP_KEY_STRING) {
 				free((void *)(uintptr_t)m->keys[idx]);
 			}
+			if (m->val_elem_kind != BAZIC_ELEM_NONE && m->vals) {
+				bazic_elem_release(m->val_elem_kind, m->vals + (size_t)idx * (size_t)m->val_size);
+				memset(m->vals + (size_t)idx * (size_t)m->val_size, 0, (size_t)m->val_size);
+			}
 			m->states[idx] = 2;
 			m->keys[idx] = 0;
 			m->len--;
@@ -6289,7 +6398,8 @@ void __bazic_map_keys(void *mp, void *out_arr_ptr, int64_t key_elem_size) {
 		return;
 	}
 	size_t elem_sz = (size_t)(key_elem_size > 0 ? key_elem_size : 8);
-	uint8_t *buf = (uint8_t *)__bazic_rc_alloc_raw(m->len * (int64_t)elem_sz, BAZIC_ARC_ARRAY);
+	int32_t key_ekind = (m->key_kind == BAZIC_MAP_KEY_STRING) ? BAZIC_ELEM_PTR : BAZIC_ELEM_NONE;
+	uint8_t *buf = (uint8_t *)__bazic_arr_alloc_managed((int64_t)elem_sz, m->len, key_ekind);
 	int64_t pos = 0;
 	for (int64_t i = 0; i < m->cap && pos < m->len; i++) {
 		if (m->states[i] != 1) {

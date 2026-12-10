@@ -509,9 +509,12 @@ func (p llvmDeclPreludePlan) render() (string, error) {
 	b.WriteString("declare void @__bazic_rc_release(ptr)\n")
 	b.WriteString("declare ptr @__bazic_closure_env_alloc(i64)\n")
 	b.WriteString("declare ptr @__bazic_arr_alloc(i64, i64)\n")
+	b.WriteString("declare ptr @__bazic_arr_alloc_managed(i64, i64, i32)\n")
 	b.WriteString("declare void @__bazic_arr_bounds_check(i64, i64)\n")
 	b.WriteString("declare void @__bazic_arr_grow(ptr, i64)\n")
+	b.WriteString("declare void @__bazic_arr_grow_managed(ptr, i64, i32)\n")
 	b.WriteString("declare ptr @__bazic_map_new(i64, i64)\n")
+	b.WriteString("declare ptr @__bazic_map_new_managed(i64, i64, i32)\n")
 	b.WriteString("declare i64 @__bazic_map_len(ptr)\n")
 	b.WriteString("declare i8 @__bazic_map_has(ptr, i64)\n")
 	b.WriteString("declare i8 @__bazic_map_get(ptr, i64, ptr)\n")
@@ -3488,7 +3491,12 @@ func emitArrayLitMIRLLVM(ctx *funcCtx, ex *mir.ArrayLitExpr, funcs map[string]ll
 	sizeCode, sizeVal := emitLLVMTypeSizeOf(ctx, elemABI.LLVMType)
 	b.WriteString(sizeCode)
 	dataPtr := ctx.ir.nextTmp()
-	b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_arr_alloc(i64 %s, i64 %d)\n", dataPtr, sizeVal, n))
+	ekind := arcElemKindLLVM(elemType)
+	if ekind != 0 {
+		b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_arr_alloc_managed(i64 %s, i64 %d, i32 %d)\n", dataPtr, sizeVal, n, ekind))
+	} else {
+		b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_arr_alloc(i64 %s, i64 %d)\n", dataPtr, sizeVal, n))
+	}
 	for i, el := range ex.Elements {
 		elCode, elVal, elTyp, ok := emitExprMIRLLVM(ctx, el, funcs)
 		if !ok {
@@ -3809,7 +3817,12 @@ func emitMapLitMIRLLVM(ctx *funcCtx, ex *mir.MapLitExpr, funcs map[string]llvmFu
 	sizeCode, sizeVal := emitLLVMTypeSizeOf(ctx, valABI.LLVMType)
 	b.WriteString(sizeCode)
 	mapPtr := ctx.ir.nextTmp()
-	b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_map_new(i64 %d, i64 %s)\n", mapPtr, keyKind, sizeVal))
+	valEkind := arcElemKindLLVM(vType)
+	if valEkind != 0 {
+		b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_map_new_managed(i64 %d, i64 %s, i32 %d)\n", mapPtr, keyKind, sizeVal, valEkind))
+	} else {
+		b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_map_new(i64 %d, i64 %s)\n", mapPtr, keyKind, sizeVal))
+	}
 	if len(ex.Entries) > 0 {
 		valSlot := ctx.entryAlloca(&b, valABI.LLVMType)
 		for _, entry := range ex.Entries {
@@ -3843,6 +3856,9 @@ func emitMapLitMIRLLVM(ctx *funcCtx, ex *mir.MapLitExpr, funcs map[string]llvmFu
 			}
 			b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", valABI.LLVMType, vCoerced, valSlot))
 			b.WriteString(fmt.Sprintf("  call void @__bazic_map_set(ptr %s, i64 %s, ptr %s)\n", mapPtr, keyBits, valSlot))
+			if kType == ast.TypeString && isOwnedFreshExpr(entry.Key) {
+				emitARCReleaseValue(&b, ctx, kType, kCoerced)
+			}
 		}
 	}
 	return b.String(), mapPtr, mapType, true
@@ -3891,6 +3907,9 @@ func emitMapGetMIRLLVM(ctx *funcCtx, target mir.Expr, keyExpr mir.Expr, funcs ma
 	}
 	found := ctx.ir.nextTmp()
 	b.WriteString(fmt.Sprintf("  %s = call i8 @__bazic_map_get(ptr %s, i64 %s, ptr %s)\n", found, mapVal, keyBits, outSlot))
+	if kType == ast.TypeString && isOwnedFreshExpr(keyExpr) {
+		emitARCReleaseValue(&b, ctx, kType, kCoerced)
+	}
 	res := ctx.ir.nextTmp()
 	b.WriteString(fmt.Sprintf("  %s = load %s, ptr %s\n", res, valStorage.LLVMType, outSlot))
 	return b.String(), res, vType, true, true
@@ -3943,6 +3962,9 @@ func emitMapIndexAssignMIRLLVM(b *strings.Builder, ctx *funcCtx, idxTarget *mir.
 	valSlot := ctx.entryAlloca(b, valABI.LLVMType)
 	b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", valABI.LLVMType, vCoerced, valSlot))
 	b.WriteString(fmt.Sprintf("  call void @__bazic_map_set(ptr %s, i64 %s, ptr %s)\n", mapVal, keyBits, valSlot))
+	if kType == ast.TypeString && isOwnedFreshExpr(idxTarget.Index) {
+		emitARCReleaseValue(b, ctx, kType, kCoerced)
+	}
 	return true, true
 }
 
@@ -4057,7 +4079,12 @@ func emitArrayPushMIRLLVM(ctx *funcCtx, arrExpr mir.Expr, valExpr mir.Expr, func
 	b.WriteString(fmt.Sprintf("  store %%BazicArray %s, ptr %s\n", arrVal, slot))
 	sizeCode, sizeVal := emitLLVMTypeSizeOf(ctx, elemABI.LLVMType)
 	b.WriteString(sizeCode)
-	b.WriteString(fmt.Sprintf("  call void @__bazic_arr_grow(ptr %s, i64 %s)\n", slot, sizeVal))
+	ekind := arcElemKindLLVM(elemType)
+	if ekind != 0 {
+		b.WriteString(fmt.Sprintf("  call void @__bazic_arr_grow_managed(ptr %s, i64 %s, i32 %d)\n", slot, sizeVal, ekind))
+	} else {
+		b.WriteString(fmt.Sprintf("  call void @__bazic_arr_grow(ptr %s, i64 %s)\n", slot, sizeVal))
+	}
 	grown := ctx.ir.nextTmp()
 	b.WriteString(fmt.Sprintf("  %s = load %%BazicArray, ptr %s\n", grown, slot))
 	dataPtr := ctx.ir.nextTmp()
@@ -4776,6 +4803,20 @@ func isARCManagedTypeVisited(ctx *funcCtx, t ast.Type, visited map[string]bool) 
 		}
 	}
 	return false
+}
+
+func arcElemKindLLVM(t ast.Type) int {
+	norm := normalizeLLVMType(t)
+	if norm == ast.TypeString || baztypes.IsMap(norm) {
+		return 1
+	}
+	if baztypes.IsArray(norm) {
+		return 2
+	}
+	if baztypes.IsFunc(norm) {
+		return 3
+	}
+	return 0
 }
 
 func emitARCRetainValue(b *strings.Builder, ctx *funcCtx, t ast.Type, val string) {

@@ -3,11 +3,13 @@ package codegenllvm
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"baziclang/internal/ast"
 	"baziclang/internal/hir"
 	"baziclang/internal/mir"
+	baztypes "baziclang/internal/types"
 )
 
 type Options struct {
@@ -39,9 +41,19 @@ func GenerateLLVMIRFromMIRWithOptions(mp *mir.Program, opts Options) (string, er
 	return attachLLVMDebugInfo(ir, mp, opts.SourceFile), nil
 }
 
+type debugVarInfo struct {
+	name     string
+	typ      ast.Type
+	argIndex int // 1-based for params, 0 for locals
+	line     int
+}
+
 type debugFuncLoc struct {
-	file string
-	line int
+	file       string
+	line       int
+	stmtLines  []int
+	blockLines map[string]int
+	vars       []debugVarInfo
 }
 
 func escapeLLVMMetaString(s string) string {
@@ -68,7 +80,7 @@ func attachLLVMDebugInfo(ir string, mp *mir.Program, defaultSourceFile string) s
 	if mp != nil {
 		for _, decl := range mp.Decls {
 			fn, ok := decl.(*mir.FuncDecl)
-			if !ok || fn == nil {
+			if !ok || fn == nil || fn.IsExtern {
 				continue
 			}
 			sp := fn.Span()
@@ -80,7 +92,58 @@ func attachLLVMDebugInfo(ir string, mp *mir.Program, defaultSourceFile string) s
 			if line <= 0 {
 				line = 1
 			}
-			funcLocs[fn.Name] = debugFuncLoc{file: file, line: line}
+			loc := debugFuncLoc{
+				file:       file,
+				line:       line,
+				blockLines: map[string]int{},
+			}
+			seenLine := map[int]bool{line: true}
+			for i, p := range fn.Params {
+				pl := p.Range.Start.Line
+				if pl <= 0 {
+					pl = line
+				}
+				loc.vars = append(loc.vars, debugVarInfo{
+					name:     p.Name,
+					typ:      baztypes.ToAST(p.Type),
+					argIndex: i + 1,
+					line:     pl,
+				})
+			}
+			seenLocal := map[string]bool{}
+			if fn.CFG != nil {
+				for _, blk := range fn.CFG.Blocks {
+					if blk == nil {
+						continue
+					}
+					for _, instr := range blk.Instrs {
+						sl := instr.Span().Start.Line
+						if sl > 0 {
+							if _, has := loc.blockLines[cfgLabelLLVM(blk.Name)]; !has {
+								loc.blockLines[cfgLabelLLVM(blk.Name)] = sl
+							}
+							if !seenLine[sl] {
+								seenLine[sl] = true
+								loc.stmtLines = append(loc.stmtLines, sl)
+							}
+						}
+						if info, ok := mir.ValueStmtInfo(instr); ok && info.Name != "" && info.Name != "_" && !strings.Contains(info.Name, "__mir") && !seenLocal[info.Name] {
+							seenLocal[info.Name] = true
+							vl := sl
+							if vl <= 0 {
+								vl = line
+							}
+							loc.vars = append(loc.vars, debugVarInfo{
+								name: info.Name,
+								typ:  baztypes.ToAST(info.Type),
+								line: vl,
+							})
+						}
+					}
+				}
+			}
+			sort.Ints(loc.stmtLines)
+			funcLocs[fn.Name] = loc
 		}
 	}
 
@@ -97,6 +160,10 @@ func attachLLVMDebugInfo(ir string, mp *mir.Program, defaultSourceFile string) s
 	mainFileID := allocID()
 	subTypeID := allocID()
 	emptyTupleID := allocID()
+	intTypeID := allocID()
+	floatTypeID := allocID()
+	boolTypeID := allocID()
+	ptrTypeID := allocID()
 
 	mainBase, mainDir := splitDebugPath(defaultSourceFile)
 	fileIDs := map[string]int{
@@ -116,12 +183,27 @@ func attachLLVMDebugInfo(ir string, mp *mir.Program, defaultSourceFile string) s
 		return id
 	}
 
+	debugTypeFor := func(t ast.Type) int {
+		switch normalizeLLVMType(t) {
+		case ast.TypeInt:
+			return intTypeID
+		case ast.TypeFloat:
+			return floatTypeID
+		case ast.TypeBool:
+			return boolTypeID
+		default:
+			return ptrTypeID
+		}
+	}
+
 	lines := strings.Split(ir, "\n")
 	var out strings.Builder
-	out.Grow(len(ir) + 4096)
+	out.Grow(len(ir) + 8192)
 
 	inDebugFunc := false
 	curLocID := -1
+	var curFuncLoc debugFuncLoc
+	curLineLocIDs := map[int]int{}
 
 	for idx, line := range lines {
 		if idx > 0 {
@@ -133,20 +215,47 @@ func attachLLVMDebugInfo(ir string, mp *mir.Program, defaultSourceFile string) s
 			if loc, ok := funcLocs[fnName]; ok {
 				fID := getFileID(loc.file)
 				spID := allocID()
-				locID := allocID()
+				entryLocID := allocID()
 				extraNodes = append(extraNodes, fmt.Sprintf(
 					"!%d = distinct !DISubprogram(name: \"%s\", scope: !%d, file: !%d, line: %d, type: !%d, scopeLine: %d, spFlags: DISPFlagDefinition, unit: !%d)",
 					spID, escapeLLVMMetaString(fnName), fID, fID, loc.line, subTypeID, loc.line, cuID,
 				))
 				extraNodes = append(extraNodes, fmt.Sprintf(
 					"!%d = !DILocation(line: %d, column: 1, scope: !%d)",
-					locID, loc.line, spID,
+					entryLocID, loc.line, spID,
 				))
+				curLineLocIDs = map[int]int{loc.line: entryLocID}
+				for _, sl := range loc.stmtLines {
+					if _, exists := curLineLocIDs[sl]; !exists {
+						lid := allocID()
+						curLineLocIDs[sl] = lid
+						extraNodes = append(extraNodes, fmt.Sprintf(
+							"!%d = !DILocation(line: %d, column: 1, scope: !%d)",
+							lid, sl, spID,
+						))
+					}
+				}
+				for _, v := range loc.vars {
+					vid := allocID()
+					tid := debugTypeFor(v.typ)
+					if v.argIndex > 0 {
+						extraNodes = append(extraNodes, fmt.Sprintf(
+							"!%d = !DILocalVariable(name: \"%s\", arg: %d, scope: !%d, file: !%d, line: %d, type: !%d)",
+							vid, escapeLLVMMetaString(v.name), v.argIndex, spID, fID, v.line, tid,
+						))
+					} else {
+						extraNodes = append(extraNodes, fmt.Sprintf(
+							"!%d = !DILocalVariable(name: \"%s\", scope: !%d, file: !%d, line: %d, type: !%d)",
+							vid, escapeLLVMMetaString(v.name), spID, fID, v.line, tid,
+						))
+					}
+				}
 				openIdx := strings.LastIndex(line, "{")
 				out.WriteString(strings.TrimRight(line[:openIdx], " "))
 				out.WriteString(fmt.Sprintf(" !dbg !%d {", spID))
 				inDebugFunc = true
-				curLocID = locID
+				curLocID = entryLocID
+				curFuncLoc = loc
 				continue
 			}
 			inDebugFunc = false
@@ -160,8 +269,20 @@ func attachLLVMDebugInfo(ir string, mp *mir.Program, defaultSourceFile string) s
 			out.WriteString(line)
 			continue
 		}
+		if inDebugFunc && strings.HasSuffix(trimmed, ":") && !strings.HasPrefix(trimmed, ";") {
+			lbl := strings.TrimSuffix(trimmed, ":")
+			if bl, ok := curFuncLoc.blockLines[lbl]; ok {
+				if lid, ok2 := curLineLocIDs[bl]; ok2 {
+					curLocID = lid
+				}
+			}
+			out.WriteString(line)
+			continue
+		}
 		if inDebugFunc && curLocID >= 0 && !strings.Contains(trimmed, "!dbg !") {
-			if strings.HasPrefix(trimmed, "call ") || strings.Contains(trimmed, " = call ") || strings.HasPrefix(trimmed, "ret ") {
+			if strings.HasPrefix(trimmed, "call ") || strings.Contains(trimmed, " = call ") ||
+				strings.HasPrefix(trimmed, "ret ") || strings.HasPrefix(trimmed, "store ") ||
+				strings.HasPrefix(trimmed, "br ") {
 				out.WriteString(line)
 				out.WriteString(fmt.Sprintf(", !dbg !%d", curLocID))
 				continue
@@ -179,6 +300,10 @@ func attachLLVMDebugInfo(ir string, mp *mir.Program, defaultSourceFile string) s
 	out.WriteString(fmt.Sprintf("!%d = !DIFile(filename: \"%s\", directory: \"%s\")\n", mainFileID, escapeLLVMMetaString(mainBase), escapeLLVMMetaString(mainDir)))
 	out.WriteString(fmt.Sprintf("!%d = !DISubroutineType(types: !%d)\n", subTypeID, emptyTupleID))
 	out.WriteString(fmt.Sprintf("!%d = !{}\n", emptyTupleID))
+	out.WriteString(fmt.Sprintf("!%d = !DIBasicType(name: \"int\", size: 64, encoding: DW_ATE_signed)\n", intTypeID))
+	out.WriteString(fmt.Sprintf("!%d = !DIBasicType(name: \"float\", size: 64, encoding: DW_ATE_float)\n", floatTypeID))
+	out.WriteString(fmt.Sprintf("!%d = !DIBasicType(name: \"bool\", size: 8, encoding: DW_ATE_boolean)\n", boolTypeID))
+	out.WriteString(fmt.Sprintf("!%d = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: null, size: 64)\n", ptrTypeID))
 	for _, node := range extraNodes {
 		out.WriteString(node)
 		out.WriteByte('\n')
