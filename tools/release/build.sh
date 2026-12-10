@@ -8,6 +8,7 @@ cd "$ROOT_DIR"
 declare -a targets=(
   "windows/amd64/.exe"
   "linux/amd64/"
+  "linux/arm64/"
   "darwin/amd64/"
   "darwin/arm64/"
 )
@@ -20,6 +21,7 @@ for t in "${targets[@]}"; do
   GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-buildid=" -o "$dir/bazic$ext" ./cmd/bazic
   GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-buildid=" -o "$dir/bazc$ext" ./cmd/bazc
   GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-buildid=" -o "$dir/bazlsp$ext" ./cmd/bazlsp
+  GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-buildid=" -o "$dir/axiom-pm$ext" ./cmd/axiom-pm
 
   rm -rf "$dir/std"
   cp -R ./std "$dir/std"

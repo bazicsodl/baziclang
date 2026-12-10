@@ -1,0 +1,60 @@
+name: bazic-release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install clang & libcurl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libcurl4-openssl-dev
+
+      - name: Verify All Tests Pass
+        env:
+          BAZIC_HOME: ${{ github.workspace }}
+        run: |
+          go run ./cmd/bazc pkg sync
+          go test ./...
+          go run ./cmd/bazc test ./conformance --backend go
+          go run ./cmd/bazc test ./conformance --backend llvm
+
+      - name: Cross-Compile All Platform Release Bundles
+        run: |
+          chmod +x ./tools/release/build.sh ./tools/release/package.sh
+          ./tools/release/build.sh dist/release
+          mkdir -p dist/archives
+          for d in dist/release/*; do
+            name=$(basename "$d")
+            tar -czf "dist/archives/bazic-${name}.tar.gz" -C dist/release "$name"
+          done
+          (cd dist/archives && sha256sum *.tar.gz > SHA256SUMS.txt)
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: bazic-release-archives
+          path: dist/archives
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/archives/*
+          generate_release_notes: true

@@ -10,6 +10,7 @@ Set-Location $root
 $targets = @(
     @{ Os = "windows"; Arch = "amd64"; Ext = ".exe" },
     @{ Os = "linux"; Arch = "amd64"; Ext = "" },
+    @{ Os = "linux"; Arch = "arm64"; Ext = "" },
     @{ Os = "darwin"; Arch = "amd64"; Ext = "" },
     @{ Os = "darwin"; Arch = "arm64"; Ext = "" }
 )
@@ -23,12 +24,15 @@ foreach ($t in $targets) {
     $bazic = Join-Path $dir ("bazic" + $t.Ext)
     $bazc = Join-Path $dir ("bazc" + $t.Ext)
     $bazlsp = Join-Path $dir ("bazlsp" + $t.Ext)
+    $axiom = Join-Path $dir ("axiom-pm" + $t.Ext)
     go build -trimpath -ldflags "-buildid=" -o $bazic .\cmd\bazic
     if ($LASTEXITCODE -ne 0) { throw "build failed: bazic ($($t.Os)/$($t.Arch))" }
     go build -trimpath -ldflags "-buildid=" -o $bazc .\cmd\bazc
     if ($LASTEXITCODE -ne 0) { throw "build failed: bazc ($($t.Os)/$($t.Arch))" }
     go build -trimpath -ldflags "-buildid=" -o $bazlsp .\cmd\bazlsp
     if ($LASTEXITCODE -ne 0) { throw "build failed: bazlsp ($($t.Os)/$($t.Arch))" }
+    go build -trimpath -ldflags "-buildid=" -o $axiom .\cmd\axiom-pm
+    if ($LASTEXITCODE -ne 0) { throw "build failed: axiom-pm ($($t.Os)/$($t.Arch))" }
 
     Copy-Item -Recurse -Force .\std (Join-Path $dir "std")
     Copy-Item -Recurse -Force .\runtime (Join-Path $dir "runtime")

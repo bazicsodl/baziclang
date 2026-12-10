@@ -74,6 +74,9 @@ jobs:
       - name: Bazic Source Tests
         run: go run ./cmd/bazc test ./examples/phase3
 
+      - name: Build All CLI Binaries
+        run: go build ./cmd/...
+
       - name: Conformance Suite
         run: go run ./cmd/bazc test ./conformance
 
