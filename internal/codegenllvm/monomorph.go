@@ -453,6 +453,9 @@ func (m *monoCtx) rewriteExpr(e ast.Expr, mapping map[string]ast.Type, env map[s
 		if name == "push" && len(argTypes) == 2 {
 			return &ast.CallExpr{Callee: name, Args: args}, argTypes[0]
 		}
+		if name == "array_fill" && len(argTypes) == 2 {
+			return &ast.CallExpr{Callee: name, Args: args}, baztypes.Array(argTypes[1])
+		}
 		if name == "has" && len(argTypes) == 2 {
 			return &ast.CallExpr{Callee: name, Args: args}, ast.TypeBool
 		}

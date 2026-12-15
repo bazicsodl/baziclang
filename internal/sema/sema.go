@@ -214,6 +214,12 @@ func New() *Checker {
 		[]ast.Type{ast.Type("Array[T]"), ast.Type("T")},
 		ast.Type("Array[T]"),
 	)
+	c.functions["array_fill"] = genericFuncSig(
+		[]string{"T"},
+		nil,
+		[]ast.Type{ast.TypeInt, ast.Type("T")},
+		ast.Type("Array[T]"),
+	)
 	return c
 }
 
@@ -2766,7 +2772,7 @@ func (c *Checker) isCapturedOuterLocal(name string) bool {
 }
 
 func isBuiltinFuncName(name string) bool {
-	if name == "push" {
+	if name == "push" || name == "array_fill" {
 		return true
 	}
 	for _, fn := range intrinsics.FunctionSpecs(nil) {

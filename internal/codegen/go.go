@@ -189,6 +189,7 @@ func (r goProgramRenderer) render() (string, error) {
 	}
 	if r.needMapKey {
 		b.WriteString("func __bazic_map_keys[K comparable, V any](m map[K]V) []K {\n\tout := make([]K, 0, len(m))\n\tfor k := range m {\n\t\tout = append(out, k)\n\t}\n\treturn out\n}\n\n")
+	b.WriteString("func __bazic_array_fill[T any](n int64, v T) []T {\n\tif n <= 0 {\n\t\treturn nil\n\t}\n\tout := make([]T, n)\n\tfor i := range out {\n\t\tout[i] = v\n\t}\n\treturn out\n}\n\n")
 	}
 	b.WriteString(typeDecls)
 	b.WriteString(globals)
@@ -734,6 +735,9 @@ func (p goCallExprPlan) render() (string, error) {
 	}
 	if p.funcName == "push" && len(parts) == 2 {
 		return fmt.Sprintf("append(%s, %s)", parts[0], parts[1]), nil
+	}
+	if p.funcName == "array_fill" && len(parts) == 2 {
+		return fmt.Sprintf("__bazic_array_fill(%s, %s)", parts[0], parts[1]), nil
 	}
 	if p.funcName == "has" && len(parts) == 2 {
 		return fmt.Sprintf("__bazic_map_has(%s, %s)", parts[0], parts[1]), nil

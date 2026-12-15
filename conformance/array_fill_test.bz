@@ -1,0 +1,20 @@
+import "std"
+
+fn test_array_fill_primitives_and_strings(): bool {
+    let bs = array_fill(100, true)
+    bs[0] = false
+    bs[99] = false
+    let ok_b = len(bs) == 100 && !bs[0] && bs[50] && !bs[99]
+
+    let nums = array_fill(10, 42)
+    nums[3] = 7
+    let ok_i = len(nums) == 10 && nums[0] == 42 && nums[3] == 7 && nums[9] == 42
+
+    let words = array_fill(5, "hi_" + str(9))
+    let ok_s = len(words) == 5 && words[0] == "hi_9" && words[4] == "hi_9"
+
+    let empty = array_fill(0, 1)
+    let ok_e = len(empty) == 0
+
+    return ok_b && ok_i && ok_s && ok_e
+}

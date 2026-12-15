@@ -188,6 +188,11 @@ func (ctx *typeContext) inferExprType(e Expr) (baztypes.Type, bool) {
 		if ex.Func == "push" && len(ex.Args) == 2 {
 			return ctx.inferExprType(ex.Args[0])
 		}
+		if ex.Func == "array_fill" && len(ex.Args) == 2 {
+			if elemType, ok := ctx.inferExprType(ex.Args[1]); ok {
+				return baztypes.MustParse(baztypes.Array(baztypes.ToAST(elemType))), true
+			}
+		}
 		if fn, ok := ctx.index.funcDecls[ex.Func]; ok && len(fn.TypeParams) > 0 {
 			return baztypes.Type{}, false
 		}

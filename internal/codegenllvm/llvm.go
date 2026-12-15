@@ -509,26 +509,27 @@ func (p llvmDeclPreludePlan) render() (string, error) {
 	b.WriteString("%Any = type { i64, ptr }\n")
 	b.WriteString("%BazicArray = type { ptr, i64, i64, ptr }\n")
 	b.WriteString("%BazicClosure = type { ptr, ptr }\n")
-	b.WriteString("declare ptr @__bazic_rc_alloc_raw(i64, i32)\n")
-	b.WriteString("declare void @__bazic_rc_retain(ptr)\n")
-	b.WriteString("declare void @__bazic_rc_release(ptr)\n")
-	b.WriteString("declare ptr @__bazic_closure_env_alloc(i64)\n")
-	b.WriteString("declare ptr @__bazic_arr_alloc(i64, i64)\n")
-	b.WriteString("declare ptr @__bazic_arr_alloc_managed(i64, i64, i32)\n")
-	b.WriteString("declare void @__bazic_arr_bounds_check(i64, i64)\n")
-	b.WriteString("declare void @__bazic_arr_grow(ptr, i64)\n")
-	b.WriteString("declare void @__bazic_arr_grow_managed(ptr, i64, i32)\n")
-	b.WriteString("declare ptr @__bazic_map_new(i64, i64)\n")
-	b.WriteString("declare ptr @__bazic_map_new_managed(i64, i64, i32)\n")
-	b.WriteString("declare i64 @__bazic_map_len(ptr)\n")
-	b.WriteString("declare i8 @__bazic_map_has(ptr, i64)\n")
-	b.WriteString("declare i8 @__bazic_map_get(ptr, i64, ptr)\n")
-	b.WriteString("declare void @__bazic_map_set(ptr, i64, ptr)\n")
-	b.WriteString("declare void @__bazic_map_delete(ptr, i64)\n")
-	b.WriteString("declare void @__bazic_map_keys(ptr, ptr, i64)\n")
-	b.WriteString("declare void @__bazic_slice_bounds_check(i64, i64, i64)\n")
-	b.WriteString("declare ptr @__bazic_str_slice(ptr, i64, i64)\n")
-	b.WriteString("declare void @__bazic_overflow_trap()\n")
+	b.WriteString("declare noalias ptr @__bazic_rc_alloc_raw(i64, i32) nounwind\n")
+	b.WriteString("declare void @__bazic_rc_retain(ptr) nounwind\n")
+	b.WriteString("declare void @__bazic_rc_release(ptr) nounwind\n")
+	b.WriteString("declare noalias ptr @__bazic_closure_env_alloc(i64) nounwind\n")
+	b.WriteString("declare noalias ptr @__bazic_arr_alloc(i64, i64) nounwind\n")
+	b.WriteString("declare noalias ptr @__bazic_arr_alloc_managed(i64, i64, i32) nounwind\n")
+	b.WriteString("declare void @__bazic_arr_bounds_check(i64, i64) cold nounwind\n")
+	b.WriteString("declare void @__bazic_arr_grow(ptr, i64) nounwind\n")
+	b.WriteString("declare void @__bazic_arr_grow_managed(ptr, i64, i32) nounwind\n")
+	b.WriteString("declare noalias ptr @__bazic_map_new(i64, i64) nounwind\n")
+	b.WriteString("declare noalias ptr @__bazic_map_new_managed(i64, i64, i32) nounwind\n")
+	b.WriteString("declare i64 @__bazic_map_len(ptr) readonly nounwind\n")
+	b.WriteString("declare i8 @__bazic_map_has(ptr, i64) readonly nounwind\n")
+	b.WriteString("declare i8 @__bazic_map_get(ptr, i64, ptr) nounwind\n")
+	b.WriteString("declare void @__bazic_map_set(ptr, i64, ptr) nounwind\n")
+	b.WriteString("declare void @__bazic_map_delete(ptr, i64) nounwind\n")
+	b.WriteString("declare void @__bazic_map_keys(ptr, ptr, i64) nounwind\n")
+	b.WriteString("declare void @__bazic_slice_bounds_check(i64, i64, i64) cold nounwind\n")
+	b.WriteString("declare ptr @__bazic_str_slice(ptr, i64, i64) nounwind\n")
+	b.WriteString("declare void @__bazic_overflow_trap() cold noreturn nounwind\n")
+	b.WriteString("declare void @llvm.memset.p0.i64(ptr nocapture writeonly, i8, i64, i1 immarg) nounwind\n")
 	b.WriteString("declare { i64, i1 } @llvm.sadd.with.overflow.i64(i64, i64)\n")
 	b.WriteString("declare { i64, i1 } @llvm.ssub.with.overflow.i64(i64, i64)\n")
 	b.WriteString("declare { i64, i1 } @llvm.smul.with.overflow.i64(i64, i64)\n\n")
@@ -2740,6 +2741,9 @@ func (p llvmCallEmitPlan) emit() (string, string, ast.Type, bool) {
 	if st.Func == "push" && len(st.Args) == 2 {
 		return emitArrayPushMIRLLVM(ctx, st.Args[0], st.Args[1], funcs)
 	}
+	if st.Func == "array_fill" && len(st.Args) == 2 {
+		return emitArrayFillExprMIRLLVM(ctx, st.Args[0], st.Args[1], funcs)
+	}
 	if st.Func == "__std_thread_spawn" && len(st.Args) == 1 {
 		code, val, t, ok := emitExprMIRLLVM(ctx, st.Args[0], funcs)
 		if !ok || !baztypes.IsFunc(t) {
@@ -3772,11 +3776,19 @@ func emitIndexPtrMIRLLVM(ctx *funcCtx, target mir.Expr, index mir.Expr, funcs ma
 	b.WriteString(idxCode)
 	dataPtr := ctx.ir.nextTmp()
 	lenVal := ctx.ir.nextTmp()
+	inBounds := ctx.ir.nextTmp()
+	oobLbl := ctx.ir.nextLabel("arr_oob")
+	okLbl := ctx.ir.nextLabel("arr_ok")
 	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 0\n", dataPtr, arrVal))
 	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 1\n", lenVal, arrVal))
+	b.WriteString(fmt.Sprintf("  %s = icmp ult i64 %s, %s\n", inBounds, idxVal, lenVal))
+	b.WriteString(fmt.Sprintf("  br i1 %s, label %%%s, label %%%s\n", inBounds, okLbl, oobLbl))
+	b.WriteString(fmt.Sprintf("%s:\n", oobLbl))
 	b.WriteString(fmt.Sprintf("  call void @__bazic_arr_bounds_check(i64 %s, i64 %s)\n", idxVal, lenVal))
+	b.WriteString("  unreachable\n")
+	b.WriteString(fmt.Sprintf("%s:\n", okLbl))
 	elemPtr := ctx.ir.nextTmp()
-	b.WriteString(fmt.Sprintf("  %s = getelementptr %s, ptr %s, i64 %s\n", elemPtr, elemABI.LLVMType, dataPtr, idxVal))
+	b.WriteString(fmt.Sprintf("  %s = getelementptr inbounds %s, ptr %s, i64 %s\n", elemPtr, elemABI.LLVMType, dataPtr, idxVal))
 	return b.String(), elemPtr, elemType, true
 }
 
@@ -4192,6 +4204,49 @@ func emitArrayPushMIRLLVM(ctx *funcCtx, arrExpr mir.Expr, valExpr mir.Expr, func
 		emitARCRetainValue(&b, ctx, elemType, coercedVal)
 	}
 	slot := ctx.entryAlloca(&b, "%BazicArray")
+	data0 := ctx.ir.nextTmp()
+	len0 := ctx.ir.nextTmp()
+	cap0 := ctx.ir.nextTmp()
+	own0 := ctx.ir.nextTmp()
+	hasCap := ctx.ir.nextTmp()
+	nonNull := ctx.ir.nextTmp()
+	samePtr := ctx.ir.nextTmp()
+	c1 := ctx.ir.nextTmp()
+	c2 := ctx.ir.nextTmp()
+	chkRcLbl := ctx.ir.nextLabel("push_rc")
+	fastLbl := ctx.ir.nextLabel("push_fast")
+	slowLbl := ctx.ir.nextLabel("push_slow")
+	storeLbl := ctx.ir.nextLabel("push_store")
+	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 0\n", data0, arrVal))
+	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 1\n", len0, arrVal))
+	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 2\n", cap0, arrVal))
+	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 3\n", own0, arrVal))
+	b.WriteString(fmt.Sprintf("  %s = icmp slt i64 %s, %s\n", hasCap, len0, cap0))
+	b.WriteString(fmt.Sprintf("  %s = icmp ne ptr %s, null\n", nonNull, own0))
+	b.WriteString(fmt.Sprintf("  %s = icmp eq ptr %s, %s\n", samePtr, data0, own0))
+	b.WriteString(fmt.Sprintf("  %s = and i1 %s, %s\n", c1, hasCap, nonNull))
+	b.WriteString(fmt.Sprintf("  %s = and i1 %s, %s\n", c2, c1, samePtr))
+	b.WriteString(fmt.Sprintf("  br i1 %s, label %%%s, label %%%s\n", c2, chkRcLbl, slowLbl))
+	b.WriteString(fmt.Sprintf("%s:\n", chkRcLbl))
+	magicPtr := ctx.ir.nextTmp()
+	magicVal := ctx.ir.nextTmp()
+	rcPtr := ctx.ir.nextTmp()
+	rcVal := ctx.ir.nextTmp()
+	magicOk := ctx.ir.nextTmp()
+	rcOne := ctx.ir.nextTmp()
+	canReuse := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = getelementptr inbounds i8, ptr %s, i64 -32\n", magicPtr, own0))
+	b.WriteString(fmt.Sprintf("  %s = load i64, ptr %s, align 8\n", magicVal, magicPtr))
+	b.WriteString(fmt.Sprintf("  %s = getelementptr inbounds i8, ptr %s, i64 -24\n", rcPtr, own0))
+	b.WriteString(fmt.Sprintf("  %s = load atomic i64, ptr %s acquire, align 8\n", rcVal, rcPtr))
+	b.WriteString(fmt.Sprintf("  %s = icmp eq i64 %s, %d\n", magicOk, magicVal, uint64(0x42415A4943415243)))
+	b.WriteString(fmt.Sprintf("  %s = icmp eq i64 %s, 1\n", rcOne, rcVal))
+	b.WriteString(fmt.Sprintf("  %s = and i1 %s, %s\n", canReuse, magicOk, rcOne))
+	b.WriteString(fmt.Sprintf("  br i1 %s, label %%%s, label %%%s\n", canReuse, fastLbl, slowLbl))
+	b.WriteString(fmt.Sprintf("%s:\n", fastLbl))
+	b.WriteString(fmt.Sprintf("  store i64 2, ptr %s, align 8\n", rcPtr))
+	b.WriteString(fmt.Sprintf("  br label %%%s\n", storeLbl))
+	b.WriteString(fmt.Sprintf("%s:\n", slowLbl))
 	b.WriteString(fmt.Sprintf("  store %%BazicArray %s, ptr %s\n", arrVal, slot))
 	sizeCode, sizeVal := emitLLVMTypeSizeOf(ctx, elemABI.LLVMType)
 	b.WriteString(sizeCode)
@@ -4201,20 +4256,120 @@ func emitArrayPushMIRLLVM(ctx *funcCtx, arrExpr mir.Expr, valExpr mir.Expr, func
 	} else {
 		b.WriteString(fmt.Sprintf("  call void @__bazic_arr_grow(ptr %s, i64 %s)\n", slot, sizeVal))
 	}
+	grownSlow := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = load %%BazicArray, ptr %s\n", grownSlow, slot))
+	b.WriteString(fmt.Sprintf("  br label %%%s\n", storeLbl))
+	b.WriteString(fmt.Sprintf("%s:\n", storeLbl))
 	grown := ctx.ir.nextTmp()
-	b.WriteString(fmt.Sprintf("  %s = load %%BazicArray, ptr %s\n", grown, slot))
+	b.WriteString(fmt.Sprintf("  %s = phi %%BazicArray [ %s, %%%s ], [ %s, %%%s ]\n", grown, arrVal, fastLbl, grownSlow, slowLbl))
 	dataPtr := ctx.ir.nextTmp()
 	curLen := ctx.ir.nextTmp()
 	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 0\n", dataPtr, grown))
 	b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicArray %s, 1\n", curLen, grown))
 	elemPtr := ctx.ir.nextTmp()
-	b.WriteString(fmt.Sprintf("  %s = getelementptr %s, ptr %s, i64 %s\n", elemPtr, elemABI.LLVMType, dataPtr, curLen))
+	b.WriteString(fmt.Sprintf("  %s = getelementptr inbounds %s, ptr %s, i64 %s\n", elemPtr, elemABI.LLVMType, dataPtr, curLen))
 	b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", elemABI.LLVMType, coercedVal, elemPtr))
 	newLen := ctx.ir.nextTmp()
-	b.WriteString(fmt.Sprintf("  %s = add i64 %s, 1\n", newLen, curLen))
+	b.WriteString(fmt.Sprintf("  %s = add nsw i64 %s, 1\n", newLen, curLen))
 	updated := ctx.ir.nextTmp()
 	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %s, 1\n", updated, grown, newLen))
 	return b.String(), updated, arrType, true
+}
+
+func emitArrayFillExprMIRLLVM(ctx *funcCtx, countExpr mir.Expr, valExpr mir.Expr, funcs map[string]llvmFuncSig) (string, string, ast.Type, bool) {
+	cntCode, cntVal, cntType, ok := emitExprMIRLLVM(ctx, countExpr, funcs)
+	if !ok || cntType != ast.TypeInt {
+		return "", "", ast.TypeInvalid, false
+	}
+	valCode, rawVal, rawType, ok := emitExprMIRLLVM(ctx, valExpr, funcs)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	elemType := normalizeLLVMType(rawType)
+	elemABI, ok := ctx.abi().valueABI(elemType)
+	if !ok {
+		return "", "", ast.TypeInvalid, false
+	}
+	arrType := normalizeLLVMType(baztypes.Array(elemType))
+
+	var b strings.Builder
+	b.WriteString(cntCode)
+	b.WriteString(valCode)
+
+	isPos := ctx.ir.nextTmp()
+	allocLbl := ctx.ir.nextLabel("afill_alloc")
+	emptyLbl := ctx.ir.nextLabel("afill_empty")
+	doneLbl := ctx.ir.nextLabel("afill_done")
+	b.WriteString(fmt.Sprintf("  %s = icmp sgt i64 %s, 0\n", isPos, cntVal))
+	b.WriteString(fmt.Sprintf("  br i1 %s, label %%%s, label %%%s\n", isPos, allocLbl, emptyLbl))
+
+	b.WriteString(fmt.Sprintf("%s:\n", emptyLbl))
+	if isOwnedFreshExpr(valExpr) && isARCManagedType(ctx, elemType) {
+		emitARCReleaseValue(&b, ctx, elemType, rawVal)
+	}
+	b.WriteString(fmt.Sprintf("  br label %%%s\n", doneLbl))
+
+	b.WriteString(fmt.Sprintf("%s:\n", allocLbl))
+	sizeCode, sizeVal := emitLLVMTypeSizeOf(ctx, elemABI.LLVMType)
+	b.WriteString(sizeCode)
+	ekind := arcElemKindLLVM(elemType)
+	dataPtr := ctx.ir.nextTmp()
+	if ekind != 0 {
+		b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_arr_alloc_managed(i64 %s, i64 %s, i32 %d)\n", dataPtr, sizeVal, cntVal, ekind))
+	} else {
+		b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_arr_alloc(i64 %s, i64 %s)\n", dataPtr, sizeVal, cntVal))
+	}
+	if elemType == ast.TypeBool {
+		b.WriteString(fmt.Sprintf("  call void @llvm.memset.p0.i64(ptr %s, i8 %s, i64 %s, i1 false)\n", dataPtr, rawVal, cntVal))
+		a0 := ctx.ir.nextTmp()
+		a1 := ctx.ir.nextTmp()
+		a2 := ctx.ir.nextTmp()
+		a3 := ctx.ir.nextTmp()
+		b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray zeroinitializer, ptr %s, 0\n", a0, dataPtr))
+		b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %s, 1\n", a1, a0, cntVal))
+		b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %s, 2\n", a2, a1, cntVal))
+		b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, ptr %s, 3\n", a3, a2, dataPtr))
+		b.WriteString(fmt.Sprintf("  br label %%%s\n", doneLbl))
+		b.WriteString(fmt.Sprintf("%s:\n", doneLbl))
+		res := ctx.ir.nextTmp()
+		b.WriteString(fmt.Sprintf("  %s = phi %%BazicArray [ zeroinitializer, %%%s ], [ %s, %%%s ]\n", res, emptyLbl, a3, allocLbl))
+		return b.String(), res, arrType, true
+	}
+
+	loopLbl := ctx.ir.nextLabel("afill_loop")
+	afterLoopLbl := ctx.ir.nextLabel("afill_after")
+	b.WriteString(fmt.Sprintf("  br label %%%s\n", loopLbl))
+	b.WriteString(fmt.Sprintf("%s:\n", loopLbl))
+	idx := ctx.ir.nextTmp()
+	nextIdx := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = phi i64 [ 0, %%%s ], [ %s, %%%s ]\n", idx, allocLbl, nextIdx, loopLbl))
+	if isARCManagedType(ctx, elemType) {
+		emitARCRetainValue(&b, ctx, elemType, rawVal)
+	}
+	ep := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = getelementptr inbounds %s, ptr %s, i64 %s\n", ep, elemABI.LLVMType, dataPtr, idx))
+	b.WriteString(fmt.Sprintf("  store %s %s, ptr %s\n", elemABI.LLVMType, rawVal, ep))
+	b.WriteString(fmt.Sprintf("  %s = add nsw i64 %s, 1\n", nextIdx, idx))
+	more := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = icmp slt i64 %s, %s\n", more, nextIdx, cntVal))
+	b.WriteString(fmt.Sprintf("  br i1 %s, label %%%s, label %%%s\n", more, loopLbl, afterLoopLbl))
+	b.WriteString(fmt.Sprintf("%s:\n", afterLoopLbl))
+	if isOwnedFreshExpr(valExpr) && isARCManagedType(ctx, elemType) {
+		emitARCReleaseValue(&b, ctx, elemType, rawVal)
+	}
+	a0 := ctx.ir.nextTmp()
+	a1 := ctx.ir.nextTmp()
+	a2 := ctx.ir.nextTmp()
+	a3 := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray zeroinitializer, ptr %s, 0\n", a0, dataPtr))
+	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %s, 1\n", a1, a0, cntVal))
+	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, i64 %s, 2\n", a2, a1, cntVal))
+	b.WriteString(fmt.Sprintf("  %s = insertvalue %%BazicArray %s, ptr %s, 3\n", a3, a2, dataPtr))
+	b.WriteString(fmt.Sprintf("  br label %%%s\n", doneLbl))
+	b.WriteString(fmt.Sprintf("%s:\n", doneLbl))
+	res := ctx.ir.nextTmp()
+	b.WriteString(fmt.Sprintf("  %s = phi %%BazicArray [ zeroinitializer, %%%s ], [ %s, %%%s ]\n", res, emptyLbl, a3, afterLoopLbl))
+	return b.String(), res, arrType, true
 }
 
 func emitGuardedMatchValueExprMIR(b *strings.Builder, ctx *funcCtx, arms []mir.MatchExprArm, funcs map[string]llvmFuncSig, mergeLabel string, resolved ast.Type, caseLabel string) ([]string, bool) {
