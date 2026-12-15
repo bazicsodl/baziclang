@@ -13,9 +13,10 @@ import (
 )
 
 type Options struct {
-	Debug         bool
-	SourceFile    string
-	CheckOverflow bool
+	Debug            bool
+	SourceFile       string
+	CheckOverflow    bool
+	KeepAllFunctions bool
 }
 
 func GenerateLLVMIRWithOptions(p *ast.Program, opts Options) (string, error) {
@@ -32,6 +33,9 @@ func GenerateLLVMIRWithOptions(p *ast.Program, opts Options) (string, error) {
 }
 
 func GenerateLLVMIRFromMIRWithOptions(mp *mir.Program, opts Options) (string, error) {
+	if !opts.KeepAllFunctions {
+		mp = mir.TreeShake(mp)
+	}
 	ir, err := generateLLVMIRFromMIR(mp, opts.CheckOverflow)
 	if err != nil {
 		return "", err

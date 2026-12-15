@@ -103,6 +103,9 @@ func compileProgramToLLVMWithOptions(entry string, opts codegenllvm.Options, all
 			opts.SourceFile = entry
 		}
 	}
+	if allowNoMain {
+		opts.KeepAllFunctions = true
+	}
 	return codegenllvm.GenerateLLVMIRWithOptions(merged, opts)
 }
 
@@ -274,7 +277,7 @@ func buildLLVM(opts BuildOptions) error {
 	if err := os.WriteFile(irFile, []byte(ir), 0644); err != nil {
 		return fmt.Errorf("write generated llvm: %w", err)
 	}
-	optFlag := "-O2"
+	optFlag := "-O3"
 	if opts.Debug {
 		optFlag = "-O0"
 	}
@@ -346,6 +349,14 @@ func buildLLVM(opts BuildOptions) error {
 		args = append(args, "-g")
 	}
 	args = append(args, "-w", "-o", opts.Out)
+	if runtime.GOOS == "darwin" {
+		args = append(args, "-Wl,-dead_strip")
+	} else {
+		args = append(args, "-Wl,--gc-sections")
+		if !opts.Debug {
+			args = append(args, "-s")
+		}
+	}
 	if runtimeInput == runtimeFile {
 		args = append(args, "-std=c11")
 		if sqliteEnabled {
@@ -379,7 +390,7 @@ func buildLLVM(opts BuildOptions) error {
 func compileOrReuseLLVMModuleObject(clangPath, irFile, ir, optFlag string, debug bool, extraFlags []string) string {
 	h := sha256.New()
 	h.Write([]byte(ir))
-	h.Write([]byte("|" + clangPath + "|" + optFlag + "|" + strconv.FormatBool(debug) + "|" + strings.Join(extraFlags, " ") + "|" + runtime.GOOS + "|" + runtime.GOARCH))
+	h.Write([]byte("|gcsec-v1|" + clangPath + "|" + optFlag + "|" + strconv.FormatBool(debug) + "|" + strings.Join(extraFlags, " ") + "|" + runtime.GOOS + "|" + runtime.GOARCH))
 	key := hex.EncodeToString(h.Sum(nil))[:24]
 	cacheDir := filepath.Join(os.TempDir(), "bazic-mod-cache")
 	if err := os.MkdirAll(cacheDir, 0755); err != nil {
@@ -390,7 +401,7 @@ func compileOrReuseLLVMModuleObject(clangPath, irFile, ir, optFlag string, debug
 		return objPath
 	}
 	tmpObj := filepath.Join(cacheDir, fmt.Sprintf("mod-%s-%d.tmp.o", key, os.Getpid()))
-	args := []string{"-c", optFlag}
+	args := []string{"-c", optFlag, "-ffunction-sections", "-fdata-sections"}
 	if debug {
 		args = append(args, "-g")
 	}
@@ -414,7 +425,7 @@ func compileOrReuseLLVMModuleObject(clangPath, irFile, ir, optFlag string, debug
 func computeLLVMExeCacheKey(clangPath, ir, runtimeInput, optFlag string, debug bool, extraFlags []string, sqliteEnabled bool) string {
 	h := sha256.New()
 	h.Write([]byte(ir))
-	h.Write([]byte("|" + clangPath + "|" + runtimeInput + "|" + optFlag + "|" + strconv.FormatBool(debug) + "|" + strings.Join(extraFlags, " ") + "|" + strconv.FormatBool(sqliteEnabled) + "|" + runtime.GOOS + "|" + runtime.GOARCH))
+	h.Write([]byte("|gcsec-v1|" + clangPath + "|" + runtimeInput + "|" + optFlag + "|" + strconv.FormatBool(debug) + "|" + strings.Join(extraFlags, " ") + "|" + strconv.FormatBool(sqliteEnabled) + "|" + runtime.GOOS + "|" + runtime.GOARCH))
 	return hex.EncodeToString(h.Sum(nil))[:24]
 }
 
@@ -444,7 +455,7 @@ func compileOrReuseRuntimeObject(clangPath, runtimeFile, optFlag string, debug b
 	}
 	h := sha256.New()
 	h.Write(src)
-	h.Write([]byte("|" + clangPath + "|" + optFlag + "|" + strconv.FormatBool(debug) + "|" + strings.Join(extraFlags, " ") + "|" + strconv.FormatBool(sqliteEnabled) + "|" + runtime.GOOS + "|" + runtime.GOARCH))
+	h.Write([]byte("|gcsec-v1|" + clangPath + "|" + optFlag + "|" + strconv.FormatBool(debug) + "|" + strings.Join(extraFlags, " ") + "|" + strconv.FormatBool(sqliteEnabled) + "|" + runtime.GOOS + "|" + runtime.GOARCH))
 	key := hex.EncodeToString(h.Sum(nil))[:24]
 	cacheDir := filepath.Join(os.TempDir(), "bazic-rt-cache")
 	if err := os.MkdirAll(cacheDir, 0755); err != nil {
@@ -455,7 +466,7 @@ func compileOrReuseRuntimeObject(clangPath, runtimeFile, optFlag string, debug b
 		return objPath
 	}
 	tmpObj := filepath.Join(cacheDir, fmt.Sprintf("rt-%s-%d.tmp.o", key, os.Getpid()))
-	args := []string{"-c", optFlag}
+	args := []string{"-c", optFlag, "-ffunction-sections", "-fdata-sections"}
 	if debug {
 		args = append(args, "-g")
 	}
