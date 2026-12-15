@@ -1,0 +1,164 @@
+/// Bazic Native Desktop GUI Flexbox Auto-Layout Engine (std/gui_layout.bz)
+/// Eliminates hand-calculated pixel coordinates for Win32/native desktop apps.
+
+struct GuiNode {
+    kind: string      // "vstack" | "hstack" | "item" | "spacer"
+    widget_id: int
+    fixed_w: int
+    fixed_h: int
+    flex: int
+    padding: int
+    gap: int
+    children: []GuiNode
+}
+
+fn gui_item(widget_id: int, fixed_w: int = 0, fixed_h: int = 0, flex: int = 0): GuiNode {
+    return GuiNode {
+        kind: "item",
+        widget_id: widget_id,
+        fixed_w: fixed_w,
+        fixed_h: fixed_h,
+        flex: flex,
+        padding: 0,
+        gap: 0,
+        children: []
+    }
+}
+
+fn gui_spacer(flex: int = 1): GuiNode {
+    return GuiNode {
+        kind: "spacer",
+        widget_id: 0,
+        fixed_w: 0,
+        fixed_h: 0,
+        flex: flex,
+        padding: 0,
+        gap: 0,
+        children: []
+    }
+}
+
+fn gui_vstack(children: []GuiNode, gap: int = 8, padding: int = 0, flex: int = 1, fixed_w: int = 0, fixed_h: int = 0): GuiNode {
+    return GuiNode {
+        kind: "vstack",
+        widget_id: 0,
+        fixed_w: fixed_w,
+        fixed_h: fixed_h,
+        flex: flex,
+        padding: padding,
+        gap: gap,
+        children: children
+    }
+}
+
+fn gui_hstack(children: []GuiNode, gap: int = 8, padding: int = 0, flex: int = 1, fixed_w: int = 0, fixed_h: int = 0): GuiNode {
+    return GuiNode {
+        kind: "hstack",
+        widget_id: 0,
+        fixed_w: fixed_w,
+        fixed_h: fixed_h,
+        flex: flex,
+        padding: padding,
+        gap: gap,
+        children: children
+    }
+}
+
+fn gui_layout_apply(node: GuiNode, x: int, y: int, w: int, h: int): int {
+    if node.kind == "spacer" {
+        return 0
+    }
+    if node.kind == "item" {
+        let rw = w
+        if node.fixed_w > 0 && node.fixed_w < rw {
+            rw = node.fixed_w
+        }
+        let rh = h
+        if node.fixed_h > 0 && node.fixed_h < rh {
+            rh = node.fixed_h
+        }
+        if node.widget_id > 0 {
+            let _ = gui_set_bounds(node.widget_id, x, y, rw, rh)
+            return 1
+        }
+        return 0
+    }
+
+    let n = len(node.children)
+    if n == 0 {
+        return 0
+    }
+    let ix = x + node.padding
+    let iy = y + node.padding
+    let iw = w - (node.padding * 2)
+    let ih = h - (node.padding * 2)
+    if iw < 1 { iw = 1 }
+    if ih < 1 { ih = 1 }
+    let total_gap = node.gap * (n - 1)
+    let placed = 0
+
+    if node.kind == "vstack" {
+        let fixed_sum = 0
+        let flex_sum = 0
+        for ch in node.children {
+            if ch.fixed_h > 0 {
+                fixed_sum = fixed_sum + ch.fixed_h
+            } else {
+                let f = ch.flex
+                if f <= 0 { f = 1 }
+                flex_sum = flex_sum + f
+            }
+        }
+        let rem = ih - fixed_sum - total_gap
+        if rem < 0 { rem = 0 }
+        let cy = iy
+        for ch in node.children {
+            let ch_h = ch.fixed_h
+            if ch_h <= 0 {
+                let f = ch.flex
+                if f <= 0 { f = 1 }
+                if flex_sum > 0 {
+                    ch_h = (rem * f) / flex_sum
+                } else {
+                    ch_h = 24
+                }
+            }
+            if ch_h < 1 { ch_h = 1 }
+            placed = placed + gui_layout_apply(ch, ix, cy, iw, ch_h)
+            cy = cy + ch_h + node.gap
+        }
+        return placed
+    }
+
+    // hstack
+    let fixed_sum = 0
+    let flex_sum = 0
+    for ch in node.children {
+        if ch.fixed_w > 0 {
+            fixed_sum = fixed_sum + ch.fixed_w
+        } else {
+            let f = ch.flex
+            if f <= 0 { f = 1 }
+            flex_sum = flex_sum + f
+        }
+    }
+    let rem = iw - fixed_sum - total_gap
+    if rem < 0 { rem = 0 }
+    let cx = ix
+    for ch in node.children {
+        let ch_w = ch.fixed_w
+        if ch_w <= 0 {
+            let f = ch.flex
+            if f <= 0 { f = 1 }
+            if flex_sum > 0 {
+                ch_w = (rem * f) / flex_sum
+            } else {
+                ch_w = 80
+            }
+        }
+        if ch_w < 1 { ch_w = 1 }
+        placed = placed + gui_layout_apply(ch, cx, iy, ch_w, ih)
+        cx = cx + ch_w + node.gap
+    }
+    return placed
+}

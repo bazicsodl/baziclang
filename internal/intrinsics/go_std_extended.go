@@ -803,6 +803,18 @@ func __std_gui_trigger_click(id int64) bool {
 }
 func __std_gui_poll_events() bool { return true }
 func __std_gui_run() bool { return true }
+func __std_gui_set_bounds(id, x, y, w, h int64) bool {
+	__std_gui_mu.Lock()
+	_, ok := __std_gui_widgets[id]
+	__std_gui_mu.Unlock()
+	return ok
+}
+func __std_gui_set_dark_mode(win int64, dark bool) bool {
+	__std_gui_mu.Lock()
+	_, ok := __std_gui_widgets[win]
+	__std_gui_mu.Unlock()
+	return ok
+}
 
 func __std_str_index_of(s, needle string) int64 {
 	return int64(strings.Index(s, needle))

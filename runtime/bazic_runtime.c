@@ -8649,6 +8649,7 @@ static LRESULT CALLBACK bazic_gui_canvas_proc(HWND hwnd, UINT msg, WPARAM wParam
 static void bazic_gui_ensure_init(void) {
 	if (g_gui_initialized) return;
 	g_gui_initialized = 1;
+	SetProcessDPIAware();
 	INITCOMMONCONTROLSEX icc;
 	icc.dwSize = sizeof(icc);
 	icc.dwICC = ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES;
@@ -9053,6 +9054,47 @@ bool __std_gui_run(void) {
 	return true;
 }
 
+bool __std_gui_set_bounds(int64_t id, int64_t x, int64_t y, int64_t w, int64_t h) {
+	BazicGuiSlot *s = bazic_gui_find(id);
+	if (!s || !s->hwnd) return false;
+	if (w < 1) w = 1;
+	if (h < 1) h = 1;
+	MoveWindow(s->hwnd, (int)x, (int)y, (int)w, (int)h, TRUE);
+	if (s->kind == 9 && (s->cw != (int)w || s->ch != (int)h)) {
+		s->cw = (int)w;
+		s->ch = (int)h;
+		if (s->mem_bmp) DeleteObject(s->mem_bmp);
+		if (s->mem_dc) DeleteDC(s->mem_dc);
+		HDC screen = GetDC(s->hwnd);
+		s->mem_dc = CreateCompatibleDC(screen);
+		s->mem_bmp = CreateCompatibleBitmap(screen, s->cw, s->ch);
+		SelectObject(s->mem_dc, s->mem_bmp);
+		ReleaseDC(s->hwnd, screen);
+		if (g_gui_font) SelectObject(s->mem_dc, g_gui_font);
+		RECT rc = { 0, 0, s->cw, s->ch };
+		HBRUSH br = CreateSolidBrush(RGB(15, 23, 42));
+		FillRect(s->mem_dc, &rc, br);
+		DeleteObject(br);
+	}
+	return true;
+}
+
+typedef HRESULT (WINAPI *BazicDwmSetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
+
+bool __std_gui_set_dark_mode(int64_t win_id, bool dark) {
+	BazicGuiSlot *s = bazic_gui_find(win_id);
+	if (!s || !s->hwnd) return false;
+	HMODULE dwm = LoadLibraryA("dwmapi.dll");
+	if (!dwm) return false;
+	BazicDwmSetAttrFn fn = (BazicDwmSetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
+	BOOL val = dark ? TRUE : FALSE;
+	if (fn) {
+		fn(s->hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &val, sizeof(val));
+	}
+	FreeLibrary(dwm);
+	return true;
+}
+
 #else
 
 /* POSIX / headless widget-tree fallback (extensible to GTK3/Cocoa) */
@@ -9145,6 +9187,8 @@ bool __std_gui_trigger_click(int64_t id) {
 }
 bool __std_gui_poll_events(void) { return true; }
 bool __std_gui_run(void) { return true; }
+bool __std_gui_set_bounds(int64_t id, int64_t x, int64_t y, int64_t w, int64_t h) { (void)x;(void)y;(void)w;(void)h; return id > 0 && id < BAZIC_GUI_MAX_WIDGETS && g_gui_slots[id] != NULL; }
+bool __std_gui_set_dark_mode(int64_t id, bool dark) { (void)dark; return id > 0 && id < BAZIC_GUI_MAX_WIDGETS && g_gui_slots[id] != NULL; }
 
 #endif
 

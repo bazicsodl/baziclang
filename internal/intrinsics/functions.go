@@ -196,6 +196,8 @@ func FunctionSpecs(typeAliases map[string]ast.Type) []FunctionSpec {
 		spec("__std_gui_trigger_click", ast.TypeBool, ast.TypeInt),
 		spec("__std_gui_poll_events", ast.TypeBool),
 		spec("__std_gui_run", ast.TypeBool),
+		spec("__std_gui_set_bounds", ast.TypeBool, ast.TypeInt, ast.TypeInt, ast.TypeInt, ast.TypeInt, ast.TypeInt),
+		spec("__std_gui_set_dark_mode", ast.TypeBool, ast.TypeInt, ast.TypeBool),
 		// String slicing & indexing helpers
 		spec("__std_str_index_of", ast.TypeInt, ast.TypeString, ast.TypeString),
 		spec("__std_str_slice", ast.TypeString, ast.TypeString, ast.TypeInt, ast.TypeInt),

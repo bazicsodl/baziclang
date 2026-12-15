@@ -1,35 +1,28 @@
 import "std"
 
 fn run_desktop_app(headless_verify: bool): bool {
-    let win = gui_window("Bazic Native Desktop Studio", 760, 520)
+    let win = gui_window("Bazic Native Desktop Studio", 780, 540)
     if win <= 0 {
         return false
     }
+    let _ = gui_set_dark_mode(win, true)
 
     let clicks = signal_new(0)
-    let title_lbl = gui_label(win, "Bazic Native Win32 Desktop GUI (Zero Browser / Zero Electron)", 20, 16, 700, 26)
-    let status_lbl = gui_label(win, "Clicks: 0", 20, 50, 320, 24)
-    let name_input = gui_input(win, "Enter task name...", 20, 84, 300, 28)
-    let active_cb = gui_checkbox(win, "Enable High-Performance Mode", 20, 122, 260, 24, true)
-    let prog = gui_progress(win, 20, 156, 300, 22)
+    let title_lbl = gui_label(win, "Bazic Native Win32 Desktop GUI (Flexbox Auto-Layout + Dark Mode)", 0, 0, 10, 10)
+    let status_lbl = gui_label(win, "Clicks: 0", 0, 0, 10, 10)
+    let name_input = gui_input(win, "Enter task name...", 0, 0, 10, 10)
+    let active_cb = gui_checkbox(win, "Enable High-Performance Mode", 0, 0, 10, 10, true)
+    let prog = gui_progress(win, 0, 0, 10, 10)
     let _ = gui_progress_set(prog, 25)
 
-    let list = gui_listbox(win, 20, 192, 300, 240)
+    let list = gui_listbox(win, 0, 0, 10, 10)
     let _ = gui_listbox_add(list, "Native LLVM -O2 Compiler")
     let _ = gui_listbox_add(list, "Deterministic ARC Runtime")
-    let _ = gui_listbox_add(list, "Native Win32 GUI Engine")
+    let _ = gui_listbox_add(list, "Flexbox Win32 GUI Engine")
 
-    // Double-buffered 2D vector canvas on the right half
-    let canvas = gui_canvas(win, 345, 50, 385, 382)
-    let _ = gui_canvas_clear(canvas, gui_rgb(15, 23, 42))
-    let _ = gui_canvas_rect(canvas, 20, 20, 345, 60, gui_rgb(30, 58, 138))
-    let _ = gui_canvas_text(canvas, 36, 40, "Bazic Native GDI 2D Canvas", gui_rgb(241, 245, 249))
-    let _ = gui_canvas_circle(canvas, 120, 210, 52, gui_rgb(59, 130, 246))
-    let _ = gui_canvas_circle(canvas, 240, 210, 52, gui_rgb(16, 185, 129))
-    let _ = gui_canvas_line(canvas, 40, 310, 340, 310, gui_rgb(245, 158, 11))
+    let canvas = gui_canvas(win, 0, 0, 385, 382)
 
-    // Native button wired directly to a Bazic closure!
-    let add_btn = gui_button(win, "Add Task & Increment", 20, 444, 185, 34, fn(): void {
+    let add_btn = gui_button(win, "Add Task & Increment", 0, 0, 10, 10, fn(): void {
         let next = signal_get(clicks) + 1
         signal_set(clicks, next)
         let _ = gui_set_text(status_lbl, "Clicks: " + str(next))
@@ -43,11 +36,42 @@ fn run_desktop_app(headless_verify: bool): bool {
         let _ = gui_canvas_rect(canvas, 20, 330, math_clamp_int(next * 60, 20, 340), 28, gui_rgb(59, 130, 246))
     })
 
-    let reset_btn = gui_button(win, "Reset", 215, 444, 105, 34, fn(): void {
+    let reset_btn = gui_button(win, "Reset", 0, 0, 10, 10, fn(): void {
         signal_set(clicks, 0)
         let _ = gui_set_text(status_lbl, "Clicks: 0")
         let _ = gui_progress_set(prog, 0)
     })
+
+    // Declarative Flexbox Auto-Layout — zero manual pixel math!
+    let left_col = gui_vstack([
+        gui_item(status_lbl, fixed_h: 24),
+        gui_item(name_input, fixed_h: 28),
+        gui_item(active_cb, fixed_h: 24),
+        gui_item(prog, fixed_h: 22),
+        gui_item(list, flex: 1),
+        gui_hstack([
+            gui_item(add_btn, flex: 2),
+            gui_item(reset_btn, flex: 1)
+        ], gap: 10, fixed_h: 34)
+    ], gap: 10, flex: 4)
+
+    let root_layout = gui_vstack([
+        gui_item(title_lbl, fixed_h: 28),
+        gui_hstack([
+            left_col,
+            gui_item(canvas, flex: 5)
+        ], gap: 16, flex: 1)
+    ], gap: 12, padding: 18)
+
+    let placed = gui_layout_apply(root_layout, 0, 0, 760, 495)
+
+    // Render crisp 2D graphics on the auto-sized GDI canvas
+    let _ = gui_canvas_clear(canvas, gui_rgb(15, 23, 42))
+    let _ = gui_canvas_rect(canvas, 20, 20, 345, 60, gui_rgb(30, 58, 138))
+    let _ = gui_canvas_text(canvas, 36, 40, "Bazic Native GDI 2D Canvas", gui_rgb(241, 245, 249))
+    let _ = gui_canvas_circle(canvas, 120, 210, 52, gui_rgb(59, 130, 246))
+    let _ = gui_canvas_circle(canvas, 240, 210, 52, gui_rgb(16, 185, 129))
+    let _ = gui_canvas_line(canvas, 40, 310, 340, 310, gui_rgb(245, 158, 11))
 
     if headless_verify {
         let _ = gui_set_text(name_input, "Build Native App")
@@ -62,7 +86,7 @@ fn run_desktop_app(headless_verify: bool): bool {
         let ok_reset = signal_get(clicks) == 0 && gui_get_text(status_lbl) == "Clicks: 0"
         let _ = gui_set_title(win, "Verified OK")
         let _ = gui_close(win)
-        return title_lbl > 0 && ok_clicks && ok_status && ok_cleared && ok_cb && ok_sel && ok_reset
+        return placed == 9 && title_lbl > 0 && ok_clicks && ok_status && ok_cleared && ok_cb && ok_sel && ok_reset
     }
 
     let _ = gui_show(win)
@@ -72,7 +96,7 @@ fn run_desktop_app(headless_verify: bool): bool {
 
 fn main(): void {
     let args = os_args()
-    if contains(args, "--verify") {
+    if args.contains("--verify") {
         if run_desktop_app(true) {
             println("NATIVE_DESKTOP_OK")
         } else {

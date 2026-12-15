@@ -120,3 +120,11 @@ fn gui_poll_events(): bool {
 fn gui_run(): bool {
     return __std_gui_run()
 }
+
+fn gui_set_bounds(widget: int, x: int, y: int, w: int, h: int): bool {
+    return __std_gui_set_bounds(widget, x, y, w, h)
+}
+
+fn gui_set_dark_mode(win: int, dark: bool): bool {
+    return __std_gui_set_dark_mode(win, dark)
+}
