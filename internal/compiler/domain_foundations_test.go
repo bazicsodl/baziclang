@@ -154,7 +154,7 @@ int main(void) {
 	}
 	linkArgs := []string{"-O2", "-I" + tmpDir, "-o", hostExe, hostFile, libPath}
 	if runtime.GOOS == "windows" {
-		linkArgs = append(linkArgs, "-lwinhttp", "-lws2_32", "-lbcrypt")
+		linkArgs = append(linkArgs, "-lwinhttp", "-lws2_32", "-lbcrypt", "-luser32", "-lgdi32", "-lcomctl32")
 	} else {
 		linkArgs = append(linkArgs, "-lcurl", "-lpthread")
 	}
