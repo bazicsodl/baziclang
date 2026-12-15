@@ -811,6 +811,7 @@ func generateLLVMIRFromMIR(mp *mir.Program, checkOverflow bool) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	functions, _ = optimizeLLVMARC(functions)
 	return prelude + functions, nil
 }
 
