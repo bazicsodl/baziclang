@@ -44,6 +44,7 @@ func FunctionSpecs(typeAliases map[string]ast.Type) []FunctionSpec {
 		spec("__std_sb_len", ast.TypeInt, ast.TypeString),
 		spec("__std_sb_clear", ast.TypeString, ast.TypeString),
 		spec("__std_strcat3", ast.TypeString, ast.TypeString, ast.TypeString, ast.TypeString),
+		spec("__std_strcat3_int", ast.TypeString, ast.TypeString, ast.TypeInt, ast.TypeString),
 		spec("__std_json_escape", ast.TypeString, ast.TypeString),
 		spec("__std_json_pretty", ast.Type("Result[string,Error]"), ast.TypeString),
 		spec("__std_json_validate", ast.TypeBool, ast.TypeString),

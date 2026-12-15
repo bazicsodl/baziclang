@@ -49,7 +49,7 @@ func Lower(p *hir.Program) (*Program, error) {
 		materializeValueOps(index, fn)
 		simplifyFunc(index, fn, globalConsts)
 		simplifyControlFlow(index, fn)
-		optimizeStringConcatValuePairs(fn)
+		optimizeStringConcatValuePairs(index, fn)
 		optimizeStringAccumulation(index, fn)
 		pruneSyntheticTemps(fn)
 		cfg, err := lowerCFG(fn.Body)

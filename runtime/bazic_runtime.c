@@ -451,6 +451,49 @@ char *__std_strcat3(char *a, char *b, char *c) {
 	return out;
 }
 
+char *__std_strcat3_int_lens(const char *a, int64_t alen_i, int64_t v, const char *c, int64_t clen_i) {
+	const char *as = a ? a : "";
+	const char *cs = c ? c : "";
+	size_t alen = alen_i > 0 ? (size_t)alen_i : 0;
+	size_t clen = clen_i > 0 ? (size_t)clen_i : 0;
+	char tmp[32];
+	char *end = tmp + sizeof(tmp);
+	char *p = end;
+	bool neg = v < 0;
+	uint64_t uv = neg ? (0ULL - (uint64_t)v) : (uint64_t)v;
+	while (uv >= 100) {
+		uint64_t q = uv / 100;
+		uint64_t r = (uv - q * 100) * 2;
+		uv = q;
+		*--p = bazic_digit_pairs[r + 1];
+		*--p = bazic_digit_pairs[r];
+	}
+	if (uv >= 10) {
+		uint64_t r = uv * 2;
+		*--p = bazic_digit_pairs[r + 1];
+		*--p = bazic_digit_pairs[r];
+	} else {
+		*--p = (char)('0' + uv);
+	}
+	if (neg) {
+		*--p = '-';
+	}
+	size_t vlen = (size_t)(end - p);
+	size_t total = alen + vlen + clen;
+	char *out = (char *)__bazic_rc_alloc_raw((int64_t)(total + 1), BAZIC_ARC_STRING);
+	if (alen > 0) memcpy(out, as, alen);
+	memcpy(out + alen, p, vlen);
+	if (clen > 0) memcpy(out + alen + vlen, cs, clen);
+	out[total] = '\0';
+	return out;
+}
+
+char *__std_strcat3_int(char *a, int64_t v, char *c) {
+	const char *as = a ? a : "";
+	const char *cs = c ? c : "";
+	return __std_strcat3_int_lens(as, (int64_t)strlen(as), v, cs, (int64_t)strlen(cs));
+}
+
 static size_t bazic_base64url_encoded_len(size_t len);
 static void bazic_base64url_encode_into(const uint8_t *data, size_t len, char *out);
 static char *bazic_base64url_encode_bytes(const uint8_t *data, size_t len);
@@ -2457,6 +2500,8 @@ static bool json_validate(const char *s, size_t *i) {
 	}
 	return json_parse_value(s, i);
 }
+
+#ifndef BAZIC_RT_CORE_ONLY
 
 Result_string_Error __std_http_get(char *url) {
 	return __std_http_get_opts(url, 5000, 15000, "", "Bazic/1.0", false, "");
@@ -5643,6 +5688,8 @@ Result_bool_Error __std_session_delete(char *path, char *token_hash) {
 	return ok_bool(true);
 }
 
+#endif /* !BAZIC_RT_CORE_ONLY (HTTP/DB/Session/Crypto) */
+
 static char *bazic_kv_get(const char *kv, const char *key, char sep) {
 	if (!kv || !key || key[0] == '\0') {
 		return bazic_strdup("");
@@ -6275,6 +6322,7 @@ typedef struct {
 	uint8_t *states; /* 0 = empty, 1 = occupied, 2 = tombstone */
 	uint64_t *hashes;
 	uint64_t *keys;
+	uint32_t *key_lens;
 	uint8_t *vals;
 	BazicMapStrChunk *key_chunks;
 	int64_t last_idx;
@@ -6316,15 +6364,29 @@ static uint64_t bazic_splitmix64(uint64_t x) {
 }
 
 static uint64_t bazic_str_hash_len(const char *cs, size_t *out_len) {
-	const unsigned char *s = (const unsigned char *)(cs ? cs : "");
-	const unsigned char *start = s;
-	uint64_t h = 14695981039346656037ULL;
-	while (*s) {
-		h ^= (uint64_t)(*s++);
-		h *= 1099511628211ULL;
-	}
+	const char *s = cs ? cs : "";
+	size_t n = strlen(s);
 	if (out_len) {
-		*out_len = (size_t)(s - start);
+		*out_len = n;
+	}
+	uint64_t h = 0x9e3779b97f4a7c15ULL ^ (uint64_t)n;
+	const uint8_t *p = (const uint8_t *)s;
+	size_t rem = n;
+	while (rem >= 8) {
+		uint64_t w;
+		memcpy(&w, p, 8);
+		h ^= w;
+		h *= 0xbf58476d1ce4e5b9ULL;
+		h ^= h >> 31;
+		p += 8;
+		rem -= 8;
+	}
+	if (rem > 0) {
+		uint64_t tail = 0;
+		memcpy(&tail, p, rem);
+		h ^= tail;
+		h *= 0x94d049bb133111ebULL;
+		h ^= h >> 29;
 	}
 	return h;
 }
@@ -6369,8 +6431,9 @@ static void bazic_map_rehash(BazicMap *m, int64_t new_cap) {
 	uint8_t *new_states = (uint8_t *)calloc((size_t)new_cap, sizeof(uint8_t));
 	uint64_t *new_hashes = (uint64_t *)malloc((size_t)new_cap * sizeof(uint64_t));
 	uint64_t *new_keys = (uint64_t *)malloc((size_t)new_cap * sizeof(uint64_t));
+	uint32_t *new_key_lens = (uint32_t *)malloc((size_t)new_cap * sizeof(uint32_t));
 	uint8_t *new_vals = (uint8_t *)malloc((size_t)new_cap * val_sz);
-	if (!new_states || !new_hashes || !new_keys || !new_vals) {
+	if (!new_states || !new_hashes || !new_keys || !new_key_lens || !new_vals) {
 		fprintf(stderr, "bazic runtime error: map out of memory\n");
 		exit(1);
 	}
@@ -6387,15 +6450,18 @@ static void bazic_map_rehash(BazicMap *m, int64_t new_cap) {
 		new_states[idx] = 1;
 		new_hashes[idx] = h;
 		new_keys[idx] = m->keys[i];
+		new_key_lens[idx] = m->key_lens[i];
 		memcpy(new_vals + idx * val_sz, m->vals + (size_t)i * val_sz, val_sz);
 	}
 	free(m->states);
 	free(m->hashes);
 	free(m->keys);
+	free(m->key_lens);
 	free(m->vals);
 	m->states = new_states;
 	m->hashes = new_hashes;
 	m->keys = new_keys;
+	m->key_lens = new_key_lens;
 	m->vals = new_vals;
 	m->cap = new_cap;
 	m->used = m->len;
@@ -6424,10 +6490,12 @@ static void bazic_map_drop(void *mp) {
 	free(m->states);
 	free(m->hashes);
 	free(m->keys);
+	free(m->key_lens);
 	free(m->vals);
 	m->states = NULL;
 	m->hashes = NULL;
 	m->keys = NULL;
+	m->key_lens = NULL;
 	m->vals = NULL;
 	m->cap = 0;
 	m->len = 0;
@@ -6460,6 +6528,24 @@ int8_t __bazic_map_has(void *mp, uint64_t key_bits) {
 		return 0;
 	}
 	uint64_t mask = (uint64_t)(m->cap - 1);
+	if (m->key_kind == BAZIC_MAP_KEY_STRING) {
+		const char *ks = (const char *)(uintptr_t)key_bits;
+		if (!ks) ks = "";
+		size_t klen = 0;
+		uint64_t h = bazic_str_hash_len(ks, &klen);
+		uint64_t idx = h & mask;
+		for (int64_t step = 0; step < m->cap; step++) {
+			uint8_t st = m->states[idx];
+			if (st == 0) return 0;
+			if (st == 1 && m->hashes[idx] == h && m->key_lens[idx] == (uint32_t)klen &&
+				memcmp((const void *)(uintptr_t)m->keys[idx], ks, klen) == 0) {
+				m->last_idx = (int64_t)idx;
+				return 1;
+			}
+			idx = (idx + 1) & mask;
+		}
+		return 0;
+	}
 	uint64_t h = bazic_map_hash_key(m->key_kind, key_bits);
 	uint64_t idx = h & mask;
 	for (int64_t step = 0; step < m->cap; step++) {
@@ -6487,6 +6573,25 @@ int8_t __bazic_map_get(void *mp, uint64_t key_bits, void *out_val) {
 		return 1;
 	}
 	uint64_t mask = (uint64_t)(m->cap - 1);
+	if (m->key_kind == BAZIC_MAP_KEY_STRING) {
+		const char *ks = (const char *)(uintptr_t)key_bits;
+		if (!ks) ks = "";
+		size_t klen = 0;
+		uint64_t h = bazic_str_hash_len(ks, &klen);
+		uint64_t idx = h & mask;
+		for (int64_t step = 0; step < m->cap; step++) {
+			uint8_t st = m->states[idx];
+			if (st == 0) return 0;
+			if (st == 1 && m->hashes[idx] == h && m->key_lens[idx] == (uint32_t)klen &&
+				memcmp((const void *)(uintptr_t)m->keys[idx], ks, klen) == 0) {
+				m->last_idx = (int64_t)idx;
+				memcpy(out_val, m->vals + (size_t)idx * (size_t)m->val_size, (size_t)m->val_size);
+				return 1;
+			}
+			idx = (idx + 1) & mask;
+		}
+		return 0;
+	}
 	uint64_t h = bazic_map_hash_key(m->key_kind, key_bits);
 	uint64_t idx = h & mask;
 	for (int64_t step = 0; step < m->cap; step++) {
@@ -6516,9 +6621,15 @@ void __bazic_map_set(void *mp, uint64_t key_bits, const void *val_ptr) {
 	}
 	uint64_t mask = (uint64_t)(m->cap - 1);
 	size_t key_len = 0;
-	uint64_t h = (m->key_kind == BAZIC_MAP_KEY_STRING)
-		? bazic_str_hash_len((const char *)(uintptr_t)key_bits, &key_len)
-		: bazic_map_hash_key(m->key_kind, key_bits);
+	const char *ks_str = NULL;
+	uint64_t h;
+	if (m->key_kind == BAZIC_MAP_KEY_STRING) {
+		ks_str = (const char *)(uintptr_t)key_bits;
+		if (!ks_str) ks_str = "";
+		h = bazic_str_hash_len(ks_str, &key_len);
+	} else {
+		h = bazic_map_hash_key(m->key_kind, key_bits);
+	}
 	uint64_t idx = h & mask;
 	int64_t first_tomb = -1;
 	for (int64_t step = 0; step < m->cap; step++) {
@@ -6531,23 +6642,29 @@ void __bazic_map_set(void *mp, uint64_t key_bits, const void *val_ptr) {
 			m->states[dst] = 1;
 			m->hashes[dst] = h;
 			if (m->key_kind == BAZIC_MAP_KEY_STRING) {
-				const char *ks = (const char *)(uintptr_t)key_bits;
-				char *dup = bazic_map_arena_dup(m, ks ? ks : "", key_len);
+				char *dup = bazic_map_arena_dup(m, ks_str, key_len);
 				m->keys[dst] = (uint64_t)(uintptr_t)dup;
+				m->key_lens[dst] = (uint32_t)key_len;
 			} else {
 				m->keys[dst] = key_bits;
+				m->key_lens[dst] = 0;
 			}
 			memcpy(m->vals + (size_t)dst * (size_t)m->val_size, val_ptr, (size_t)m->val_size);
 			m->len++;
 			return;
 		}
-		if (st == 1 && m->hashes[idx] == h && bazic_map_keys_equal(m->key_kind, m->keys[idx], key_bits)) {
-			uint8_t *dst_val = m->vals + (size_t)idx * (size_t)m->val_size;
-			if (m->val_elem_kind != BAZIC_ELEM_NONE) {
-				bazic_elem_release(m->val_elem_kind, dst_val);
+		if (st == 1 && m->hashes[idx] == h) {
+			bool eq = (m->key_kind == BAZIC_MAP_KEY_STRING)
+				? (m->key_lens[idx] == (uint32_t)key_len && memcmp((const void *)(uintptr_t)m->keys[idx], ks_str, key_len) == 0)
+				: bazic_map_keys_equal(m->key_kind, m->keys[idx], key_bits);
+			if (eq) {
+				uint8_t *dst_val = m->vals + (size_t)idx * (size_t)m->val_size;
+				if (m->val_elem_kind != BAZIC_ELEM_NONE) {
+					bazic_elem_release(m->val_elem_kind, dst_val);
+				}
+				memcpy(dst_val, val_ptr, (size_t)m->val_size);
+				return;
 			}
-			memcpy(dst_val, val_ptr, (size_t)m->val_size);
-			return;
 		}
 		if (st == 2 && first_tomb < 0) {
 			first_tomb = (int64_t)idx;
@@ -7107,6 +7224,7 @@ char *__std_executor_stats(void) {
 }
 
 /* ---- 2. Raw TCP & UDP Networking ---- */
+#ifndef BAZIC_RT_CORE_ONLY
 
 #ifdef _WIN32
 typedef SOCKET bazic_sock_t;
@@ -9805,6 +9923,7 @@ char *__std_gui_open_file_dialog(int64_t win, char *title, char *filter) { (void
 char *__std_gui_save_file_dialog(int64_t win, char *title, char *filter) { (void)win;(void)title;(void)filter; return bazic_arc_strdup(""); }
 
 #endif
+#endif /* !BAZIC_RT_CORE_ONLY (Net/Proc/Regex/Gzip/WS/GUI) */
 
 int64_t __std_str_index_of(char *s, char *needle) {
 	if (!s || !needle) return -1;
@@ -9825,6 +9944,7 @@ char *__std_str_slice(char *s, int64_t start, int64_t length) {
 }
 
 /* ===== Native PostgreSQL Wire-Protocol v3.0 Client (zero external drivers) ===== */
+#ifndef BAZIC_RT_CORE_ONLY
 
 #define BAZIC_PG_MAX_CONNS 256
 static bazic_socket_t g_pg_conns[BAZIC_PG_MAX_CONNS];
@@ -10109,3 +10229,4 @@ void __std_pg_close(int64_t id) {
 		bazic_sock_close_raw(sock);
 	}
 }
+#endif /* !BAZIC_RT_CORE_ONLY (PostgreSQL) */

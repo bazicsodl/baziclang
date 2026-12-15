@@ -517,6 +517,7 @@ func (p llvmDeclPreludePlan) render() (string, error) {
 	b.WriteString("declare noalias ptr @__bazic_arr_alloc_uninit(i64, i64) nounwind\n")
 	b.WriteString("declare noalias ptr @__bazic_arr_alloc_managed(i64, i64, i32) nounwind\n")
 	b.WriteString("declare noalias ptr @__bazic_int_to_str(i64) nounwind\n")
+	b.WriteString("declare noalias ptr @__std_strcat3_int_lens(ptr, i64, i64, ptr, i64) nounwind\n")
 	b.WriteString("declare void @__bazic_arr_bounds_check(i64, i64) cold nounwind\n")
 	b.WriteString("declare void @__bazic_arr_grow(ptr, i64) nounwind\n")
 	b.WriteString("declare void @__bazic_arr_grow_managed(ptr, i64, i32) nounwind\n")
@@ -2733,6 +2734,25 @@ func (p llvmCallEmitPlan) emit() (string, string, ast.Type, bool) {
 	}
 	if st.Func == "array_fill" && len(st.Args) == 2 {
 		return emitArrayFillExprMIRLLVM(ctx, st.Args[0], st.Args[1], funcs)
+	}
+	if st.Func == "__std_strcat3_int" && len(st.Args) == 3 {
+		if preLit, ok0 := st.Args[0].(*mir.StringExpr); ok0 {
+			if sufLit, ok2 := st.Args[2].(*mir.StringExpr); ok2 {
+				preCode, preVal, okP := stringPtr(ctx, preLit.Value)
+				intCode, intVal, _, okI := emitExprMIRLLVM(ctx, st.Args[1], funcs)
+				sufCode, sufVal, okS := stringPtr(ctx, sufLit.Value)
+				if okP && okI && okS {
+					res := ctx.ir.nextTmp()
+					var b strings.Builder
+					b.WriteString(preCode)
+					b.WriteString(intCode)
+					b.WriteString(sufCode)
+					b.WriteString(fmt.Sprintf("  %s = call ptr @__std_strcat3_int_lens(ptr %s, i64 %d, i64 %s, ptr %s, i64 %d)\n",
+						res, preVal, len(preLit.Value), intVal, sufVal, len(sufLit.Value)))
+					return b.String(), res, ast.TypeString, true
+				}
+			}
+		}
 	}
 	if st.Func == "__std_thread_spawn" && len(st.Args) == 1 {
 		code, val, t, ok := emitExprMIRLLVM(ctx, st.Args[0], funcs)

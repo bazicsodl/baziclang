@@ -2,11 +2,13 @@ package mir
 
 import "baziclang/internal/ast"
 
-func optimizeStringConcatValuePairs(fn *FuncDecl) {
+func optimizeStringConcatValuePairs(index *typeIndex, fn *FuncDecl) {
 	if fn == nil || fn.Body == nil {
 		return
 	}
 	rewriteStringConcatValuePairsInBlock(fn.Body)
+	ctx := newFuncTypeContext(index, fn)
+	fuseStrcatIntInBlock(ctx, fn.Body)
 }
 
 func rewriteStringConcatValuePairsInBlock(b *Block) {
@@ -22,6 +24,53 @@ func rewriteStringConcatValuePairsInBlock(b *Block) {
 			continue
 		}
 		b.Stmts[i+1] = rewrite
+	}
+}
+
+func fuseStrcatIntInBlock(ctx *typeContext, b *Block) {
+	if b == nil {
+		return
+	}
+	for _, stmt := range b.Stmts {
+		WalkStmtChildBlocks(stmt, func(child *Block) {
+			fuseStrcatIntInBlock(ctx, child)
+		})
+	}
+	// Fuse `tmp = str(int_val)` followed by `__std_strcat3(pre, tmp, suf)` into `__std_strcat3_int(pre, int_val, suf)`
+	strIntDefs := map[string]Expr{}
+	for i := 0; i < len(b.Stmts); i++ {
+		if cs, ok := b.Stmts[i].(*CallStmt); ok {
+			if cs.Func == "str" && len(cs.Args) == 1 && ctx != nil {
+				if argTy, okTy := ctx.inferExprType(cs.Args[0]); okTy && argTy.String() == string(ast.TypeInt) {
+					strIntDefs[cs.Name] = cs.Args[0]
+				}
+				continue
+			}
+			if cs.Func == "__std_strcat3" && len(cs.Args) == 3 {
+				if id, okId := cs.Args[1].(*IdentExpr); okId {
+					if intArg, found := strIntDefs[id.Name]; found {
+						b.Stmts[i] = &CallStmt{
+							NodeInfo: cs.NodeInfo,
+							Name:     cs.Name,
+							Type:     cs.Type,
+							Func:     "__std_strcat3_int",
+							Args:     []Expr{cs.Args[0], intArg, cs.Args[2]},
+							IsConst:  cs.IsConst,
+						}
+					}
+				}
+			}
+		}
+		// Invalidate cached int expr if reassigned before use
+		if as, ok := b.Stmts[i].(*AssignStmt); ok {
+			if tgt, okT := as.Target.(*IdentExpr); okT {
+				for k, v := range strIntDefs {
+					if exprUsesName(v, tgt.Name) || k == tgt.Name {
+						delete(strIntDefs, k)
+					}
+				}
+			}
+		}
 	}
 }
 

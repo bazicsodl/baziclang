@@ -250,20 +250,15 @@ func buildLLVM(opts BuildOptions) error {
 	if err != nil {
 		return err
 	}
-	if _, ok := clangProbeCache.Load("ver:" + clangPath); !ok {
-		if err := ensureClangVersion(clangPath); err != nil {
-			return err
-		}
-		clangProbeCache.Store("ver:"+clangPath, true)
-	}
 	var triple string
 	if isWasm32 {
 		triple = "wasm32-unknown-unknown"
-	} else if cached, ok := clangProbeCache.Load("triple:" + clangPath); ok {
-		triple, _ = cached.(string)
-	} else if t, err := clangTargetTriple(clangPath); err == nil && t != "" {
-		triple = t
-		clangProbeCache.Store("triple:"+clangPath, t)
+	} else {
+		var err error
+		triple, err = probeClangToolchain(clangPath)
+		if err != nil {
+			return err
+		}
 	}
 	if triple != "" {
 		ir = injectTargetTriple(ir, triple)
@@ -300,20 +295,13 @@ func buildLLVM(opts BuildOptions) error {
 		}
 		return nil
 	}
-	if runtime.GOOS == "windows" {
-		if _, ok := clangProbeCache.Load("hdr:" + clangPath); !ok {
-			if err := ensureClangStdHeaders(clangPath); err != nil {
-				return err
-			}
-			clangProbeCache.Store("hdr:"+clangPath, true)
-		}
-	}
 	runtimeFile, err := resolveRuntimeFile(opts.Input)
 	if err != nil {
 		return err
 	}
 	sqliteEnabled := strings.TrimSpace(os.Getenv("BAZIC_SQLITE")) != ""
-	runtimeInput := compileOrReuseRuntimeObject(clangPath, runtimeFile, optFlag, opts.Debug, extraFlags, sqliteEnabled)
+	coreOnly := !isStaticLib && !isSharedLib && !sqliteEnabled && !irNeedsFullRuntime(ir)
+	runtimeInput := compileOrReuseRuntimeObject(clangPath, runtimeFile, optFlag, opts.Debug, extraFlags, sqliteEnabled, coreOnly)
 
 	nativeInputs, err := prepareNativeBuildInputs(opts.Input, clangPath, optFlag, opts.Debug, isSharedLib)
 	if err != nil {
@@ -327,13 +315,13 @@ func buildLLVM(opts BuildOptions) error {
 		return buildLLVMSharedLib(opts, clangPath, irFile, runtimeFile, runtimeInput, optFlag, extraFlags, sqliteEnabled, nativeInputs)
 	}
 
-	// Content-addressed LLVM module object cache: skips expensive IR -O2 codegen on unchanged modules.
-	modObj := compileOrReuseLLVMModuleObject(clangPath, irFile, ir, optFlag, opts.Debug, extraFlags)
-
 	// Content-addressed final binary cache: instant copy (<10ms) when IR + runtime + native deps + flags are identical.
 	cacheFlags := extraFlags
+	if coreOnly {
+		cacheFlags = append(append([]string(nil), cacheFlags...), "rt:core")
+	}
 	if nativeInputs.CacheSalt != "" {
-		cacheFlags = append(append([]string(nil), extraFlags...), "native:"+nativeInputs.CacheSalt)
+		cacheFlags = append(append([]string(nil), cacheFlags...), "native:"+nativeInputs.CacheSalt)
 	}
 	exeCacheKey := computeLLVMExeCacheKey(clangPath, ir, runtimeInput, optFlag, opts.Debug, cacheFlags, sqliteEnabled)
 	exeCacheDir := filepath.Join(os.TempDir(), "bazic-exe-cache")
@@ -344,7 +332,8 @@ func buildLLVM(opts BuildOptions) error {
 		}
 	}
 
-	args := []string{optFlag}
+	// Single-pass clang compile+link directly from main.ll + cached runtime .o (1 subprocess instead of 2!).
+	args := []string{optFlag, "-ffunction-sections", "-fdata-sections"}
 	if opts.Debug {
 		args = append(args, "-g")
 	}
@@ -359,18 +348,27 @@ func buildLLVM(opts BuildOptions) error {
 	}
 	if runtimeInput == runtimeFile {
 		args = append(args, "-std=c11")
+		if coreOnly {
+			args = append(args, "-DBAZIC_RT_CORE_ONLY")
+		}
 		if sqliteEnabled {
 			args = append(args, "-DBAZIC_SQLITE")
 		}
 	}
 	args = append(args, extraFlags...)
-	args = append(args, modObj, runtimeInput)
+	args = append(args, irFile, runtimeInput)
 	args = append(args, nativeInputs.ObjectFiles...)
 	args = append(args, nativeInputs.LinkFlags...)
 	if runtime.GOOS == "windows" {
-		args = append(args, "-lwinhttp", "-lws2_32", "-lbcrypt", "-luser32", "-lgdi32", "-lcomctl32")
+		if !coreOnly {
+			args = append(args, "-lwinhttp", "-lws2_32", "-lbcrypt", "-luser32", "-lgdi32", "-lcomctl32")
+		}
 	} else {
-		args = append(args, "-lcurl", "-lpthread", "-lm")
+		if coreOnly {
+			args = append(args, "-lpthread", "-lm")
+		} else {
+			args = append(args, "-lcurl", "-lpthread", "-lm")
+		}
 	}
 	if sqliteEnabled {
 		args = append(args, "-lsqlite3")
@@ -448,29 +446,114 @@ func copyFileAtomic(src, dst string) error {
 	return nil
 }
 
-func compileOrReuseRuntimeObject(clangPath, runtimeFile, optFlag string, debug bool, extraFlags []string, sqliteEnabled bool) string {
+func probeClangToolchain(clangPath string) (string, error) {
+	if cached, ok := clangProbeCache.Load("probe:" + clangPath); ok {
+		return cached.(string), nil
+	}
+	cacheDir := filepath.Join(os.TempDir(), "bazic-rt-cache")
+	var probeFile string
+	if info, err := os.Stat(clangPath); err == nil {
+		h := sha256.New()
+		h.Write([]byte(clangPath + "|" + strconv.FormatInt(info.Size(), 10) + "|" + strconv.FormatInt(info.ModTime().UnixNano(), 10) + "|" + runtime.GOOS))
+		probeFile = filepath.Join(cacheDir, "clang-probe-"+hex.EncodeToString(h.Sum(nil))[:16]+".txt")
+		if raw, err := os.ReadFile(probeFile); err == nil {
+			triple := strings.TrimSpace(string(raw))
+			clangProbeCache.Store("probe:"+clangPath, triple)
+			return triple, nil
+		}
+	}
+	if err := ensureClangVersion(clangPath); err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" {
+		if err := ensureClangStdHeaders(clangPath); err != nil {
+			return "", err
+		}
+	}
+	triple, _ := clangTargetTriple(clangPath)
+	clangProbeCache.Store("probe:"+clangPath, triple)
+	if probeFile != "" && os.MkdirAll(cacheDir, 0755) == nil {
+		_ = os.WriteFile(probeFile, []byte(triple+"\n"), 0644)
+	}
+	return triple, nil
+}
+
+func irNeedsFullRuntime(ir string) bool {
+	// Whitelist of __std_ intrinsics provided by BAZIC_RT_CORE_ONLY (kernel32 + UCRT only).
+	// Any call outside this whitelist automatically selects the full runtime object + OS libs.
+	corePrefixes := []string{
+		"__std_strcat", "__std_sb_",
+		"__std_unix_millis", "__std_sleep_ms", "__std_now_rfc3339", "__std_time_add_days",
+		"__std_args", "__std_getenv", "__std_cwd", "__std_chdir", "__std_env_list", "__std_temp_dir",
+		"__std_exists", "__std_read_file", "__std_write_file", "__std_mkdir_all", "__std_remove", "__std_list_dir",
+		"__std_path_", "__std_base64_", "__std_json_",
+		"__std_kv_get", "__std_header_get", "__std_query_get",
+		"__std_mutex_", "__std_chan_", "__std_thread_", "__std_executor_stats",
+		"__std_str_index_of", "__std_str_slice",
+	}
+	isCore := func(sym string) bool {
+		for _, p := range corePrefixes {
+			if strings.HasPrefix(sym, p) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, line := range strings.Split(ir, "\n") {
+		if strings.HasPrefix(line, "declare ") {
+			continue
+		}
+		rest := line
+		for {
+			idx := strings.Index(rest, "@__std_")
+			if idx < 0 {
+				break
+			}
+			rest = rest[idx+1:]
+			end := 0
+			for end < len(rest) && (rest[end] == '_' || (rest[end] >= 'a' && rest[end] <= 'z') || (rest[end] >= 'A' && rest[end] <= 'Z') || (rest[end] >= '0' && rest[end] <= '9')) {
+				end++
+			}
+			sym := rest[:end]
+			if !isCore(sym) {
+				return true
+			}
+			rest = rest[end:]
+		}
+	}
+	return false
+}
+
+func compileOrReuseRuntimeObject(clangPath, runtimeFile, optFlag string, debug bool, extraFlags []string, sqliteEnabled bool, coreOnly bool) string {
 	src, err := os.ReadFile(runtimeFile)
 	if err != nil {
 		return runtimeFile
 	}
+	mode := "full"
+	if coreOnly {
+		mode = "core"
+	}
 	h := sha256.New()
 	h.Write(src)
-	h.Write([]byte("|gcsec-v1|" + clangPath + "|" + optFlag + "|" + strconv.FormatBool(debug) + "|" + strings.Join(extraFlags, " ") + "|" + strconv.FormatBool(sqliteEnabled) + "|" + runtime.GOOS + "|" + runtime.GOARCH))
+	h.Write([]byte("|gcsec-v2|" + mode + "|" + clangPath + "|" + optFlag + "|" + strconv.FormatBool(debug) + "|" + strings.Join(extraFlags, " ") + "|" + strconv.FormatBool(sqliteEnabled) + "|" + runtime.GOOS + "|" + runtime.GOARCH))
 	key := hex.EncodeToString(h.Sum(nil))[:24]
 	cacheDir := filepath.Join(os.TempDir(), "bazic-rt-cache")
 	if err := os.MkdirAll(cacheDir, 0755); err != nil {
 		return runtimeFile
 	}
-	objPath := filepath.Join(cacheDir, "rt-"+key+".o")
+	objPath := filepath.Join(cacheDir, "rt-"+mode+"-"+key+".o")
 	if info, err := os.Stat(objPath); err == nil && info.Size() > 0 {
 		return objPath
 	}
-	tmpObj := filepath.Join(cacheDir, fmt.Sprintf("rt-%s-%d.tmp.o", key, os.Getpid()))
+	tmpObj := filepath.Join(cacheDir, fmt.Sprintf("rt-%s-%s-%d.tmp.o", mode, key, os.Getpid()))
 	args := []string{"-c", optFlag, "-ffunction-sections", "-fdata-sections"}
 	if debug {
 		args = append(args, "-g")
 	}
 	args = append(args, "-std=c11", "-w")
+	if coreOnly {
+		args = append(args, "-DBAZIC_RT_CORE_ONLY")
+	}
 	if sqliteEnabled {
 		args = append(args, "-DBAZIC_SQLITE")
 	}
