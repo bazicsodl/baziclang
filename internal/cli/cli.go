@@ -83,6 +83,8 @@ func Run(args []string, opts Options) int {
 		return buildCmd(name, defaultBackend, args[2:])
 	case "run":
 		return runCmd(name, defaultBackend, args[2:])
+	case "dev":
+		return devCmd(name, defaultBackend, args[2:])
 	case "transpile":
 		return transpileCmd(name, args[2:])
 	case "new":
@@ -874,12 +876,25 @@ func resolveInputPath(path string) (string, error) {
 }
 
 func newCmd(binaryName string, args []string) int {
-	if len(args) != 1 {
-		return die(fmt.Sprintf("usage: %s new <project-name>", binaryName))
+	args = normalizeArgs(args, map[string]bool{"--template": true, "-t": true})
+	fs := flag.NewFlagSet("new", flag.ExitOnError)
+	tplLong := fs.String("template", "cli", "project template: cli|web|desktop|api")
+	tplShort := fs.String("t", "", "project template shorthand")
+	_ = fs.Parse(args)
+	if fs.NArg() != 1 {
+		return die(fmt.Sprintf("usage: %s new [--template cli|web|desktop|api] <project-name>", binaryName))
 	}
-	name := strings.TrimSpace(args[0])
+	tpl := *tplLong
+	if strings.TrimSpace(*tplShort) != "" {
+		tpl = *tplShort
+	}
+	name := strings.TrimSpace(fs.Arg(0))
 	if name == "" {
 		return die("project name is required")
+	}
+	mainSrc, err := templateMainSource(tpl, name)
+	if err != nil {
+		return die(err.Error())
 	}
 	if err := os.MkdirAll(name, 0755); err != nil {
 		return die(err.Error())
@@ -888,7 +903,7 @@ func newCmd(binaryName string, args []string) int {
 	if _, err := os.Stat(mainPath); err == nil {
 		return die("main.bz already exists in target directory")
 	}
-	if err := os.WriteFile(mainPath, []byte(defaultMainTemplate()), 0644); err != nil {
+	if err := os.WriteFile(mainPath, []byte(mainSrc), 0644); err != nil {
 		return die(err.Error())
 	}
 	testPath := filepath.Join(name, "main_test.bz")

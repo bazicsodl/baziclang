@@ -319,6 +319,19 @@ func buildLLVM(opts BuildOptions) error {
 		return buildLLVMSharedLib(opts, clangPath, irFile, runtimeFile, optFlag, extraFlags, sqliteEnabled)
 	}
 
+	// Content-addressed LLVM module object cache: skips expensive IR -O2 codegen on unchanged modules.
+	modObj := compileOrReuseLLVMModuleObject(clangPath, irFile, ir, optFlag, opts.Debug, extraFlags)
+
+	// Content-addressed final binary cache: instant copy (<10ms) when IR + runtime + flags are identical.
+	exeCacheKey := computeLLVMExeCacheKey(clangPath, ir, runtimeInput, optFlag, opts.Debug, extraFlags, sqliteEnabled)
+	exeCacheDir := filepath.Join(os.TempDir(), "bazic-exe-cache")
+	cachedExe := filepath.Join(exeCacheDir, "exe-"+exeCacheKey+filepath.Ext(opts.Out))
+	if info, err := os.Stat(cachedExe); err == nil && info.Size() > 0 {
+		if err := copyFileAtomic(cachedExe, opts.Out); err == nil {
+			return nil
+		}
+	}
+
 	args := []string{optFlag}
 	if opts.Debug {
 		args = append(args, "-g")
@@ -331,7 +344,7 @@ func buildLLVM(opts BuildOptions) error {
 		}
 	}
 	args = append(args, extraFlags...)
-	args = append(args, irFile, runtimeInput)
+	args = append(args, modObj, runtimeInput)
 	if runtime.GOOS == "windows" {
 		args = append(args, "-lwinhttp", "-lws2_32", "-lbcrypt", "-luser32", "-lgdi32", "-lcomctl32")
 	} else {
@@ -345,6 +358,70 @@ func buildLLVM(opts BuildOptions) error {
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("clang failed: %w", err)
+	}
+	if err := os.MkdirAll(exeCacheDir, 0755); err == nil {
+		_ = copyFileAtomic(opts.Out, cachedExe)
+	}
+	return nil
+}
+
+func compileOrReuseLLVMModuleObject(clangPath, irFile, ir, optFlag string, debug bool, extraFlags []string) string {
+	h := sha256.New()
+	h.Write([]byte(ir))
+	h.Write([]byte("|" + clangPath + "|" + optFlag + "|" + strconv.FormatBool(debug) + "|" + strings.Join(extraFlags, " ") + "|" + runtime.GOOS + "|" + runtime.GOARCH))
+	key := hex.EncodeToString(h.Sum(nil))[:24]
+	cacheDir := filepath.Join(os.TempDir(), "bazic-mod-cache")
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		return irFile
+	}
+	objPath := filepath.Join(cacheDir, "mod-"+key+".o")
+	if info, err := os.Stat(objPath); err == nil && info.Size() > 0 {
+		return objPath
+	}
+	tmpObj := filepath.Join(cacheDir, fmt.Sprintf("mod-%s-%d.tmp.o", key, os.Getpid()))
+	args := []string{"-c", optFlag}
+	if debug {
+		args = append(args, "-g")
+	}
+	args = append(args, "-w")
+	args = append(args, extraFlags...)
+	args = append(args, "-o", tmpObj, irFile)
+	if err := exec.Command(clangPath, args...).Run(); err != nil {
+		_ = os.Remove(tmpObj)
+		return irFile
+	}
+	if err := os.Rename(tmpObj, objPath); err != nil {
+		_ = os.Remove(tmpObj)
+		if info, statErr := os.Stat(objPath); statErr == nil && info.Size() > 0 {
+			return objPath
+		}
+		return irFile
+	}
+	return objPath
+}
+
+func computeLLVMExeCacheKey(clangPath, ir, runtimeInput, optFlag string, debug bool, extraFlags []string, sqliteEnabled bool) string {
+	h := sha256.New()
+	h.Write([]byte(ir))
+	h.Write([]byte("|" + clangPath + "|" + runtimeInput + "|" + optFlag + "|" + strconv.FormatBool(debug) + "|" + strings.Join(extraFlags, " ") + "|" + strconv.FormatBool(sqliteEnabled) + "|" + runtime.GOOS + "|" + runtime.GOARCH))
+	return hex.EncodeToString(h.Sum(nil))[:24]
+}
+
+func copyFileAtomic(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+		return err
+	}
+	tmp := dst + fmt.Sprintf(".%d.tmp", os.Getpid())
+	if err := os.WriteFile(tmp, data, 0755); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return os.WriteFile(dst, data, 0755)
 	}
 	return nil
 }
