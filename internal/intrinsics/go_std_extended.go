@@ -240,6 +240,28 @@ func __std_tcp_read(id int64, maxBytes int64) Result[string, Error] {
 	}
 	return Result[string, Error]{Is_ok: true, Value: string(buf[:n]), Err: Error{Message: ""}}
 }
+func __std_tcp_read_b64(id int64, maxBytes int64) Result[string, Error] {
+	__std_net_mu.Lock()
+	conn := __std_tcp_conns[id]
+	br := __std_tcp_readers[id]
+	if conn != nil && br == nil {
+		br = bufio.NewReader(conn)
+		__std_tcp_readers[id] = br
+	}
+	__std_net_mu.Unlock()
+	if conn == nil {
+		return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: "invalid connection"}}
+	}
+	if maxBytes <= 0 {
+		maxBytes = 4096
+	}
+	buf := make([]byte, int(maxBytes))
+	n, err := br.Read(buf)
+	if err != nil && err != io.EOF {
+		return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: err.Error()}}
+	}
+	return Result[string, Error]{Is_ok: true, Value: base64.StdEncoding.EncodeToString(buf[:n]), Err: Error{Message: ""}}
+}
 func __std_tcp_poll_readable(id int64, timeoutMs int64) int64 {
 	__std_net_mu.Lock()
 	conn := __std_tcp_conns[id]
@@ -546,6 +568,37 @@ func __std_ws_accept(listenerID int64) Result[int64, Error] {
 	if wsKey == "" {
 		_ = conn.Close()
 		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: "ws_accept: missing Sec-WebSocket-Key"}}
+	}
+	resp := "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + __std_ws_accept_key(wsKey) + "\r\n\r\n"
+	if _, err := conn.Write([]byte(resp)); err != nil {
+		_ = conn.Close()
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: err.Error()}}
+	}
+	__std_net_mu.Lock()
+	__std_net_seq++
+	id := __std_net_seq
+	__std_ws_conns[id] = &__std_ws_conn{conn: conn, br: br, isClient: false}
+	__std_net_mu.Unlock()
+	return Result[int64, Error]{Is_ok: true, Value: id, Err: Error{Message: ""}}
+}
+
+func __std_ws_upgrade_conn(connID int64, wsKey string) Result[int64, Error] {
+	if strings.TrimSpace(wsKey) == "" {
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: "ws_upgrade_conn: missing Sec-WebSocket-Key"}}
+	}
+	__std_net_mu.Lock()
+	conn := __std_tcp_conns[connID]
+	br := __std_tcp_readers[connID]
+	if conn != nil {
+		delete(__std_tcp_conns, connID)
+		delete(__std_tcp_readers, connID)
+	}
+	__std_net_mu.Unlock()
+	if conn == nil {
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: "ws_upgrade_conn: invalid connection"}}
+	}
+	if br == nil {
+		br = bufio.NewReader(conn)
 	}
 	resp := "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + __std_ws_accept_key(wsKey) + "\r\n\r\n"
 	if _, err := conn.Write([]byte(resp)); err != nil {
@@ -1177,6 +1230,35 @@ func __std_gzip_decompress_b64(b64 string) Result[string, Error] {
 		return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: err.Error()}}
 	}
 	return Result[string, Error]{Is_ok: true, Value: string(out), Err: Error{Message: ""}}
+}
+func __std_tcp_write_gzip_http(id int64, headerPrefix string, plainBody string) Result[int64, Error] {
+	__std_net_mu.Lock()
+	conn := __std_tcp_conns[id]
+	__std_net_mu.Unlock()
+	if conn == nil {
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: "invalid connection"}}
+	}
+	var gz bytes.Buffer
+	gw := gzip.NewWriter(&gz)
+	if _, err := gw.Write([]byte(plainBody)); err != nil {
+		_ = gw.Close()
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: err.Error()}}
+	}
+	if err := gw.Close(); err != nil {
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: err.Error()}}
+	}
+	gzBytes := gz.Bytes()
+	var wire bytes.Buffer
+	wire.WriteString(headerPrefix)
+	wire.WriteString("Content-Encoding: gzip\r\nContent-Length: ")
+	wire.WriteString(strconv.Itoa(len(gzBytes)))
+	wire.WriteString("\r\n\r\n")
+	wire.Write(gzBytes)
+	n, err := conn.Write(wire.Bytes())
+	if err != nil {
+		return Result[int64, Error]{Is_ok: false, Value: int64(n), Err: Error{Message: err.Error()}}
+	}
+	return Result[int64, Error]{Is_ok: true, Value: int64(n), Err: Error{Message: ""}}
 }
 `
 }

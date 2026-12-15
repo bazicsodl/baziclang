@@ -6984,6 +6984,21 @@ static void bazic_net_close_id(int64_t id) {
 	}
 }
 
+static bazic_sock_t bazic_net_detach(int64_t id, int expected_kind) {
+	if (id <= 0) return BAZIC_INVALID_SOCK;
+	bazic_sync_ensure_init();
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	BazicNetSlot *slot = ((size_t)id < bazic_net_cap) ? bazic_net_slots[id] : NULL;
+	bazic_sock_t s = BAZIC_INVALID_SOCK;
+	if (slot && (expected_kind == 0 || slot->kind == expected_kind)) {
+		s = slot->sock;
+		bazic_net_slots[id] = NULL;
+		free(slot);
+	}
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+	return s;
+}
+
 static bool bazic_parse_host_port(const char *addr, char *host, size_t host_sz, char *port, size_t port_sz) {
 	if (!addr || !*addr) return false;
 	const char *colon = strrchr(addr, ':');
@@ -7138,6 +7153,22 @@ Result_string_Error __std_tcp_read(int64_t id, int64_t max_bytes) {
 	r.value = buf;
 	r.err = bazic_error("");
 	return r;
+}
+
+Result_string_Error __std_tcp_read_b64(int64_t id, int64_t max_bytes) {
+	bazic_sock_t s = bazic_net_lookup(id, 2);
+	if (s == BAZIC_INVALID_SOCK) return err_string("invalid connection");
+	if (max_bytes <= 0) max_bytes = 4096;
+	uint8_t *buf = (uint8_t *)malloc((size_t)max_bytes);
+	if (!buf) return err_string("tcp_read_b64: out of memory");
+	int n = (int)recv(s, (char *)buf, (int)max_bytes, 0);
+	if (n < 0) {
+		free(buf);
+		return err_string("tcp_read_b64 failed");
+	}
+	char *b64 = bazic_base64_encode_bytes_table(buf, (size_t)n, bazic_b64_table, false);
+	free(buf);
+	return ok_string_owned(b64);
 }
 
 int64_t __std_tcp_poll_readable(int64_t id, int64_t timeout_ms) {
@@ -8022,9 +8053,7 @@ static const int bazic_dist_extra[30] = {
 	0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13
 };
 
-Result_string_Error __std_gzip_compress_b64(char *data) {
-	const uint8_t *in = (const uint8_t *)(data ? data : "");
-	size_t in_len = strlen((const char *)in);
+static uint8_t *bazic_gzip_compress_raw(const uint8_t *in, size_t in_len, size_t *out_len) {
 	BazicBitWriter bw = { NULL, 0, 0, 0, 0 };
 	/* RFC 1952 10-byte GZIP header */
 	const uint8_t hdr[10] = { 0x1f, 0x8b, 0x08, 0x00, 0,0,0,0, 0x00, 0xff };
@@ -8085,9 +8114,17 @@ Result_string_Error __std_gzip_compress_b64(char *data) {
 	uint32_t isize = (uint32_t)(in_len & 0xFFFFFFFFu);
 	for (int i = 0; i < 4; i++) bw_put_byte(&bw, (uint8_t)((crc >> (i * 8)) & 0xFF));
 	for (int i = 0; i < 4; i++) bw_put_byte(&bw, (uint8_t)((isize >> (i * 8)) & 0xFF));
+	*out_len = bw.len;
+	return bw.buf;
+}
 
-	char *b64 = bazic_base64_encode_bytes_table(bw.buf, bw.len, bazic_b64_table, false);
-	free(bw.buf);
+Result_string_Error __std_gzip_compress_b64(char *data) {
+	const uint8_t *in = (const uint8_t *)(data ? data : "");
+	size_t in_len = strlen((const char *)in);
+	size_t gz_len = 0;
+	uint8_t *gz = bazic_gzip_compress_raw(in, in_len, &gz_len);
+	char *b64 = bazic_base64_encode_bytes_table(gz, gz_len, bazic_b64_table, false);
+	free(gz);
 	return ok_string_owned(b64);
 }
 
@@ -8573,6 +8610,51 @@ Result_int_Error __std_ws_accept(int64_t listener_id) {
 		return err_int("ws_accept: send handshake failed");
 	}
 	return ok_int(bazic_ws_store(s, false));
+}
+
+Result_int_Error __std_ws_upgrade_conn(int64_t conn_id, char *ws_key) {
+	if (!ws_key || !*ws_key) return err_int("ws_upgrade_conn: missing Sec-WebSocket-Key");
+	bazic_sock_t s = bazic_net_detach(conn_id, 2);
+	if (s == BAZIC_INVALID_SOCK) return err_int("ws_upgrade_conn: invalid connection");
+	char *accept_key = __std_ws_accept_key(ws_key);
+	char resp[512];
+	int rlen = snprintf(resp, sizeof(resp),
+		"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n",
+		accept_key);
+	__bazic_rc_release(accept_key);
+	if (!bazic_sock_send_all(s, (const uint8_t *)resp, (size_t)rlen)) {
+		bazic_sock_close_raw(s);
+		return err_int("ws_upgrade_conn: send handshake failed");
+	}
+	return ok_int(bazic_ws_store(s, false));
+}
+
+Result_int_Error __std_tcp_write_gzip_http(int64_t id, char *header_prefix, char *plain_body) {
+	bazic_sock_t s = bazic_net_lookup(id, 2);
+	if (s == BAZIC_INVALID_SOCK) return err_int("invalid connection");
+	const char *pref = header_prefix ? header_prefix : "";
+	size_t pref_len = strlen(pref);
+	const uint8_t *in = (const uint8_t *)(plain_body ? plain_body : "");
+	size_t in_len = strlen((const char *)in);
+	size_t gz_len = 0;
+	uint8_t *gz = bazic_gzip_compress_raw(in, in_len, &gz_len);
+	if (!gz) return err_int("tcp_write_gzip_http: compression failed");
+	char tail[128];
+	int tail_len = snprintf(tail, sizeof(tail), "Content-Encoding: gzip\r\nContent-Length: %zu\r\n\r\n", gz_len);
+	size_t total = pref_len + (size_t)tail_len + gz_len;
+	uint8_t *wire = (uint8_t *)malloc(total);
+	if (!wire) {
+		free(gz);
+		return err_int("tcp_write_gzip_http: out of memory");
+	}
+	memcpy(wire, pref, pref_len);
+	memcpy(wire + pref_len, tail, (size_t)tail_len);
+	memcpy(wire + pref_len + tail_len, gz, gz_len);
+	free(gz);
+	bool ok = bazic_sock_send_all(s, wire, total);
+	free(wire);
+	if (!ok) return err_int("tcp_write_gzip_http: write failed");
+	return ok_int((int64_t)total);
 }
 
 Result_bool_Error __std_ws_send(int64_t id, char *text) {

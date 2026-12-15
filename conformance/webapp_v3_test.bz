@@ -1,0 +1,120 @@
+import "std"
+
+fn webapp_v3_read_one_http(conn: int): string {
+    let raw = ""
+    let guard = 0
+    while guard < 32 {
+        let sep = str_index_of(raw, "\r\n\r\n")
+        if sep >= 0 {
+            let head = str_slice(raw, 0, sep)
+            let cl = webapp_extract_content_length(head)
+            let got = len(raw) - (sep + 4)
+            if got >= cl {
+                return raw
+            }
+        }
+        let ch = tcp_read(conn, 65536)
+        if !ch.is_ok || len(ch.value) == 0 {
+            break
+        }
+        raw = raw + ch.value
+        guard = guard + 1
+    }
+    return raw
+}
+
+fn test_webapp_v3_keepalive_gzip_and_liveview_ws(): bool {
+    let app = webapp_new("WebApp V3 Live")
+    let store = app.store
+    ui_store_write(store, "status", "INITIAL")
+
+    app = webapp_page(app, "/", fn(_: WebCtx): VNode {
+        let st = ui_store_read(store, "status", "INITIAL")
+        return bz_container([
+            bz_h1("LiveView Dashboard"),
+            bz_badge("Status: " + st, "info")
+        ])
+    })
+    app = webapp_api(app, "GET", "/api/ping1", fn(_: WebCtx): WebResp {
+        return web_resp_text(200, "pong-one")
+    })
+    app = webapp_api(app, "GET", "/api/ping2", fn(_: WebCtx): WebResp {
+        return web_resp_text(200, "pong-two")
+    })
+    let big_payload = repeat("{\"framework\":\"bazic-lang\",\"fast\":true,\"native\":true},", 12)
+    app = webapp_api(app, "GET", "/api/big", fn(_: WebCtx): WebResp {
+        return web_resp_json(200, "[" + big_payload + "{}]")
+    })
+
+    let ln_res = tcp_listen("127.0.0.1:0")
+    if !ln_res.is_ok {
+        return false
+    }
+    let ln = ln_res.value
+    let addr_res = tcp_local_addr(ln)
+    if !addr_res.is_ok {
+        tcp_close(ln)
+        return false
+    }
+    let addr = addr_res.value
+
+    // Serve 3 TCP connections: (1) Keep-Alive 2-req conn, (2) Gzip conn, (3) LiveView WS conn
+    let srv = thread_spawn(fn(): void {
+        webapp_serve_on_listener(app, ln, 3)
+    })
+
+    // 1. HTTP/1.1 Keep-Alive: 2 sequential requests on a SINGLE TCP connection
+    let c1_res = tcp_connect(addr)
+    if !c1_res.is_ok {
+        tcp_close(ln)
+        return false
+    }
+    let c1 = c1_res.value
+    let _ = tcp_write(c1, "GET /api/ping1 HTTP/1.1\r\nHost: " + addr + "\r\nConnection: keep-alive\r\n\r\n")
+    let r1 = webapp_v3_read_one_http(c1)
+    let _ = tcp_write(c1, "GET /api/ping2 HTTP/1.1\r\nHost: " + addr + "\r\nConnection: close\r\n\r\n")
+    let r2 = webapp_v3_read_one_http(c1)
+    tcp_close(c1)
+    let ok_ka = contains(r1, "Connection: keep-alive") && contains(r1, "pong-one") && contains(r2, "pong-two")
+
+    // 2. Auto-Gzip response when Accept-Encoding: gzip is sent for compressible >= 256B body
+    let c2_res = tcp_connect(addr)
+    if !c2_res.is_ok {
+        tcp_close(ln)
+        return false
+    }
+    let c2 = c2_res.value
+    let _ = tcp_write(c2, "GET /api/big HTTP/1.1\r\nHost: " + addr + "\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n")
+    let r_gz_chunk = tcp_read(c2, 65536)
+    tcp_close(c2)
+    let ok_gz = false
+    if r_gz_chunk.is_ok {
+        let graw = r_gz_chunk.value
+        let gz_cl = webapp_extract_content_length(graw)
+        ok_gz = contains(graw, "Content-Encoding: gzip") &&
+            contains(graw, "Vary: Accept-Encoding") &&
+            gz_cl > 20 && gz_cl < len(big_payload)
+    }
+
+    // 3. LiveView WebSocket upgrade + server-pushed DOM morph fragment
+    let ws_res = ws_connect(addr, "/_bazic/live?path=/")
+    let ok_live = false
+    if ws_res.is_ok {
+        let ws = ws_res.value
+        let waited = 0
+        while webapp_live_client_count(app) < 1 && waited < 40 {
+            time_sleep_ms(10)
+            waited = waited + 1
+        }
+        let connected = webapp_live_client_count(app)
+        ui_store_write(store, "status", "LIVE-PUSH-99")
+        let pushed = webapp_push_update(app, "/")
+        let frame = ws_recv(ws)
+        ws_close(ws)
+        ok_live = connected == 1 && pushed == 1 && frame.is_ok && contains(frame.value, "LIVE-PUSH-99")
+    }
+
+    let joined = thread_join(srv)
+    tcp_close(ln)
+    return joined && ok_ka && ok_gz && ok_live
+}

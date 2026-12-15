@@ -68,6 +68,8 @@ struct WebApp {
     has_layout: bool
     layout: fn(WebCtx, VNode): VNode
     store: UIStore
+    live_mu: Mutex
+    live_clients: Map[string, int]
 }
 
 fn web_default_layout(_: WebCtx, body: VNode): VNode {
@@ -86,7 +88,9 @@ fn webapp_new(title: string): WebApp {
         middlewares: [],
         has_layout: false,
         layout: web_default_layout,
-        store: ui_store_new()
+        store: ui_store_new(),
+        live_mu: mutex_new(),
+        live_clients: Map[string, int] {}
     }
 }
 
@@ -468,6 +472,19 @@ const reloadUrl=document.documentElement.getAttribute('data-bz-reload');
 if(reloadUrl&&typeof EventSource!=='undefined'){
   try{const es=new EventSource(reloadUrl);es.onmessage=function(m){if(m.data==='reload')location.reload();};}catch(_){}
 }
+if((location.protocol==='http:'||location.protocol==='https:')&&typeof WebSocket!=='undefined'){
+  let wsDelay=500;
+  function connectLive(){
+    try{
+      const proto=location.protocol==='https:'?'wss://':'ws://';
+      const ws=new WebSocket(proto+location.host+'/_bazic/live?path='+encodeURIComponent(location.pathname));
+      ws.onopen=function(){wsDelay=500;};
+      ws.onmessage=function(ev){if(ev.data&&ev.data.length>0)applyMorph(ev.data);};
+      ws.onclose=function(){setTimeout(connectLive,wsDelay);wsDelay=Math.min(wsDelay*2,5000);};
+    }catch(_){}
+  }
+  connectLive();
+}
 })();`
 }
 
@@ -656,17 +673,152 @@ fn webapp_parse_http_request(raw: string): WebCtx {
     }
 }
 
-fn webapp_format_http_response(app: WebApp, resp: WebResp): string {
+fn webapp_format_http_headers(app: WebApp, resp: WebResp, keep_alive: bool, is_gzip: bool): string {
     let theme = ui_store_read(app.store, "__theme__", app.theme)
     let out = "HTTP/1.1 " + str(resp.status) + " " + webapp_status_text(resp.status) + "\r\n" +
         "Content-Type: " + resp.content_type + "\r\n" +
-        "Content-Length: " + str(len(resp.body)) + "\r\n" +
         "X-Bazic-Theme: " + theme + "\r\n"
+    if is_gzip {
+        out = out + "Vary: Accept-Encoding\r\n"
+    }
     let hks = keys(resp.headers)
     for hk in hks {
         out = out + hk + ": " + resp.headers[hk] + "\r\n"
     }
-    return out + "Connection: close\r\n\r\n" + resp.body
+    if keep_alive {
+        out = out + "Connection: keep-alive\r\nKeep-Alive: timeout=2, max=32\r\n"
+    } else {
+        out = out + "Connection: close\r\n"
+    }
+    return out
+}
+
+fn webapp_format_http_response_opts(app: WebApp, resp: WebResp, keep_alive: bool): string {
+    let prefix = webapp_format_http_headers(app, resp, keep_alive, false)
+    return prefix + "Content-Length: " + str(len(resp.body)) + "\r\n\r\n" + resp.body
+}
+
+fn webapp_format_http_response(app: WebApp, resp: WebResp): string {
+    return webapp_format_http_response_opts(app, resp, false)
+}
+
+fn webapp_should_gzip(ctx: WebCtx, resp: WebResp): bool {
+    if resp.status != 200 || len(resp.body) < 256 {
+        return false
+    }
+    if !has(ctx.headers, "accept-encoding") {
+        return false
+    }
+    if !contains(to_lower(ctx.headers["accept-encoding"]), "gzip") {
+        return false
+    }
+    let ct = to_lower(resp.content_type)
+    return starts_with(ct, "text/") || contains(ct, "json") || contains(ct, "javascript") || contains(ct, "svg") || contains(ct, "xml")
+}
+
+// ===== LiveView WebSocket Server Push =====
+
+fn webapp_live_client_count(app: WebApp): int {
+    mutex_lock(app.live_mu)
+    let n = len(keys(app.live_clients))
+    mutex_unlock(app.live_mu)
+    return n
+}
+
+fn webapp_push_update(app: WebApp, path: string): int {
+    let ctx = WebCtx {
+        method: "GET",
+        path: path,
+        query: Map[string, string] {},
+        params: Map[string, string] {},
+        headers: Map[string, string] {},
+        cookies: Map[string, string] {},
+        body: "",
+        action: "",
+        value: "",
+        form: Map[string, string] {}
+    }
+    let frag = webapp_render_fragment(app, ctx)
+    mutex_lock(app.live_mu)
+    let ks = keys(app.live_clients)
+    let ids: []int = []
+    for k in ks {
+        ids = push(ids, app.live_clients[k])
+    }
+    mutex_unlock(app.live_mu)
+    let pushed = 0
+    for ws_id in ids {
+        let sr = ws_send(ws_id, frag.body)
+        if sr.is_ok {
+            pushed = pushed + 1
+        } else {
+            mutex_lock(app.live_mu)
+            delete(app.live_clients, str(ws_id))
+            mutex_unlock(app.live_mu)
+        }
+    }
+    return pushed
+}
+
+fn webapp_handle_live_ws(app: WebApp, conn: int, ctx: WebCtx): void {
+    let key = ctx.headers["sec-websocket-key"]
+    let up = ws_upgrade_conn(conn, key)
+    if !up.is_ok {
+        tcp_close(conn)
+        return
+    }
+    let ws_id = up.value
+    let k = str(ws_id)
+    mutex_lock(app.live_mu)
+    app.live_clients[k] = ws_id
+    mutex_unlock(app.live_mu)
+
+    let live_path = "/"
+    if has(ctx.query, "path") && ctx.query["path"] != "" {
+        live_path = ctx.query["path"]
+    }
+    while true {
+        let msg = ws_recv(ws_id)
+        if !msg.is_ok {
+            break
+        }
+        let text = msg.value
+        if text == "ping" {
+            let _ = ws_send(ws_id, "pong")
+        } else if starts_with(text, "action:") {
+            let rest = str_slice(text, 7, len(text) - 7)
+            let act = rest
+            let val = ""
+            let sep = str_index_of(rest, ":")
+            if sep >= 0 {
+                act = str_slice(rest, 0, sep)
+                val = str_slice(rest, sep + 1, len(rest) - sep - 1)
+            }
+            let act_ctx = WebCtx {
+                method: "POST",
+                path: live_path,
+                query: ctx.query,
+                params: Map[string, string] {},
+                headers: ctx.headers,
+                cookies: ctx.cookies,
+                body: "",
+                action: act,
+                value: val,
+                form: Map[string, string] {}
+            }
+            for ar in app.actions {
+                if ar.prefix == "*" || ar.prefix == act || starts_with(act, ar.prefix) {
+                    ar.handler(act_ctx)
+                }
+            }
+            let _ = webapp_push_update(app, live_path)
+        }
+    }
+
+    mutex_lock(app.live_mu)
+    delete(app.live_clients, k)
+    mutex_unlock(app.live_mu)
+    ws_close(ws_id)
 }
 
 fn webapp_extract_content_length(head: string): int {
@@ -714,12 +866,51 @@ fn webapp_read_http_request(conn: int): string {
 }
 
 fn webapp_handle_conn(app: WebApp, conn: int): void {
-    let raw = webapp_read_http_request(conn)
-    if len(raw) > 0 {
+    let req_count = 0
+    while req_count < 32 {
+        if req_count > 0 {
+            let ready = tcp_poll_readable(conn, 2000)
+            if ready <= 0 {
+                break
+            }
+        }
+        let raw = webapp_read_http_request(conn)
+        if len(raw) == 0 {
+            break
+        }
         let ctx = webapp_parse_http_request(raw)
+        if ctx.path == "/_bazic/live" && has(ctx.headers, "sec-websocket-key") {
+            webapp_handle_live_ws(app, conn, ctx)
+            return
+        }
         let resp = webapp_dispatch(app, ctx)
-        let wire = webapp_format_http_response(app, resp)
-        let _ = tcp_write(conn, wire)
+        let want_close = false
+        if has(ctx.headers, "connection") {
+            if contains(to_lower(ctx.headers["connection"]), "close") {
+                want_close = true
+            }
+        }
+        if req_count >= 31 {
+            want_close = true
+        }
+        let keep_alive = !want_close
+        if webapp_should_gzip(ctx, resp) {
+            let prefix = webapp_format_http_headers(app, resp, keep_alive, true)
+            let wr = tcp_write_gzip_http(conn, prefix, resp.body)
+            if !wr.is_ok {
+                break
+            }
+        } else {
+            let wire = webapp_format_http_response_opts(app, resp, keep_alive)
+            let wr = tcp_write(conn, wire)
+            if !wr.is_ok {
+                break
+            }
+        }
+        req_count = req_count + 1
+        if !keep_alive {
+            break
+        }
     }
     tcp_close(conn)
 }

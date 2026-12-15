@@ -13,6 +13,11 @@ fn ws_accept(tcp_listener_id: int): Result[int,Error] {
 }
 
 
+fn ws_upgrade_conn(conn_id: int, sec_websocket_key: string): Result[int,Error] {
+    return __std_ws_upgrade_conn(conn_id, sec_websocket_key)
+}
+
+
 fn ws_send(ws_id: int, text: string): Result[bool,Error] {
     return __std_ws_send(ws_id, text)
 }

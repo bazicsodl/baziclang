@@ -23,8 +23,18 @@ fn tcp_write(conn: int, data: string): Result[int,Error] {
 }
 
 
+fn tcp_write_gzip_http(conn: int, header_prefix: string, plain_body: string): Result[int,Error] {
+    return __std_tcp_write_gzip_http(conn, header_prefix, plain_body)
+}
+
+
 fn tcp_read(conn: int, max_bytes: int): Result[string,Error] {
     return __std_tcp_read(conn, max_bytes)
+}
+
+
+fn tcp_read_b64(conn: int, max_bytes: int): Result[string,Error] {
+    return __std_tcp_read_b64(conn, max_bytes)
 }
 
 

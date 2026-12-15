@@ -41,7 +41,7 @@ var callFamilyNames = map[CallFamily]map[string]struct{}{
 		"__std_regex_match", "__std_regex_find", "__std_regex_replace",
 	),
 	CallFamilyCompress: toNameSet(
-		"__std_gzip_compress_b64", "__std_gzip_decompress_b64",
+		"__std_gzip_compress_b64", "__std_gzip_decompress_b64", "__std_tcp_write_gzip_http",
 	),
 }
 
