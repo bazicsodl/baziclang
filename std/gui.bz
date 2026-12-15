@@ -128,3 +128,27 @@ fn gui_set_bounds(widget: int, x: int, y: int, w: int, h: int): bool {
 fn gui_set_dark_mode(win: int, dark: bool): bool {
     return __std_gui_set_dark_mode(win, dark)
 }
+
+fn gui_on_resize(win: int, on_resize: fn(int, int): void): bool {
+    return __std_gui_on_resize(win, on_resize)
+}
+
+fn gui_trigger_resize(win: int, width: int, height: int): bool {
+    return __std_gui_trigger_resize(win, width, height)
+}
+
+fn gui_timer(win: int, interval_ms: int, on_tick: fn(): void): int {
+    return __std_gui_timer(win, interval_ms, on_tick)
+}
+
+fn gui_trigger_timer(timer_id: int): bool {
+    return __std_gui_trigger_timer(timer_id)
+}
+
+fn gui_open_file_dialog(win: int, title: string, filter: string = "All Files (*.*)|*.*"): string {
+    return __std_gui_open_file_dialog(win, title, filter)
+}
+
+fn gui_save_file_dialog(win: int, title: string, filter: string = "All Files (*.*)|*.*"): string {
+    return __std_gui_save_file_dialog(win, title, filter)
+}

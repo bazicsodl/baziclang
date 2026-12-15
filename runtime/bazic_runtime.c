@@ -30,6 +30,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <commctrl.h>
+#include <commdlg.h>
 #include <winhttp.h>
 #include <bcrypt.h>
 #include <direct.h>
@@ -8750,6 +8751,7 @@ void __std_ws_close(int64_t id) {
 /* ===== Native OS Desktop GUI Runtime (Win32 user32/gdi32/comctl32 + POSIX fallback) ===== */
 
 typedef void (*BazicGuiClickFn)(void *env);
+typedef void (*BazicGuiResizeFn)(void *env, int64_t width, int64_t height);
 
 #ifdef _WIN32
 
@@ -8758,10 +8760,13 @@ typedef void (*BazicGuiClickFn)(void *env);
 typedef struct {
 	int64_t id;
 	int64_t parent_win_id;
-	int kind; /* 1=window, 2=label, 3=button, 4=input, 5=textarea, 6=checkbox, 7=listbox, 8=progress, 9=canvas */
+	int kind; /* 1=window, 2=label, 3=button, 4=input, 5=textarea, 6=checkbox, 7=listbox, 8=progress, 9=canvas, 10=timer */
 	HWND hwnd;
 	BazicGuiClickFn cb_fn;
 	void *cb_env;
+	BazicGuiResizeFn resize_fn;
+	void *resize_env;
+	bool dark_mode;
 	/* Double-buffered GDI canvas state */
 	HDC mem_dc;
 	HBITMAP mem_bmp;
@@ -8774,6 +8779,8 @@ static int64_t g_gui_next_id = 1;
 static int g_gui_initialized = 0;
 static int g_gui_open_windows = 0;
 static HFONT g_gui_font = NULL;
+static HBRUSH g_gui_dark_bg_brush = NULL;
+static HBRUSH g_gui_dark_ctrl_brush = NULL;
 
 static wchar_t *bazic_utf8_to_wide(const char *s) {
 	if (!s) s = "";
@@ -8820,6 +8827,8 @@ static BazicGuiSlot *bazic_gui_alloc_slot(int kind, int64_t parent_win_id) {
 }
 
 static LRESULT CALLBACK bazic_gui_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+	int64_t win_id = (int64_t)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+	BazicGuiSlot *win = bazic_gui_find(win_id);
 	switch (msg) {
 	case WM_COMMAND: {
 		int ctrl_id = (int)LOWORD(wParam);
@@ -8831,6 +8840,52 @@ static LRESULT CALLBACK bazic_gui_wndproc(HWND hwnd, UINT msg, WPARAM wParam, LP
 			}
 		}
 		return 0;
+	}
+	case WM_SIZE: {
+		if (win && win->resize_fn && wParam != SIZE_MINIMIZED) {
+			int64_t cw = (int64_t)(LOWORD(lParam));
+			int64_t ch = (int64_t)(HIWORD(lParam));
+			if (cw > 0 && ch > 0) {
+				win->resize_fn(win->resize_env, cw, ch);
+			}
+		}
+		return 0;
+	}
+	case WM_TIMER: {
+		BazicGuiSlot *t = bazic_gui_find((int64_t)wParam);
+		if (t && t->kind == 10 && t->cb_fn) {
+			t->cb_fn(t->cb_env);
+		}
+		return 0;
+	}
+	case WM_ERASEBKGND: {
+		if (win && win->dark_mode && g_gui_dark_bg_brush) {
+			RECT rc;
+			GetClientRect(hwnd, &rc);
+			FillRect((HDC)wParam, &rc, g_gui_dark_bg_brush);
+			return 1;
+		}
+		return DefWindowProcW(hwnd, msg, wParam, lParam);
+	}
+	case WM_CTLCOLORSTATIC:
+	case WM_CTLCOLORBTN: {
+		if (win && win->dark_mode && g_gui_dark_bg_brush) {
+			HDC hdc = (HDC)wParam;
+			SetTextColor(hdc, RGB(241, 245, 249));
+			SetBkColor(hdc, RGB(15, 23, 42));
+			return (LRESULT)g_gui_dark_bg_brush;
+		}
+		return DefWindowProcW(hwnd, msg, wParam, lParam);
+	}
+	case WM_CTLCOLOREDIT:
+	case WM_CTLCOLORLISTBOX: {
+		if (win && win->dark_mode && g_gui_dark_ctrl_brush) {
+			HDC hdc = (HDC)wParam;
+			SetTextColor(hdc, RGB(241, 245, 249));
+			SetBkColor(hdc, RGB(30, 41, 59));
+			return (LRESULT)g_gui_dark_ctrl_brush;
+		}
+		return DefWindowProcW(hwnd, msg, wParam, lParam);
 	}
 	case WM_DESTROY: {
 		if (g_gui_open_windows > 0) g_gui_open_windows--;
@@ -8894,6 +8949,8 @@ static void bazic_gui_ensure_init(void) {
 		-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
 		DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
 		CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+	g_gui_dark_bg_brush = CreateSolidBrush(RGB(15, 23, 42));
+	g_gui_dark_ctrl_brush = CreateSolidBrush(RGB(30, 41, 59));
 }
 
 static void bazic_gui_apply_font(HWND hwnd) {
@@ -8919,6 +8976,7 @@ int64_t __std_gui_window(char *title, int64_t width, int64_t height) {
 		return 0;
 	}
 	s->hwnd = hwnd;
+	SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)s->id);
 	g_gui_open_windows++;
 	return s->id;
 }
@@ -8937,6 +8995,9 @@ bool __std_gui_close(int64_t win_id) {
 	for (int64_t i = 1; i < g_gui_next_id; i++) {
 		BazicGuiSlot *ch = g_gui_slots[i];
 		if (ch && ch->parent_win_id == win_id) {
+			if (ch->kind == 10 && s->hwnd) {
+				KillTimer(s->hwnd, (UINT_PTR)ch->id);
+			}
 			if (ch->cb_env) {
 				__bazic_rc_release(ch->cb_env);
 				ch->cb_env = NULL;
@@ -8947,7 +9008,14 @@ bool __std_gui_close(int64_t win_id) {
 			free(ch);
 		}
 	}
+	if (s->resize_env) {
+		__bazic_rc_release(s->resize_env);
+		s->resize_env = NULL;
+	}
 	HWND hwnd = s->hwnd;
+	if (hwnd) {
+		SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+	}
 	g_gui_slots[win_id] = NULL;
 	free(s);
 	if (hwnd) {
@@ -9293,19 +9361,117 @@ bool __std_gui_set_bounds(int64_t id, int64_t x, int64_t y, int64_t w, int64_t h
 }
 
 typedef HRESULT (WINAPI *BazicDwmSetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
+typedef BOOL (WINAPI *BazicFileDialogFn)(LPOPENFILENAMEW);
 
 bool __std_gui_set_dark_mode(int64_t win_id, bool dark) {
 	BazicGuiSlot *s = bazic_gui_find(win_id);
 	if (!s || !s->hwnd) return false;
+	s->dark_mode = dark;
 	HMODULE dwm = LoadLibraryA("dwmapi.dll");
-	if (!dwm) return false;
-	BazicDwmSetAttrFn fn = (BazicDwmSetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
-	BOOL val = dark ? TRUE : FALSE;
-	if (fn) {
-		fn(s->hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &val, sizeof(val));
+	if (dwm) {
+		BazicDwmSetAttrFn fn = (BazicDwmSetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
+		BOOL val = dark ? TRUE : FALSE;
+		if (fn) {
+			fn(s->hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &val, sizeof(val));
+		}
+		FreeLibrary(dwm);
 	}
-	FreeLibrary(dwm);
+	InvalidateRect(s->hwnd, NULL, TRUE);
 	return true;
+}
+
+bool __std_gui_on_resize(int64_t win_id, BazicGuiResizeFn fn, void *env) {
+	BazicGuiSlot *s = bazic_gui_find(win_id);
+	if (!s) return false;
+	if (s->resize_env) {
+		__bazic_rc_release(s->resize_env);
+		s->resize_env = NULL;
+	}
+	s->resize_fn = fn;
+	s->resize_env = env;
+	if (env) __bazic_rc_retain(env);
+	return true;
+}
+
+bool __std_gui_trigger_resize(int64_t win_id, int64_t w, int64_t h) {
+	BazicGuiSlot *s = bazic_gui_find(win_id);
+	if (!s) return false;
+	if (s->resize_fn) {
+		s->resize_fn(s->resize_env, w, h);
+	}
+	return true;
+}
+
+int64_t __std_gui_timer(int64_t win_id, int64_t interval_ms, BazicGuiClickFn fn, void *env) {
+	BazicGuiSlot *win = bazic_gui_find(win_id);
+	if (!win || !win->hwnd) return 0;
+	BazicGuiSlot *s = bazic_gui_alloc_slot(10, win_id);
+	if (!s) return 0;
+	s->cb_fn = fn;
+	s->cb_env = env;
+	if (env) __bazic_rc_retain(env);
+	if (interval_ms < 10) interval_ms = 10;
+	SetTimer(win->hwnd, (UINT_PTR)s->id, (UINT)interval_ms, NULL);
+	return s->id;
+}
+
+bool __std_gui_trigger_timer(int64_t timer_id) {
+	BazicGuiSlot *s = bazic_gui_find(timer_id);
+	if (!s || s->kind != 10) return false;
+	if (s->cb_fn) {
+		s->cb_fn(s->cb_env);
+	}
+	return true;
+}
+
+static char *bazic_gui_file_dialog_impl(int64_t win_id, char *title, char *filter, bool is_save) {
+	HMODULE dlg = LoadLibraryA("comdlg32.dll");
+	if (!dlg) return bazic_arc_strdup("");
+	BazicFileDialogFn fn = (BazicFileDialogFn)GetProcAddress(dlg, is_save ? "GetSaveFileNameW" : "GetOpenFileNameW");
+	if (!fn) {
+		FreeLibrary(dlg);
+		return bazic_arc_strdup("");
+	}
+	BazicGuiSlot *win = bazic_gui_find(win_id);
+	wchar_t file_buf[4096];
+	file_buf[0] = L'\0';
+	wchar_t *wtitle = bazic_utf8_to_wide(title ? title : (is_save ? "Save File" : "Open File"));
+	const char *flt = (filter && filter[0] != '\0') ? filter : "All Files (*.*)|*.*";
+	wchar_t *wflt_raw = bazic_utf8_to_wide(flt);
+	size_t flen = wflt_raw ? wcslen(wflt_raw) : 0;
+	wchar_t *wflt = (wchar_t *)calloc(flen + 3, sizeof(wchar_t));
+	if (wflt && wflt_raw) {
+		for (size_t i = 0; i < flen; i++) {
+			wflt[i] = (wflt_raw[i] == L'|') ? L'\0' : wflt_raw[i];
+		}
+		wflt[flen] = L'\0';
+		wflt[flen + 1] = L'\0';
+	}
+	OPENFILENAMEW ofn;
+	memset(&ofn, 0, sizeof(ofn));
+	ofn.lStructSize = sizeof(ofn);
+	ofn.hwndOwner = (win && win->hwnd) ? win->hwnd : NULL;
+	ofn.lpstrFile = file_buf;
+	ofn.nMaxFile = (DWORD)(sizeof(file_buf) / sizeof(file_buf[0]));
+	ofn.lpstrFilter = wflt ? wflt : L"All Files (*.*)\0*.*\0";
+	ofn.nFilterIndex = 1;
+	ofn.lpstrTitle = wtitle ? wtitle : L"Select File";
+	ofn.Flags = OFN_PATHMUSTEXIST | (is_save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST) | OFN_NOCHANGEDIR;
+	BOOL ok = fn(&ofn);
+	free(wtitle);
+	free(wflt_raw);
+	free(wflt);
+	FreeLibrary(dlg);
+	if (!ok) return bazic_arc_strdup("");
+	return bazic_wide_to_arc_utf8(file_buf);
+}
+
+char *__std_gui_open_file_dialog(int64_t win_id, char *title, char *filter) {
+	return bazic_gui_file_dialog_impl(win_id, title, filter, false);
+}
+
+char *__std_gui_save_file_dialog(int64_t win_id, char *title, char *filter) {
+	return bazic_gui_file_dialog_impl(win_id, title, filter, true);
 }
 
 #else
@@ -9322,6 +9488,9 @@ typedef struct {
 	char *selected_item;
 	BazicGuiClickFn cb_fn;
 	void *cb_env;
+	BazicGuiResizeFn resize_fn;
+	void *resize_env;
+	bool dark_mode;
 } BazicGuiSlot;
 
 static BazicGuiSlot *g_gui_slots[BAZIC_GUI_MAX_WIDGETS];
@@ -9348,6 +9517,7 @@ bool __std_gui_close(int64_t id) {
 		BazicGuiSlot *c = g_gui_slots[i];
 		if (c && (c->id == id || c->parent_win_id == id)) {
 			if (c->cb_env) __bazic_rc_release(c->cb_env);
+			if (c->resize_env) __bazic_rc_release(c->resize_env);
 			free(c->text);
 			free(c->selected_item);
 			g_gui_slots[i] = NULL;
@@ -9401,7 +9571,41 @@ bool __std_gui_trigger_click(int64_t id) {
 bool __std_gui_poll_events(void) { return true; }
 bool __std_gui_run(void) { return true; }
 bool __std_gui_set_bounds(int64_t id, int64_t x, int64_t y, int64_t w, int64_t h) { (void)x;(void)y;(void)w;(void)h; return id > 0 && id < BAZIC_GUI_MAX_WIDGETS && g_gui_slots[id] != NULL; }
-bool __std_gui_set_dark_mode(int64_t id, bool dark) { (void)dark; return id > 0 && id < BAZIC_GUI_MAX_WIDGETS && g_gui_slots[id] != NULL; }
+bool __std_gui_set_dark_mode(int64_t id, bool dark) {
+	if (id <= 0 || id >= BAZIC_GUI_MAX_WIDGETS || !g_gui_slots[id]) return false;
+	g_gui_slots[id]->dark_mode = dark;
+	return true;
+}
+bool __std_gui_on_resize(int64_t id, BazicGuiResizeFn fn, void *env) {
+	if (id <= 0 || id >= BAZIC_GUI_MAX_WIDGETS || !g_gui_slots[id]) return false;
+	if (g_gui_slots[id]->resize_env) __bazic_rc_release(g_gui_slots[id]->resize_env);
+	g_gui_slots[id]->resize_fn = fn;
+	g_gui_slots[id]->resize_env = env;
+	if (env) __bazic_rc_retain(env);
+	return true;
+}
+bool __std_gui_trigger_resize(int64_t id, int64_t w, int64_t h) {
+	if (id <= 0 || id >= BAZIC_GUI_MAX_WIDGETS || !g_gui_slots[id]) return false;
+	if (g_gui_slots[id]->resize_fn) g_gui_slots[id]->resize_fn(g_gui_slots[id]->resize_env, w, h);
+	return true;
+}
+int64_t __std_gui_timer(int64_t win, int64_t interval_ms, BazicGuiClickFn fn, void *env) {
+	(void)interval_ms;
+	if (win <= 0 || win >= BAZIC_GUI_MAX_WIDGETS || !g_gui_slots[win]) return 0;
+	BazicGuiSlot *s = bazic_gui_alloc_posix(10, win, "");
+	if (!s) return 0;
+	s->cb_fn = fn;
+	s->cb_env = env;
+	if (env) __bazic_rc_retain(env);
+	return s->id;
+}
+bool __std_gui_trigger_timer(int64_t id) {
+	if (id <= 0 || id >= BAZIC_GUI_MAX_WIDGETS || !g_gui_slots[id]) return false;
+	if (g_gui_slots[id]->cb_fn) g_gui_slots[id]->cb_fn(g_gui_slots[id]->cb_env);
+	return true;
+}
+char *__std_gui_open_file_dialog(int64_t win, char *title, char *filter) { (void)win;(void)title;(void)filter; return bazic_arc_strdup(""); }
+char *__std_gui_save_file_dialog(int64_t win, char *title, char *filter) { (void)win;(void)title;(void)filter; return bazic_arc_strdup(""); }
 
 #endif
 

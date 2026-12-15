@@ -730,6 +730,8 @@ type __std_gui_widget struct {
 	items    []string
 	selIdx   int
 	onClick  func()
+	onResize func(int64, int64)
+	darkMode bool
 	drawOps  int64
 }
 
@@ -912,9 +914,57 @@ func __std_gui_set_bounds(id, x, y, w, h int64) bool {
 }
 func __std_gui_set_dark_mode(win int64, dark bool) bool {
 	__std_gui_mu.Lock()
+	w := __std_gui_widgets[win]
+	if w != nil {
+		w.darkMode = dark
+	}
+	__std_gui_mu.Unlock()
+	return w != nil
+}
+func __std_gui_on_resize(win int64, cb func(int64, int64)) bool {
+	__std_gui_mu.Lock()
+	w := __std_gui_widgets[win]
+	if w != nil {
+		w.onResize = cb
+	}
+	__std_gui_mu.Unlock()
+	return w != nil
+}
+func __std_gui_trigger_resize(win, width, height int64) bool {
+	__std_gui_mu.Lock()
+	w := __std_gui_widgets[win]
+	var cb func(int64, int64)
+	if w != nil {
+		cb = w.onResize
+	}
+	__std_gui_mu.Unlock()
+	if w == nil {
+		return false
+	}
+	if cb != nil {
+		cb(width, height)
+	}
+	return true
+}
+func __std_gui_timer(win, intervalMs int64, cb func()) int64 {
+	__std_gui_mu.Lock()
 	_, ok := __std_gui_widgets[win]
 	__std_gui_mu.Unlock()
-	return ok
+	if !ok {
+		return 0
+	}
+	t := __std_gui_alloc(win, "timer", "")
+	t.onClick = cb
+	return t.id
+}
+func __std_gui_trigger_timer(timerID int64) bool {
+	return __std_gui_trigger_click(timerID)
+}
+func __std_gui_open_file_dialog(win int64, title, filter string) string {
+	return ""
+}
+func __std_gui_save_file_dialog(win int64, title, filter string) string {
+	return ""
 }
 
 func __std_str_index_of(s, needle string) int64 {

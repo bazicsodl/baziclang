@@ -8,8 +8,10 @@ fn run_desktop_app(headless_verify: bool): bool {
     let _ = gui_set_dark_mode(win, true)
 
     let clicks = signal_new(0)
-    let title_lbl = gui_label(win, "Bazic Native Win32 Desktop GUI (Flexbox Auto-Layout + Dark Mode)", 0, 0, 10, 10)
-    let status_lbl = gui_label(win, "Clicks: 0", 0, 0, 10, 10)
+    let ticks = signal_new(0)
+    let last_w = signal_new(760)
+    let title_lbl = gui_label(win, "Bazic Native Win32 Desktop GUI (Responsive Flexbox + Timers + Dark Mode)", 0, 0, 10, 10)
+    let status_lbl = gui_label(win, "Clicks: 0 | Ticks: 0", 0, 0, 10, 10)
     let name_input = gui_input(win, "Enter task name...", 0, 0, 10, 10)
     let active_cb = gui_checkbox(win, "Enable High-Performance Mode", 0, 0, 10, 10, true)
     let prog = gui_progress(win, 0, 0, 10, 10)
@@ -65,6 +67,19 @@ fn run_desktop_app(headless_verify: bool): bool {
 
     let placed = gui_layout_apply(root_layout, 0, 0, 760, 495)
 
+    // Responsive WM_SIZE auto-reflow
+    let _ = gui_on_resize(win, fn(w: int, h: int): void {
+        signal_set(last_w, w)
+        let _ = gui_layout_apply(root_layout, 0, 0, w, h)
+    })
+
+    // Native WM_TIMER live tick callback
+    let ticker = gui_timer(win, 1000, fn(): void {
+        let t = signal_get(ticks) + 1
+        signal_set(ticks, t)
+        let _ = gui_set_text(status_lbl, "Clicks: " + str(signal_get(clicks)) + " | Ticks: " + str(t))
+    })
+
     // Render crisp 2D graphics on the auto-sized GDI canvas
     let _ = gui_canvas_clear(canvas, gui_rgb(15, 23, 42))
     let _ = gui_canvas_rect(canvas, 20, 20, 345, 60, gui_rgb(30, 58, 138))
@@ -82,11 +97,15 @@ fn run_desktop_app(headless_verify: bool): bool {
         let ok_cleared = gui_get_text(name_input) == ""
         let ok_cb = gui_get_checked(active_cb)
         let ok_sel = gui_listbox_selected(list) == "Native LLVM -O2 Compiler"
+        let _ = gui_trigger_resize(win, 1024, 680)
+        let ok_resize = signal_get(last_w) == 1024
+        let _ = gui_trigger_timer(ticker)
+        let ok_timer = ticker > 0 && signal_get(ticks) == 1 && gui_get_text(status_lbl) == "Clicks: 2 | Ticks: 1"
         let _ = gui_trigger_click(reset_btn)
         let ok_reset = signal_get(clicks) == 0 && gui_get_text(status_lbl) == "Clicks: 0"
         let _ = gui_set_title(win, "Verified OK")
         let _ = gui_close(win)
-        return placed == 9 && title_lbl > 0 && ok_clicks && ok_status && ok_cleared && ok_cb && ok_sel && ok_reset
+        return placed == 9 && title_lbl > 0 && ok_clicks && ok_status && ok_cleared && ok_cb && ok_sel && ok_resize && ok_timer && ok_reset
     }
 
     let _ = gui_show(win)

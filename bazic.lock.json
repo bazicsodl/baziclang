@@ -10,9 +10,9 @@
       },
       "integrity": {
         "algorithm": "sha256",
-        "checksum": "dbd1d1034dbf2e1da01bbef21e25383f87a14c16917f7b3299228001606ef4fa"
+        "checksum": "1a25614a6bdfaa3767a830d790785f06e35eb9a9542d47c0e58859f53252f693"
       },
-      "signature": "9nQNmAcduVRNiAP7gZAYJvPJ9TfM90nkJ3DKI8DiewcijNnxxj+/MYLnBfIqNfKyzjCxZJUIlx6Mtk8JlHX0Dw=="
+      "signature": "YVHzg0WVgkvr23Xj3R2C90NG3XONq+Oc6ThQ6gEe6yZUJu0JuJvjuy6ckLtPUFw5dkLDuvvcn1JfnSPnj91iDA=="
     },
     "stdutil": {
       "provenance": {
@@ -26,5 +26,5 @@
       "signature": "u6XRx/1ZgoNSgTIARCDf/2nsebeF0/rWRqdh/rAmWePanHF6gKK3ayfJyCOjtIXd+JRshqpRU0KMWz5/+2vADA=="
     }
   },
-  "generated_at": "2026-12-15T21:30:15Z"
+  "generated_at": "2026-12-15T21:33:28Z"
 }

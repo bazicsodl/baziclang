@@ -2791,6 +2791,50 @@ func (p llvmCallEmitPlan) emit() (string, string, ast.Type, bool) {
 		}
 		return b.String(), res, ast.TypeInt, true
 	}
+	if st.Func == "__std_gui_on_resize" && len(st.Args) == 2 {
+		var b strings.Builder
+		winCode, winVal, _, ok0 := emitExprMIRLLVM(ctx, st.Args[0], funcs)
+		cbCode, cbVal, cbT, ok1 := emitExprMIRLLVM(ctx, st.Args[1], funcs)
+		if !ok0 || !ok1 || !baztypes.IsFunc(cbT) {
+			return "", "", ast.TypeInvalid, false
+		}
+		b.WriteString(winCode)
+		b.WriteString(cbCode)
+		fnPtr := ctx.ir.nextTmp()
+		envPtr := ctx.ir.nextTmp()
+		rawRes := ctx.ir.nextTmp()
+		res := ctx.ir.nextTmp()
+		b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicClosure %s, 0\n", fnPtr, cbVal))
+		b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicClosure %s, 1\n", envPtr, cbVal))
+		b.WriteString(fmt.Sprintf("  %s = call zeroext i1 @__std_gui_on_resize(i64 %s, ptr %s, ptr %s)\n", rawRes, winVal, fnPtr, envPtr))
+		b.WriteString(fmt.Sprintf("  %s = zext i1 %s to i8\n", res, rawRes))
+		if isOwnedFreshExpr(st.Args[1]) {
+			emitARCReleaseValue(&b, ctx, cbT, cbVal)
+		}
+		return b.String(), res, ast.TypeBool, true
+	}
+	if st.Func == "__std_gui_timer" && len(st.Args) == 3 {
+		var b strings.Builder
+		winCode, winVal, _, ok0 := emitExprMIRLLVM(ctx, st.Args[0], funcs)
+		intCode, intVal, _, ok1 := emitExprMIRLLVM(ctx, st.Args[1], funcs)
+		cbCode, cbVal, cbT, ok2 := emitExprMIRLLVM(ctx, st.Args[2], funcs)
+		if !ok0 || !ok1 || !ok2 || !baztypes.IsFunc(cbT) {
+			return "", "", ast.TypeInvalid, false
+		}
+		b.WriteString(winCode)
+		b.WriteString(intCode)
+		b.WriteString(cbCode)
+		fnPtr := ctx.ir.nextTmp()
+		envPtr := ctx.ir.nextTmp()
+		res := ctx.ir.nextTmp()
+		b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicClosure %s, 0\n", fnPtr, cbVal))
+		b.WriteString(fmt.Sprintf("  %s = extractvalue %%BazicClosure %s, 1\n", envPtr, cbVal))
+		b.WriteString(fmt.Sprintf("  %s = call i64 @__std_gui_timer(i64 %s, i64 %s, ptr %s, ptr %s)\n", res, winVal, intVal, fnPtr, envPtr))
+		if isOwnedFreshExpr(st.Args[2]) {
+			emitARCReleaseValue(&b, ctx, cbT, cbVal)
+		}
+		return b.String(), res, ast.TypeInt, true
+	}
 	if code, value, typ, ok := emitLoweredBuiltinExprMIR(ctx, st.Func, st.Args, funcs); ok {
 		return code, value, typ, true
 	}

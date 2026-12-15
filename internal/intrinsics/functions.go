@@ -203,6 +203,12 @@ func FunctionSpecs(typeAliases map[string]ast.Type) []FunctionSpec {
 		spec("__std_gui_run", ast.TypeBool),
 		spec("__std_gui_set_bounds", ast.TypeBool, ast.TypeInt, ast.TypeInt, ast.TypeInt, ast.TypeInt, ast.TypeInt),
 		spec("__std_gui_set_dark_mode", ast.TypeBool, ast.TypeInt, ast.TypeBool),
+		spec("__std_gui_on_resize", ast.TypeBool, ast.TypeInt, baztypes.Func([]ast.Type{ast.TypeInt, ast.TypeInt}, ast.TypeVoid)),
+		spec("__std_gui_trigger_resize", ast.TypeBool, ast.TypeInt, ast.TypeInt, ast.TypeInt),
+		spec("__std_gui_timer", ast.TypeInt, ast.TypeInt, ast.TypeInt, baztypes.Func(nil, ast.TypeVoid)),
+		spec("__std_gui_trigger_timer", ast.TypeBool, ast.TypeInt),
+		spec("__std_gui_open_file_dialog", ast.TypeString, ast.TypeInt, ast.TypeString, ast.TypeString),
+		spec("__std_gui_save_file_dialog", ast.TypeString, ast.TypeInt, ast.TypeString, ast.TypeString),
 		// String slicing & indexing helpers
 		spec("__std_str_index_of", ast.TypeInt, ast.TypeString, ast.TypeString),
 		spec("__std_str_slice", ast.TypeString, ast.TypeString, ast.TypeInt, ast.TypeInt),

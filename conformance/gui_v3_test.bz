@@ -1,0 +1,31 @@
+import "std"
+
+fn test_gui_v3_resize_timer_and_dark_mode(): bool {
+    let win = gui_window("Responsive Studio", 640, 480)
+    if win <= 0 {
+        return false
+    }
+    let ok_dark = gui_set_dark_mode(win, true)
+    let lbl = gui_label(win, "Ready", 0, 0, 10, 10)
+    let root = gui_vstack([gui_item(lbl, flex: 1)], padding: 12)
+
+    let dims = signal_new(0)
+    let ok_reg = gui_on_resize(win, fn(w: int, h: int): void {
+        signal_set(dims, w * 10000 + h)
+        let _ = gui_layout_apply(root, 0, 0, w, h)
+    })
+    let ok_trig_r = gui_trigger_resize(win, 1280, 720)
+    let ok_dims = signal_get(dims) == 12800720
+
+    let ticks = signal_new(0)
+    let tid = gui_timer(win, 50, fn(): void {
+        signal_set(ticks, signal_get(ticks) + 1)
+        let _ = gui_set_text(lbl, "Tick " + str(signal_get(ticks)))
+    })
+    let ok_t1 = gui_trigger_timer(tid)
+    let ok_t2 = gui_trigger_timer(tid)
+    let ok_ticks = tid > 0 && signal_get(ticks) == 2 && gui_get_text(lbl) == "Tick 2"
+
+    let ok_close = gui_close(win)
+    return ok_dark && ok_reg && ok_trig_r && ok_dims && ok_t1 && ok_t2 && ok_ticks && ok_close
+}
