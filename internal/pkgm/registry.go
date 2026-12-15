@@ -623,6 +623,9 @@ func AxiomVerify(root string) error {
 	}
 	lock, err := LoadAxiomLockfile(root)
 	if err != nil {
+		if len(m.Deps) == 0 && os.IsNotExist(err) {
+			return nil
+		}
 		return fmt.Errorf("missing or invalid %s: %w (run 'axiom-pm install')", AxiomLockFile, err)
 	}
 	if lock.Version < 3 {

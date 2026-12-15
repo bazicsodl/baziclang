@@ -424,10 +424,14 @@ func normalizeImportTarget(path string) (string, error) {
 	}
 	if info.IsDir() {
 		mainFile := filepath.Join(path, "main.bz")
-		if _, err := os.Stat(mainFile); err != nil {
-			return "", fmt.Errorf("package directory '%s' missing main.bz", path)
+		if _, err := os.Stat(mainFile); err == nil {
+			return filepath.Clean(mainFile), nil
 		}
-		return filepath.Clean(mainFile), nil
+		srcMain := filepath.Join(path, "src", "main.bz")
+		if _, err := os.Stat(srcMain); err == nil {
+			return filepath.Clean(srcMain), nil
+		}
+		return "", fmt.Errorf("package directory '%s' missing main.bz", path)
 	}
 	return filepath.Clean(path), nil
 }
@@ -507,6 +511,19 @@ func SaveLockfile(root string, l *Lockfile) error {
 func resolveAliasImport(root, alias string) (string, error) {
 	if err := validateAlias(alias); err != nil {
 		return "", err
+	}
+	if axiomLock, err := LoadAxiomLockfile(root); err == nil {
+		if locked, ok := axiomLock.Packages[alias]; ok {
+			pkgDir := filepath.Join(root, ".bazic", "pkg", alias)
+			sum, err := checksumDir(pkgDir)
+			if err != nil {
+				return "", fmt.Errorf("could not verify package '%s': %w", alias, err)
+			}
+			if sum != locked.SHA256 {
+				return "", fmt.Errorf("checksum mismatch for package '%s': expected %s got %s; run 'axiom-pm install'", alias, locked.SHA256, sum)
+			}
+			return normalizeImportTarget(pkgDir)
+		}
 	}
 	lock, err := LoadLockfile(root)
 	if err != nil {

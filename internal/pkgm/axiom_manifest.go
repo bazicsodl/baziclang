@@ -31,6 +31,27 @@ func (d AxiomDepSpec) Kind() string {
 	return "registry"
 }
 
+// NativeConfig describes native C/C++ build and link metadata in axiom.toml [native].
+type NativeConfig struct {
+	Libs        []string
+	LibDirs     []string
+	IncludeDirs []string
+	CSources    []string
+	CFlags      []string
+	LDFlags     []string
+	PkgConfig   []string
+}
+
+func (n NativeConfig) IsEmpty() bool {
+	return len(n.Libs) == 0 &&
+		len(n.LibDirs) == 0 &&
+		len(n.IncludeDirs) == 0 &&
+		len(n.CSources) == 0 &&
+		len(n.CFlags) == 0 &&
+		len(n.LDFlags) == 0 &&
+		len(n.PkgConfig) == 0
+}
+
 // AxiomManifest is the official axiom-pm project manifest (axiom.toml).
 type AxiomManifest struct {
 	Name        string
@@ -40,6 +61,7 @@ type AxiomManifest struct {
 	Entry       string
 	RegistryURL string
 	Deps        map[string]AxiomDepSpec
+	Native      NativeConfig
 }
 
 func HasAxiomManifest(root string) bool {
@@ -124,7 +146,29 @@ func FormatAxiomTOML(m *AxiomManifest) string {
 			b.WriteString(fmt.Sprintf("%s = %q\n", k, ver))
 		}
 	}
+
+	if !m.Native.IsEmpty() {
+		b.WriteString("\n[native]\n")
+		writeTOMLStringArray(&b, "libs", m.Native.Libs)
+		writeTOMLStringArray(&b, "lib_dirs", m.Native.LibDirs)
+		writeTOMLStringArray(&b, "include_dirs", m.Native.IncludeDirs)
+		writeTOMLStringArray(&b, "c_sources", m.Native.CSources)
+		writeTOMLStringArray(&b, "cflags", m.Native.CFlags)
+		writeTOMLStringArray(&b, "ldflags", m.Native.LDFlags)
+		writeTOMLStringArray(&b, "pkg_config", m.Native.PkgConfig)
+	}
 	return b.String()
+}
+
+func writeTOMLStringArray(b *strings.Builder, key string, items []string) {
+	if len(items) == 0 {
+		return
+	}
+	quoted := make([]string, len(items))
+	for i, s := range items {
+		quoted[i] = fmt.Sprintf("%q", s)
+	}
+	b.WriteString(fmt.Sprintf("%s = [%s]\n", key, strings.Join(quoted, ", ")))
 }
 
 func ParseAxiomTOML(src string) (*AxiomManifest, error) {
@@ -186,6 +230,29 @@ func ParseAxiomTOML(src string) (*AxiomManifest, error) {
 				return nil, fmt.Errorf("axiom.toml:%d: dependency '%s': %w", lineNo+1, key, err)
 			}
 			m.Deps[key] = dep
+		case "native":
+			arr, err := parseTOMLStringArray(val)
+			if err != nil {
+				return nil, fmt.Errorf("axiom.toml:%d: [native].%s: %w", lineNo+1, key, err)
+			}
+			switch key {
+			case "libs":
+				m.Native.Libs = arr
+			case "lib_dirs":
+				m.Native.LibDirs = arr
+			case "include_dirs":
+				m.Native.IncludeDirs = arr
+			case "c_sources":
+				m.Native.CSources = arr
+			case "cflags":
+				m.Native.CFlags = arr
+			case "ldflags":
+				m.Native.LDFlags = arr
+			case "pkg_config":
+				m.Native.PkgConfig = arr
+			default:
+				return nil, fmt.Errorf("axiom.toml:%d: unknown [native] field '%s'", lineNo+1, key)
+			}
 		}
 	}
 	if m.Name == "" {
@@ -327,4 +394,108 @@ func splitTOMLInlineTable(s string) []string {
 		out = append(out, tail)
 	}
 	return out
+}
+
+func parseTOMLStringArray(val string) ([]string, error) {
+	val = strings.TrimSpace(val)
+	if strings.HasPrefix(val, "\"") {
+		s, err := unquoteTOMLString(val)
+		if err != nil {
+			return nil, err
+		}
+		return []string{s}, nil
+	}
+	if !strings.HasPrefix(val, "[") || !strings.HasSuffix(val, "]") {
+		return nil, fmt.Errorf("expected string array [...], got %q", val)
+	}
+	inner := strings.TrimSpace(val[1 : len(val)-1])
+	if inner == "" {
+		return nil, nil
+	}
+	parts := splitTOMLInlineTable(inner)
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		s, err := unquoteTOMLString(strings.TrimSpace(p))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, nil
+}
+
+// CollectNativeBuildConfig merges [native] build metadata from projectRoot/axiom.toml
+// and every installed package in projectRoot/.bazic/pkg/*/axiom.toml, resolving
+// relative paths against each manifest's own directory.
+func CollectNativeBuildConfig(projectRoot string) (NativeConfig, error) {
+	var merged NativeConfig
+	if strings.TrimSpace(projectRoot) == "" {
+		return merged, nil
+	}
+	seenLibs := map[string]bool{}
+	seenLibDirs := map[string]bool{}
+	seenIncDirs := map[string]bool{}
+	seenCSrc := map[string]bool{}
+	seenCFlags := map[string]bool{}
+	seenLDFlags := map[string]bool{}
+	seenPkgCfg := map[string]bool{}
+
+	appendUnique := func(dst *[]string, seen map[string]bool, items []string, baseDir string, resolvePath bool) {
+		for _, item := range items {
+			item = strings.TrimSpace(item)
+			if item == "" {
+				continue
+			}
+			v := item
+			if resolvePath && !filepath.IsAbs(v) {
+				v = filepath.Clean(filepath.Join(baseDir, filepath.FromSlash(v)))
+			}
+			if !seen[v] {
+				seen[v] = true
+				*dst = append(*dst, v)
+			}
+		}
+	}
+
+	addFromDir := func(dir string) error {
+		if !HasAxiomManifest(dir) {
+			return nil
+		}
+		m, err := LoadAxiomManifest(dir)
+		if err != nil {
+			return err
+		}
+		if m.Native.IsEmpty() {
+			return nil
+		}
+		appendUnique(&merged.CSources, seenCSrc, m.Native.CSources, dir, true)
+		appendUnique(&merged.IncludeDirs, seenIncDirs, m.Native.IncludeDirs, dir, true)
+		appendUnique(&merged.LibDirs, seenLibDirs, m.Native.LibDirs, dir, true)
+		appendUnique(&merged.Libs, seenLibs, m.Native.Libs, dir, false)
+		appendUnique(&merged.CFlags, seenCFlags, m.Native.CFlags, dir, false)
+		appendUnique(&merged.LDFlags, seenLDFlags, m.Native.LDFlags, dir, false)
+		appendUnique(&merged.PkgConfig, seenPkgCfg, m.Native.PkgConfig, dir, false)
+		return nil
+	}
+
+	if err := addFromDir(projectRoot); err != nil {
+		return merged, err
+	}
+	pkgRoot := filepath.Join(projectRoot, ".bazic", "pkg")
+	entries, err := os.ReadDir(pkgRoot)
+	if err == nil {
+		names := make([]string, 0, len(entries))
+		for _, e := range entries {
+			if e.IsDir() {
+				names = append(names, e.Name())
+			}
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if err := addFromDir(filepath.Join(pkgRoot, name)); err != nil {
+				return merged, err
+			}
+		}
+	}
+	return merged, nil
 }

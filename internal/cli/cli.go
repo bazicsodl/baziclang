@@ -123,6 +123,8 @@ func Run(args []string, opts Options) int {
 		return webCmd(name, args[2:])
 	case "ui":
 		return uiCmd(name, args[2:])
+	case "bindgen":
+		return bindgenCmd(name, args[2:])
 	case "version":
 		fmt.Printf("%s %s\n", name, version)
 		return 0

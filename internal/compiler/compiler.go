@@ -312,18 +312,27 @@ func buildLLVM(opts BuildOptions) error {
 	sqliteEnabled := strings.TrimSpace(os.Getenv("BAZIC_SQLITE")) != ""
 	runtimeInput := compileOrReuseRuntimeObject(clangPath, runtimeFile, optFlag, opts.Debug, extraFlags, sqliteEnabled)
 
+	nativeInputs, err := prepareNativeBuildInputs(opts.Input, clangPath, optFlag, opts.Debug, isSharedLib)
+	if err != nil {
+		return err
+	}
+
 	if isStaticLib {
-		return buildLLVMStaticLib(opts, clangPath, irFile, runtimeFile, runtimeInput, optFlag, extraFlags, sqliteEnabled, tmpDir)
+		return buildLLVMStaticLib(opts, clangPath, irFile, runtimeFile, runtimeInput, optFlag, extraFlags, sqliteEnabled, nativeInputs, tmpDir)
 	}
 	if isSharedLib {
-		return buildLLVMSharedLib(opts, clangPath, irFile, runtimeFile, runtimeInput, optFlag, extraFlags, sqliteEnabled)
+		return buildLLVMSharedLib(opts, clangPath, irFile, runtimeFile, runtimeInput, optFlag, extraFlags, sqliteEnabled, nativeInputs)
 	}
 
 	// Content-addressed LLVM module object cache: skips expensive IR -O2 codegen on unchanged modules.
 	modObj := compileOrReuseLLVMModuleObject(clangPath, irFile, ir, optFlag, opts.Debug, extraFlags)
 
-	// Content-addressed final binary cache: instant copy (<10ms) when IR + runtime + flags are identical.
-	exeCacheKey := computeLLVMExeCacheKey(clangPath, ir, runtimeInput, optFlag, opts.Debug, extraFlags, sqliteEnabled)
+	// Content-addressed final binary cache: instant copy (<10ms) when IR + runtime + native deps + flags are identical.
+	cacheFlags := extraFlags
+	if nativeInputs.CacheSalt != "" {
+		cacheFlags = append(append([]string(nil), extraFlags...), "native:"+nativeInputs.CacheSalt)
+	}
+	exeCacheKey := computeLLVMExeCacheKey(clangPath, ir, runtimeInput, optFlag, opts.Debug, cacheFlags, sqliteEnabled)
 	exeCacheDir := filepath.Join(os.TempDir(), "bazic-exe-cache")
 	cachedExe := filepath.Join(exeCacheDir, "exe-"+exeCacheKey+filepath.Ext(opts.Out))
 	if info, err := os.Stat(cachedExe); err == nil && info.Size() > 0 {
@@ -345,6 +354,8 @@ func buildLLVM(opts BuildOptions) error {
 	}
 	args = append(args, extraFlags...)
 	args = append(args, modObj, runtimeInput)
+	args = append(args, nativeInputs.ObjectFiles...)
+	args = append(args, nativeInputs.LinkFlags...)
 	if runtime.GOOS == "windows" {
 		args = append(args, "-lwinhttp", "-lws2_32", "-lbcrypt", "-luser32", "-lgdi32", "-lcomctl32")
 	} else {
@@ -469,7 +480,7 @@ func compileOrReuseRuntimeObject(clangPath, runtimeFile, optFlag string, debug b
 	return objPath
 }
 
-func buildLLVMStaticLib(opts BuildOptions, clangPath, irFile, runtimeFile, runtimeInput, optFlag string, extraFlags []string, sqliteEnabled bool, tmpDir string) error {
+func buildLLVMStaticLib(opts BuildOptions, clangPath, irFile, runtimeFile, runtimeInput, optFlag string, extraFlags []string, sqliteEnabled bool, nativeInputs nativeBuildInputs, tmpDir string) error {
 	mainObj := filepath.Join(tmpDir, "bazic_mod.o")
 	cArgs := []string{"-c", optFlag}
 	if opts.Debug {
@@ -510,7 +521,9 @@ func buildLLVMStaticLib(opts BuildOptions, clangPath, irFile, runtimeFile, runti
 	if err := os.MkdirAll(filepath.Dir(opts.Out), 0755); err != nil {
 		return err
 	}
-	arCmd := exec.Command(arTool, "rcs", opts.Out, mainObj, rtObj)
+	arArgs := []string{"rcs", opts.Out, mainObj, rtObj}
+	arArgs = append(arArgs, nativeInputs.ObjectFiles...)
+	arCmd := exec.Command(arTool, arArgs...)
 	arCmd.Stdout = os.Stdout
 	arCmd.Stderr = os.Stderr
 	if err := arCmd.Run(); err != nil {
@@ -529,7 +542,7 @@ func buildLLVMStaticLib(opts BuildOptions, clangPath, irFile, runtimeFile, runti
 	return nil
 }
 
-func buildLLVMSharedLib(opts BuildOptions, clangPath, irFile, runtimeFile, runtimeInput, optFlag string, extraFlags []string, sqliteEnabled bool) error {
+func buildLLVMSharedLib(opts BuildOptions, clangPath, irFile, runtimeFile, runtimeInput, optFlag string, extraFlags []string, sqliteEnabled bool, nativeInputs nativeBuildInputs) error {
 	_ = os.Remove(opts.Out)
 	if err := os.MkdirAll(filepath.Dir(opts.Out), 0755); err != nil {
 		return err
@@ -553,6 +566,8 @@ func buildLLVMSharedLib(opts BuildOptions, clangPath, irFile, runtimeFile, runti
 	args = append(args, "-w", "-o", opts.Out)
 	args = append(args, extraFlags...)
 	args = append(args, irFile, rtArg)
+	args = append(args, nativeInputs.ObjectFiles...)
+	args = append(args, nativeInputs.LinkFlags...)
 	if runtime.GOOS == "windows" {
 		args = append(args, "-static-libgcc", "-Wl,--export-all-symbols", "-lwinhttp", "-lws2_32", "-lbcrypt", "-luser32", "-lgdi32", "-lcomctl32")
 	} else {
@@ -1095,7 +1110,9 @@ func assignInternalSymbolNames(prog *ast.Program, packageID string, aliasImporte
 				d.InternalName = d.Name
 			}
 		case *ast.FuncDecl:
-			if aliasImported {
+			if d.IsExtern {
+				d.InternalName = d.Name
+			} else if aliasImported {
 				d.InternalName = manglePackageSymbol(packageID, d.Name)
 			} else if d.InternalName == "" {
 				d.InternalName = d.Name
