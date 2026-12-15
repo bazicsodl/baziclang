@@ -1,0 +1,62 @@
+import "std"
+
+struct ErgUser {
+    name: string
+    age: int
+    tags: []string
+}
+
+fn format_greeting(name: string, prefix: string = "Hello", suffix: string = "!"): string {
+    return prefix + ", " + name + suffix
+}
+
+fn make_tagged_user(name: string, age: int = 19, tags: []string = []): ErgUser {
+    return ErgUser { name, age, tags }
+}
+
+fn test_raw_multiline_strings_and_dollar_escape(): bool {
+    let raw = `SELECT "name" FROM users
+WHERE tag = '${literal}'`
+    let has_nl = raw.contains("\n")
+    let has_lit = raw.contains("'\${literal}'")
+    let escaped = "price is \$100 and \${not_interp}"
+    return has_nl && has_lit && escaped.contains("$100") && escaped.contains("\${not_interp}")
+}
+
+fn test_struct_shorthand_and_empty_array_inference(): bool {
+    let name = "Churchill"
+    let age = 20
+    let u1 = ErgUser { name, age, tags: [] }
+    let u2 = make_tagged_user("Bazic")
+    return u1.name == "Churchill" && u1.age == 20 && u1.tags.len() == 0 && u2.age == 19 && u2.tags.len() == 0
+}
+
+fn test_default_params_and_named_arguments(): bool {
+    let g1 = format_greeting("Bazic")
+    let g2 = format_greeting("Bazic", suffix: "?")
+    let g3 = format_greeting(suffix: "!!!", prefix: "Welcome", name: "World")
+    let u = make_tagged_user(tags: ["compiler", "llvm"], name: "Ada")
+    return g1 == "Hello, Bazic!" && g2 == "Hello, Bazic?" && g3 == "Welcome, World!!!" && u.name == "Ada" && u.age == 19 && u.tags.len() == 2
+}
+
+fn test_fluent_builtin_methods(): bool {
+    let s = "  Bazic-Lang v2  "
+    let cleaned = s.trim().lower().replace("v2", "v2.0")
+    let parts = "a,b,c".split(",")
+    let idx = cleaned.index_of("lang")
+    let sub = cleaned.slice(idx, 4)
+
+    let nums: []int = []
+    nums = nums.push(10).push(20).push(30)
+
+    let m = Map[string, int] { "one": 1, "two": 2 }
+    let has_one = m.has("one")
+    let ks = m.keys()
+    m.delete("one")
+    let after_del = !m.has("one") && m.len() == 1
+
+    return cleaned == "bazic-lang v2.0" && cleaned.starts_with("bazic") && cleaned.ends_with("2.0") &&
+        parts.len() == 3 && parts[1] == "b" && sub == "lang" &&
+        nums.len() == 3 && nums[2] == 30 &&
+        has_one && ks.len() == 2 && after_del
+}

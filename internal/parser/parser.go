@@ -1211,17 +1211,33 @@ func (p *Parser) parsePostfix() (ast.Expr, error) {
 	for {
 		if p.match(lexer.LParen) {
 			args := []ast.Expr{}
+			argNames := []string{}
+			hasNamed := false
 			if !p.check(lexer.RParen) {
 				for {
+					argName := ""
+					if p.peek().Kind == lexer.Ident && p.peekNext().Kind == lexer.Colon {
+						nameTok := p.peek()
+						p.pos += 2 // consume Ident and ':'
+						argName = nameTok.Lexeme
+						hasNamed = true
+					}
 					arg, err := p.parseExpr()
 					if err != nil {
 						return nil, err
 					}
 					args = append(args, arg)
+					argNames = append(argNames, argName)
 					if !p.match(lexer.Comma) {
 						break
 					}
+					if p.check(lexer.RParen) {
+						break
+					}
 				}
+			}
+			if !hasNamed {
+				argNames = nil
 			}
 			if _, err := p.consume(lexer.RParen, "expected ')' after arguments"); err != nil {
 				return nil, err
@@ -1233,6 +1249,7 @@ func (p *Parser) parsePostfix() (ast.Expr, error) {
 					NodeInfo: ast.NodeInfo{Range: source.Join(target.Span(), endTok.Span)},
 					Callee:   target.Name,
 					Args:     args,
+					ArgNames: argNames,
 				}
 			case *ast.FieldAccessExpr:
 				expr = &ast.CallExpr{
@@ -1240,12 +1257,14 @@ func (p *Parser) parsePostfix() (ast.Expr, error) {
 					Receiver: target.Object,
 					Method:   target.Field,
 					Args:     args,
+					ArgNames: argNames,
 				}
 			default:
 				expr = &ast.CallExpr{
 					NodeInfo:   ast.NodeInfo{Range: source.Join(expr.Span(), endTok.Span)},
 					CalleeExpr: expr,
 					Args:       args,
+					ArgNames:   argNames,
 				}
 			}
 			continue
@@ -1449,7 +1468,7 @@ func (p *Parser) parsePrimary() (ast.Expr, error) {
 			name = fmt.Sprintf("%s[%s]", name, strings.Join(args, ","))
 			nameSpan = source.Join(nameSpan, p.previous().Span)
 		}
-		if p.allowStructLiteral && p.check(lexer.LBrace) && p.looksLikeStructLiteral() {
+		if p.allowStructLiteral && p.check(lexer.LBrace) && p.looksLikeStructLiteralFor(name) {
 			p.pos++
 			fields := make([]ast.StructLitField, 0, 4)
 			if !p.check(lexer.RBrace) {
@@ -1458,12 +1477,17 @@ func (p *Parser) parsePrimary() (ast.Expr, error) {
 					if err != nil {
 						return nil, err
 					}
-					if _, err := p.consume(lexer.Colon, "expected ':' in struct literal"); err != nil {
-						return nil, err
-					}
-					fVal, err := p.parseExpr()
-					if err != nil {
-						return nil, err
+					var fVal ast.Expr
+					if p.match(lexer.Colon) {
+						fVal, err = p.parseExpr()
+						if err != nil {
+							return nil, err
+						}
+					} else {
+						fVal = &ast.IdentExpr{
+							NodeInfo: ast.NodeInfo{Range: fName.Span},
+							Name:     fName.Lexeme,
+						}
 					}
 					fields = append(fields, ast.StructLitField{
 						Range: source.Join(fName.Span, fVal.Span()),
@@ -1472,6 +1496,10 @@ func (p *Parser) parsePrimary() (ast.Expr, error) {
 					})
 					p.optionalSemicolons()
 					if p.match(lexer.Comma) || p.match(lexer.Semicolon) {
+						p.optionalSemicolons()
+						if p.check(lexer.RBrace) {
+							break
+						}
 						continue
 					}
 					if p.check(lexer.Ident) {
@@ -1674,10 +1702,18 @@ func (p *Parser) parseParams() ([]ast.Param, error) {
 		if err != nil {
 			return nil, err
 		}
+		var defExpr ast.Expr
+		if p.match(lexer.Equal) {
+			defExpr, err = p.parseExpr()
+			if err != nil {
+				return nil, err
+			}
+		}
 		params = append(params, ast.Param{
-			Range: source.Join(paramName.Span, p.previous().Span),
-			Name:  paramName.Lexeme,
-			Type:  paramType,
+			Range:   source.Join(paramName.Span, p.previous().Span),
+			Name:    paramName.Lexeme,
+			Type:    paramType,
+			Default: defExpr,
 		})
 		if !p.match(lexer.Comma) {
 			break
@@ -1737,6 +1773,10 @@ func (p *Parser) optionalSemicolons() {
 }
 
 func (p *Parser) looksLikeStructLiteral() bool {
+	return p.looksLikeStructLiteralFor("")
+}
+
+func (p *Parser) looksLikeStructLiteralFor(typeName string) bool {
 	if !p.check(lexer.LBrace) || p.pos+1 >= len(p.tokens) {
 		return false
 	}
@@ -1747,7 +1787,28 @@ func (p *Parser) looksLikeStructLiteral() bool {
 	if next.Kind != lexer.Ident || p.pos+2 >= len(p.tokens) {
 		return false
 	}
-	return p.tokens[p.pos+2].Kind == lexer.Colon
+	after := p.tokens[p.pos+2].Kind
+	if after == lexer.Colon {
+		return true
+	}
+	// Allow struct field shorthand `User { name, age }` when the target looks like a type name.
+	if (after == lexer.Comma || after == lexer.RBrace || after == lexer.Semicolon) && isLikelyTypeName(typeName) {
+		return true
+	}
+	return false
+}
+
+func isLikelyTypeName(name string) bool {
+	if name == "" {
+		return false
+	}
+	if strings.Contains(name, "[") {
+		return true
+	}
+	if idx := strings.LastIndex(name, "."); idx >= 0 && idx+1 < len(name) {
+		name = name[idx+1:]
+	}
+	return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'
 }
 
 func (p *Parser) looksLikeGenericStructLiteral(isMap bool) bool {

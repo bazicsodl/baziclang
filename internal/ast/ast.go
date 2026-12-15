@@ -169,9 +169,10 @@ func (*FuncDecl) node() {}
 func (*FuncDecl) decl() {}
 
 type Param struct {
-	Range source.Span
-	Name  string
-	Type  Type
+	Range   source.Span
+	Name    string
+	Type    Type
+	Default Expr
 }
 
 type GlobalLetDecl struct {
@@ -417,6 +418,7 @@ type CallExpr struct {
 	Receiver    Expr
 	Method      string
 	Args        []Expr
+	ArgNames    []string
 	ReturnType  Type
 	EnumType    string
 	EnumVariant string

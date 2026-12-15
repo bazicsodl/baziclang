@@ -170,6 +170,13 @@ func (l *Lexer) Tokenize() ([]Token, error) {
 			}
 			tokens = append(tokens, l.newToken(kind, str, startOffset, startLine, startCol))
 			l.last = kind
+		case '`':
+			str, err := l.consumeRawString()
+			if err != nil {
+				return nil, err
+			}
+			tokens = append(tokens, l.newToken(String, str, startOffset, startLine, startCol))
+			l.last = String
 		case '(':
 			l.advance()
 			tokens = append(tokens, l.newToken(LParen, "(", startOffset, startLine, startCol))
@@ -627,6 +634,30 @@ func (l *Lexer) consumeString() (TokenKind, string, error) {
 		l.advance()
 	}
 	return "", "", l.errAt(start, startLine, startCol, "unterminated string literal")
+}
+
+func (l *Lexer) consumeRawString() (string, error) {
+	start, startLine, startCol := l.pos, l.line, l.col
+	l.advance() // consume opening '`'
+	var out []rune
+	for !l.isAtEnd() {
+		ch := l.peek()
+		if ch == '`' {
+			l.advance()
+			return string(out), nil
+		}
+		if ch == '\r' {
+			l.advance()
+			if l.peek() == '\n' {
+				l.advance()
+			}
+			out = append(out, '\n')
+			continue
+		}
+		out = append(out, ch)
+		l.advance()
+	}
+	return "", l.errAt(start, startLine, startCol, "unterminated raw string literal")
 }
 
 func (l *Lexer) errAt(offset, line, col int, format string, args ...any) error {

@@ -16,6 +16,8 @@ type FuncSig struct {
 	TypeParams      []string
 	TypeParamBounds map[string]baztypes.Type
 	Params          []baztypes.Type
+	ParamNames      []string
+	ParamDefaults   []ast.Expr
 	Ret             baztypes.Type
 	PackageID       string
 	Public          bool
@@ -821,7 +823,7 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 				return ast.TypeInvalid, c.fieldError(field.Range, "unknown field '%s' on struct '%s'%s", field.Name, ex.TypeName, suggestNameSuffix(field.Name, mapKeys(sig.Fields)))
 			}
 			expected := substType(structuredTypeToAST(rawExpected), mapping)
-			vt, err := c.exprType(field.Value)
+			vt, err := c.exprTypeWithExpected(field.Value, expected)
 			if err != nil {
 				return ast.TypeInvalid, err
 			}
@@ -972,9 +974,11 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 					if sig, ok := c.resolveQualifiedFunction(pkg.Name, ex.Method); ok {
 						visibleName := ex.Method
 						ex.Callee = firstNonEmpty(sig.InternalName, ex.Method)
-						ex.Args = ex.Args
 						ex.Receiver = nil
 						ex.Method = ""
+						if err := c.normalizeCallArgs(ex, visibleName, sig, 0); err != nil {
+							return ast.TypeInvalid, err
+						}
 						return c.checkCallExpr(visibleName, ex.Args, sig)
 					}
 					return ast.TypeInvalid, c.nodeError(ex, "package '%s' has no public function '%s'", pkg.Name, ex.Method)
@@ -982,9 +986,11 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 				if sig, ok := c.resolveQualifiedFunction(pkg.Name, ex.Method); ok {
 					visibleName := ex.Method
 					ex.Callee = firstNonEmpty(sig.InternalName, ex.Method)
-					ex.Args = ex.Args
 					ex.Receiver = nil
 					ex.Method = ""
+					if err := c.normalizeCallArgs(ex, visibleName, sig, 0); err != nil {
+						return ast.TypeInvalid, err
+					}
 					return c.checkCallExpr(visibleName, ex.Args, sig)
 				}
 			}
@@ -1001,6 +1007,9 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 				ex.Receiver = nil
 				ex.Method = ""
 				return c.checkIndirectCallWithType(ex, fieldType)
+			}
+			if builtinRet, handled, err := c.rewriteBuiltinMethod(ex, receiverType); handled {
+				return builtinRet, err
 			}
 			base, _, ok := splitGenericType(string(receiverType))
 			if !ok {
@@ -1021,6 +1030,9 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 			ex.Args = append([]ast.Expr{ex.Receiver}, ex.Args...)
 			ex.Receiver = nil
 			ex.Method = ""
+			if err := c.normalizeCallArgs(ex, resolvedName, sig, 1); err != nil {
+				return ast.TypeInvalid, err
+			}
 			return c.checkCallExpr(resolvedName, ex.Args, sig)
 		}
 		if ex.Callee == "len" && len(ex.Args) == 1 {
@@ -1128,6 +1140,9 @@ func (c *Checker) exprType(e ast.Expr) (ast.Type, error) {
 		}
 		visibleName := ex.Callee
 		ex.Callee = firstNonEmpty(sig.InternalName, ex.Callee)
+		if err := c.normalizeCallArgs(ex, visibleName, sig, 0); err != nil {
+			return ast.TypeInvalid, err
+		}
 		return c.checkCallExpr(visibleName, ex.Args, sig)
 	case *ast.ArrayLitExpr:
 		if len(ex.Elements) == 0 {

@@ -461,10 +461,13 @@ func formatExpr(e ast.Expr) (string, error) {
 		return "(" + l + " " + ex.Op + " " + r + ")", nil
 	case *ast.CallExpr:
 		args := make([]string, 0, len(ex.Args))
-		for _, a := range ex.Args {
+		for i, a := range ex.Args {
 			s, err := formatExpr(a)
 			if err != nil {
 				return "", err
+			}
+			if i < len(ex.ArgNames) && ex.ArgNames[i] != "" {
+				s = ex.ArgNames[i] + ": " + s
 			}
 			args = append(args, s)
 		}
@@ -631,7 +634,13 @@ func formatAssignTarget(e ast.Expr) (string, error) {
 func formatParams(params []ast.Param) string {
 	out := make([]string, 0, len(params))
 	for _, p := range params {
-		out = append(out, fmt.Sprintf("%s: %s", p.Name, p.Type))
+		entry := fmt.Sprintf("%s: %s", p.Name, p.Type)
+		if p.Default != nil {
+			if defStr, err := formatExpr(p.Default); err == nil {
+				entry += " = " + defStr
+			}
+		}
+		out = append(out, entry)
 	}
 	return strings.Join(out, ", ")
 }

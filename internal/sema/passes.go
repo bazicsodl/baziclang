@@ -199,6 +199,8 @@ func (p declCollector) collectFunc(decl *ast.FuncDecl) error {
 		decl.TypeParamBounds[tp] = canon
 	}
 	params := make([]ast.Type, 0, len(decl.Params))
+	paramNames := make([]string, 0, len(decl.Params))
+	paramDefaults := make([]ast.Expr, 0, len(decl.Params))
 	for i := range decl.Params {
 		param := &decl.Params[i]
 		canon, err := p.c.canonicalizeTypeRef(param.Type, tpMap, false)
@@ -207,6 +209,8 @@ func (p declCollector) collectFunc(decl *ast.FuncDecl) error {
 		}
 		param.Type = canon
 		params = append(params, param.Type)
+		paramNames = append(paramNames, param.Name)
+		paramDefaults = append(paramDefaults, param.Default)
 	}
 	ret, err := p.c.canonicalizeTypeRef(decl.ReturnType, tpMap, true)
 	if err != nil {
@@ -222,6 +226,8 @@ func (p declCollector) collectFunc(decl *ast.FuncDecl) error {
 		sigRet = ast.Type("Task[" + string(innerRet) + "]")
 	}
 	sig := genericFuncSig(decl.TypeParams, decl.TypeParamBounds, params, sigRet)
+	sig.ParamNames = paramNames
+	sig.ParamDefaults = paramDefaults
 	sig.PackageID = decl.PackageID
 	sig.Public = decl.Public
 	sig.InternalName = decl.InternalName
