@@ -316,7 +316,7 @@ func buildLLVM(opts BuildOptions) error {
 		return buildLLVMStaticLib(opts, clangPath, irFile, runtimeFile, runtimeInput, optFlag, extraFlags, sqliteEnabled, tmpDir)
 	}
 	if isSharedLib {
-		return buildLLVMSharedLib(opts, clangPath, irFile, runtimeFile, optFlag, extraFlags, sqliteEnabled)
+		return buildLLVMSharedLib(opts, clangPath, irFile, runtimeFile, runtimeInput, optFlag, extraFlags, sqliteEnabled)
 	}
 
 	// Content-addressed LLVM module object cache: skips expensive IR -O2 codegen on unchanged modules.
@@ -529,7 +529,7 @@ func buildLLVMStaticLib(opts BuildOptions, clangPath, irFile, runtimeFile, runti
 	return nil
 }
 
-func buildLLVMSharedLib(opts BuildOptions, clangPath, irFile, runtimeFile, optFlag string, extraFlags []string, sqliteEnabled bool) error {
+func buildLLVMSharedLib(opts BuildOptions, clangPath, irFile, runtimeFile, runtimeInput, optFlag string, extraFlags []string, sqliteEnabled bool) error {
 	_ = os.Remove(opts.Out)
 	if err := os.MkdirAll(filepath.Dir(opts.Out), 0755); err != nil {
 		return err
@@ -538,15 +538,21 @@ func buildLLVMSharedLib(opts BuildOptions, clangPath, irFile, runtimeFile, optFl
 	if opts.Debug {
 		args = append(args, "-g")
 	}
-	if runtime.GOOS != "windows" {
+	rtArg := runtimeFile
+	if runtime.GOOS == "windows" {
+		rtArg = runtimeInput
+	} else {
 		args = append(args, "-fPIC")
 	}
-	args = append(args, "-std=c11", "-w", "-o", opts.Out)
-	if sqliteEnabled {
-		args = append(args, "-DBAZIC_SQLITE")
+	if rtArg == runtimeFile {
+		args = append(args, "-std=c11")
+		if sqliteEnabled {
+			args = append(args, "-DBAZIC_SQLITE")
+		}
 	}
+	args = append(args, "-w", "-o", opts.Out)
 	args = append(args, extraFlags...)
-	args = append(args, irFile, runtimeFile)
+	args = append(args, irFile, rtArg)
 	if runtime.GOOS == "windows" {
 		args = append(args, "-static-libgcc", "-Wl,--export-all-symbols", "-lwinhttp", "-lws2_32", "-lbcrypt", "-luser32", "-lgdi32", "-lcomctl32")
 	} else {
