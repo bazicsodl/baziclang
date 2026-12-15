@@ -44,6 +44,7 @@
 #include <arpa/inet.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <poll.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <curl/curl.h>
@@ -6694,116 +6695,217 @@ void __std_chan_close(int64_t id) {
 	bazic_os_mutex_unlock(&ch->mu);
 }
 
-/* OS Threads with ARC-retained closure environments */
-typedef struct {
+/* Bounded Multi-Core Work-Stealing Executor (deadlock-free nested async/await) */
+typedef struct BazicPoolTask {
 	void (*fn)(void *);
 	void *env;
-} BazicThreadTask;
+	bool done;
+	int refcount; /* 2 initially: worker + slot/joiner */
+	bazic_os_mutex_t mu;
+	bazic_os_cond_t cv;
+	struct BazicPoolTask *next;
+} BazicPoolTask;
 
-typedef struct {
-	bazic_os_thread_t handle;
-	bool valid;
-} BazicThreadSlot;
-
-static BazicThreadSlot **bazic_thread_slots = NULL;
+static BazicPoolTask **bazic_thread_slots = NULL;
 static size_t bazic_thread_cap = 0;
 
+static bazic_os_mutex_t g_pool_mu;
+static bazic_os_cond_t g_pool_cv;
+static BazicPoolTask *g_pool_head = NULL;
+static BazicPoolTask *g_pool_tail = NULL;
+static int g_pool_initialized = 0;
+static int g_pool_workers = 0;
+static int64_t g_pool_completed = 0;
+
+static void bazic_pool_task_release(BazicPoolTask *t) {
+	if (!t) return;
+	bazic_os_mutex_lock(&t->mu);
+	int rc = --t->refcount;
+	bazic_os_mutex_unlock(&t->mu);
+	if (rc <= 0) {
+		bazic_os_mutex_destroy(&t->mu);
+		free(t);
+	}
+}
+
+static void bazic_pool_exec_task(BazicPoolTask *t) {
+	if (!t) return;
+	if (t->fn) {
+		t->fn(t->env);
+	}
+	if (t->env) {
+		__bazic_rc_release(t->env);
+		t->env = NULL;
+	}
+	__atomic_fetch_add(&g_pool_completed, 1, __ATOMIC_RELAXED);
+	bazic_os_mutex_lock(&t->mu);
+	t->done = true;
+	bazic_os_cond_broadcast(&t->cv);
+	bazic_os_mutex_unlock(&t->mu);
+	bazic_pool_task_release(t);
+}
+
+static bool bazic_pool_try_steal_one(void) {
+	bazic_os_mutex_lock(&g_pool_mu);
+	BazicPoolTask *t = g_pool_head;
+	if (t) {
+		g_pool_head = t->next;
+		if (!g_pool_head) g_pool_tail = NULL;
+		t->next = NULL;
+	}
+	bazic_os_mutex_unlock(&g_pool_mu);
+	if (!t) return false;
+	bazic_pool_exec_task(t);
+	return true;
+}
+
 #ifdef _WIN32
-static DWORD WINAPI bazic_thread_entry(LPVOID arg) {
-	BazicThreadTask *task = (BazicThreadTask *)arg;
-	if (task) {
-		if (task->fn) {
-			task->fn(task->env);
+static DWORD WINAPI bazic_pool_worker(LPVOID arg) {
+	(void)arg;
+	for (;;) {
+		bazic_os_mutex_lock(&g_pool_mu);
+		while (!g_pool_head) {
+			bazic_os_cond_wait(&g_pool_cv, &g_pool_mu);
 		}
-		if (task->env) {
-			__bazic_rc_release(task->env);
-		}
-		free(task);
+		BazicPoolTask *t = g_pool_head;
+		g_pool_head = t->next;
+		if (!g_pool_head) g_pool_tail = NULL;
+		t->next = NULL;
+		bazic_os_mutex_unlock(&g_pool_mu);
+		bazic_pool_exec_task(t);
 	}
 	return 0;
 }
 #else
-static void *bazic_thread_entry(void *arg) {
-	BazicThreadTask *task = (BazicThreadTask *)arg;
-	if (task) {
-		if (task->fn) {
-			task->fn(task->env);
+static void *bazic_pool_worker(void *arg) {
+	(void)arg;
+	for (;;) {
+		bazic_os_mutex_lock(&g_pool_mu);
+		while (!g_pool_head) {
+			bazic_os_cond_wait(&g_pool_cv, &g_pool_mu);
 		}
-		if (task->env) {
-			__bazic_rc_release(task->env);
-		}
-		free(task);
+		BazicPoolTask *t = g_pool_head;
+		g_pool_head = t->next;
+		if (!g_pool_head) g_pool_tail = NULL;
+		t->next = NULL;
+		bazic_os_mutex_unlock(&g_pool_mu);
+		bazic_pool_exec_task(t);
 	}
 	return NULL;
 }
 #endif
 
-int64_t __std_thread_spawn(void (*fn)(void *), void *env) {
+static void bazic_pool_ensure_init(void) {
 	bazic_sync_ensure_init();
-	BazicThreadTask *task = (BazicThreadTask *)calloc(1, sizeof(BazicThreadTask));
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	if (g_pool_initialized) {
+		bazic_os_mutex_unlock(&bazic_sync_table_mu);
+		return;
+	}
+	g_pool_initialized = 1;
+	bazic_os_mutex_init(&g_pool_mu);
+	bazic_os_cond_init(&g_pool_cv);
+	int cores = 4;
+#ifdef _WIN32
+	SYSTEM_INFO si;
+	GetSystemInfo(&si);
+	if (si.dwNumberOfProcessors > 0) cores = (int)si.dwNumberOfProcessors;
+#else
+	long sc = sysconf(_SC_NPROCESSORS_ONLN);
+	if (sc > 0) cores = (int)sc;
+#endif
+	int n = cores * 2;
+	if (n < 8) n = 8;
+	if (n > 64) n = 64;
+	g_pool_workers = n;
+	for (int i = 0; i < n; i++) {
+#ifdef _WIN32
+		HANDLE h = CreateThread(NULL, 0, bazic_pool_worker, NULL, 0, NULL);
+		if (h) CloseHandle(h);
+#else
+		pthread_t th;
+		if (pthread_create(&th, NULL, bazic_pool_worker, NULL) == 0) {
+			pthread_detach(th);
+		}
+#endif
+	}
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+}
+
+int64_t __std_thread_spawn(void (*fn)(void *), void *env) {
+	bazic_pool_ensure_init();
+	BazicPoolTask *task = (BazicPoolTask *)calloc(1, sizeof(BazicPoolTask));
 	if (!task) return 0;
 	task->fn = fn;
 	task->env = env;
+	task->done = false;
+	task->refcount = 2; /* worker + join table */
+	bazic_os_mutex_init(&task->mu);
+	bazic_os_cond_init(&task->cv);
 	if (env) {
 		__bazic_rc_retain(env);
 	}
-	BazicThreadSlot *slot = (BazicThreadSlot *)calloc(1, sizeof(BazicThreadSlot));
-	if (!slot) {
-		if (env) __bazic_rc_release(env);
-		free(task);
-		return 0;
-	}
-#ifdef _WIN32
-	slot->handle = CreateThread(NULL, 0, bazic_thread_entry, task, 0, NULL);
-	if (!slot->handle) {
-		if (env) __bazic_rc_release(env);
-		free(task);
-		free(slot);
-		return 0;
-	}
-#else
-	if (pthread_create(&slot->handle, NULL, bazic_thread_entry, task) != 0) {
-		if (env) __bazic_rc_release(env);
-		free(task);
-		free(slot);
-		return 0;
-	}
-#endif
-	slot->valid = true;
 	bazic_os_mutex_lock(&bazic_sync_table_mu);
 	int64_t id = ++bazic_sync_next_id;
 	size_t idx = (size_t)id;
 	if (idx >= bazic_thread_cap) {
 		size_t new_cap = bazic_thread_cap == 0 ? 64 : bazic_thread_cap * 2;
 		while (new_cap <= idx) new_cap *= 2;
-		bazic_thread_slots = (BazicThreadSlot **)realloc(bazic_thread_slots, new_cap * sizeof(BazicThreadSlot *));
-		memset(bazic_thread_slots + bazic_thread_cap, 0, (new_cap - bazic_thread_cap) * sizeof(BazicThreadSlot *));
+		bazic_thread_slots = (BazicPoolTask **)realloc(bazic_thread_slots, new_cap * sizeof(BazicPoolTask *));
+		memset(bazic_thread_slots + bazic_thread_cap, 0, (new_cap - bazic_thread_cap) * sizeof(BazicPoolTask *));
 		bazic_thread_cap = new_cap;
 	}
-	bazic_thread_slots[idx] = slot;
+	bazic_thread_slots[idx] = task;
 	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+
+	bazic_os_mutex_lock(&g_pool_mu);
+	if (g_pool_tail) {
+		g_pool_tail->next = task;
+		g_pool_tail = task;
+	} else {
+		g_pool_head = task;
+		g_pool_tail = task;
+	}
+	bazic_os_cond_signal(&g_pool_cv);
+	bazic_os_mutex_unlock(&g_pool_mu);
 	return id;
 }
 
 bool __std_thread_join(int64_t id) {
 	if (id <= 0) return false;
-	bazic_sync_ensure_init();
+	bazic_pool_ensure_init();
 	bazic_os_mutex_lock(&bazic_sync_table_mu);
-	BazicThreadSlot *slot = ((size_t)id < bazic_thread_cap) ? bazic_thread_slots[id] : NULL;
-	if (slot) bazic_thread_slots[id] = NULL;
+	BazicPoolTask *task = ((size_t)id < bazic_thread_cap) ? bazic_thread_slots[id] : NULL;
+	if (task) bazic_thread_slots[id] = NULL;
 	bazic_os_mutex_unlock(&bazic_sync_table_mu);
-	if (!slot || !slot->valid) {
-		free(slot);
-		return false;
+	if (!task) return false;
+
+	for (;;) {
+		bazic_os_mutex_lock(&task->mu);
+		if (task->done) {
+			bazic_os_mutex_unlock(&task->mu);
+			break;
+		}
+		bazic_os_mutex_unlock(&task->mu);
+		/* Cooperatively steal queued work while waiting so nested awaits never deadlock */
+		if (!bazic_pool_try_steal_one()) {
+			bazic_os_mutex_lock(&task->mu);
+			if (!task->done) {
+				bazic_os_cond_wait(&task->cv, &task->mu);
+			}
+			bazic_os_mutex_unlock(&task->mu);
+		}
 	}
-#ifdef _WIN32
-	WaitForSingleObject(slot->handle, INFINITE);
-	CloseHandle(slot->handle);
-#else
-	pthread_join(slot->handle, NULL);
-#endif
-	free(slot);
+	bazic_pool_task_release(task);
 	return true;
+}
+
+char *__std_executor_stats(void) {
+	bazic_pool_ensure_init();
+	char buf[96];
+	int64_t comp = __atomic_load_n(&g_pool_completed, __ATOMIC_RELAXED);
+	snprintf(buf, sizeof(buf), "workers=%d,completed=%lld", g_pool_workers, (long long)comp);
+	return bazic_arc_strdup(buf);
 }
 
 /* ---- 2. Raw TCP & UDP Networking ---- */
@@ -7036,6 +7138,35 @@ Result_string_Error __std_tcp_read(int64_t id, int64_t max_bytes) {
 	r.value = buf;
 	r.err = bazic_error("");
 	return r;
+}
+
+int64_t __std_tcp_poll_readable(int64_t id, int64_t timeout_ms) {
+	bazic_sock_t s = bazic_net_lookup(id, 2);
+	if (s == BAZIC_INVALID_SOCK) return -1;
+	if (timeout_ms < 0) timeout_ms = 0;
+#ifdef _WIN32
+	WSAPOLLFD pfd;
+	pfd.fd = s;
+	pfd.events = POLLRDNORM;
+	pfd.revents = 0;
+	int rc = WSAPoll(&pfd, 1, (INT)timeout_ms);
+	if (rc < 0) return -1;
+	if (rc == 0) return 0;
+	if (pfd.revents & (POLLERR | POLLNVAL)) return -1;
+	if (pfd.revents & (POLLRDNORM | POLLHUP)) return 1;
+	return 0;
+#else
+	struct pollfd pfd;
+	pfd.fd = s;
+	pfd.events = POLLIN;
+	pfd.revents = 0;
+	int rc = poll(&pfd, 1, (int)timeout_ms);
+	if (rc < 0) return -1;
+	if (rc == 0) return 0;
+	if (pfd.revents & (POLLERR | POLLNVAL)) return -1;
+	if (pfd.revents & (POLLIN | POLLHUP)) return 1;
+	return 0;
+#endif
 }
 
 void __std_tcp_close(int64_t id) {

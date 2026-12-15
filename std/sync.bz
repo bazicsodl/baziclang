@@ -63,6 +63,11 @@ fn thread_join(t: Thread): bool {
 }
 
 
+fn executor_stats(): string {
+    return __std_executor_stats()
+}
+
+
 struct Cell[T] {
     box: []T
 }

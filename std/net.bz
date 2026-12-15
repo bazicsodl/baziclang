@@ -28,6 +28,11 @@ fn tcp_read(conn: int, max_bytes: int): Result[string,Error] {
 }
 
 
+fn tcp_poll_readable(conn: int, timeout_ms: int): int {
+    return __std_tcp_poll_readable(conn, timeout_ms)
+}
+
+
 fn tcp_close(id: int): void {
     __std_tcp_close(id)
 }

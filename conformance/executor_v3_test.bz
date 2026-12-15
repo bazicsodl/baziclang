@@ -1,0 +1,57 @@
+import "std"
+
+async fn pool_leaf(n: int): int {
+    return n * 3 + 1
+}
+
+async fn pool_nested(a: int, b: int): int {
+    let t1 = pool_leaf(a)
+    let t2 = pool_leaf(b)
+    return (await t1) + (await t2)
+}
+
+fn test_work_stealing_executor_200_tasks_and_nested(): bool {
+    let tasks: []Task[int] = []
+    let i = 0
+    while i < 100 {
+        tasks = tasks.push(pool_nested(i, i + 1))
+        i = i + 1
+    }
+    let total = 0
+    for t in tasks {
+        total = total + (await t)
+    }
+    // sum_{i=0..99} ((3i+1) + (3(i+1)+1)) = sum_{i=0..99} (6i + 5) = 6*(99*100/2) + 500 = 29700 + 500 = 30200
+    let stats = executor_stats()
+    return total == 30200 && stats.contains("workers=") && stats.contains("completed=")
+}
+
+fn test_tcp_poll_readable_timeout_and_ready(): bool {
+    let ln_res = tcp_listen("127.0.0.1:0")
+    if !ln_res.is_ok { return false }
+    let ln = ln_res.value
+    let addr_res = tcp_local_addr(ln)
+    if !addr_res.is_ok { tcp_close(ln); return false }
+
+    let srv = thread_spawn(fn(): void {
+        let acc = tcp_accept(ln)
+        if acc.is_ok {
+            let c = acc.value
+            time_sleep_ms(60)
+            let _ = tcp_write(c, "PING")
+            time_sleep_ms(30)
+            tcp_close(c)
+        }
+    })
+
+    let cli_res = tcp_connect(addr_res.value)
+    if !cli_res.is_ok { tcp_close(ln); let _ = thread_join(srv); return false }
+    let cli = cli_res.value
+    let before = tcp_poll_readable(cli, 10)
+    let after = tcp_poll_readable(cli, 500)
+    let msg = tcp_read(cli, 16)
+    tcp_close(cli)
+    let joined = thread_join(srv)
+    tcp_close(ln)
+    return joined && before == 0 && after == 1 && msg.is_ok && msg.value == "PING"
+}

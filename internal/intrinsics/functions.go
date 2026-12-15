@@ -126,6 +126,7 @@ func FunctionSpecs(typeAliases map[string]ast.Type) []FunctionSpec {
 		spec("__std_chan_close", ast.TypeVoid, ast.TypeInt),
 		spec("__std_thread_spawn", ast.TypeInt, baztypes.Func(nil, ast.TypeVoid)),
 		spec("__std_thread_join", ast.TypeBool, ast.TypeInt),
+		spec("__std_executor_stats", ast.TypeString),
 		// Raw TCP & UDP sockets (std/net)
 		spec("__std_tcp_listen", ast.Type("Result[int,Error]"), ast.TypeString),
 		spec("__std_tcp_local_addr", ast.Type("Result[string,Error]"), ast.TypeInt),
@@ -133,6 +134,7 @@ func FunctionSpecs(typeAliases map[string]ast.Type) []FunctionSpec {
 		spec("__std_tcp_connect", ast.Type("Result[int,Error]"), ast.TypeString),
 		spec("__std_tcp_write", ast.Type("Result[int,Error]"), ast.TypeInt, ast.TypeString),
 		spec("__std_tcp_read", ast.Type("Result[string,Error]"), ast.TypeInt, ast.TypeInt),
+		spec("__std_tcp_poll_readable", ast.TypeInt, ast.TypeInt, ast.TypeInt),
 		spec("__std_tcp_close", ast.TypeVoid, ast.TypeInt),
 		spec("__std_udp_bind", ast.Type("Result[int,Error]"), ast.TypeString),
 		spec("__std_udp_local_addr", ast.Type("Result[string,Error]"), ast.TypeInt),

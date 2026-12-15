@@ -106,6 +106,7 @@ func __std_chan_close(id int64) {
 
 // Threads
 var __std_threads = map[int64]chan struct{}{}
+var __std_exec_completed int64
 
 func __std_thread_spawn(task func()) int64 {
 	done := make(chan struct{})
@@ -115,12 +116,23 @@ func __std_thread_spawn(task func()) int64 {
 	__std_threads[id] = done
 	__std_sync_mu.Unlock()
 	go func() {
-		defer close(done)
+		defer func() {
+			__std_sync_mu.Lock()
+			__std_exec_completed++
+			__std_sync_mu.Unlock()
+			close(done)
+		}()
 		if task != nil {
 			task()
 		}
 	}()
 	return id
+}
+func __std_executor_stats() string {
+	__std_sync_mu.Lock()
+	c := __std_exec_completed
+	__std_sync_mu.Unlock()
+	return fmt.Sprintf("workers=go-scheduler,completed=%d", c)
 }
 func __std_thread_join(id int64) bool {
 	__std_sync_mu.Lock()
@@ -139,6 +151,7 @@ var __std_net_mu sync.Mutex
 var __std_net_seq int64
 var __std_tcp_listeners = map[int64]net.Listener{}
 var __std_tcp_conns = map[int64]net.Conn{}
+var __std_tcp_readers = map[int64]*bufio.Reader{}
 var __std_udp_conns = map[int64]*net.UDPConn{}
 
 func __std_tcp_listen(addr string) Result[int64, Error] {
@@ -208,6 +221,11 @@ func __std_tcp_write(id int64, data string) Result[int64, Error] {
 func __std_tcp_read(id int64, maxBytes int64) Result[string, Error] {
 	__std_net_mu.Lock()
 	conn := __std_tcp_conns[id]
+	br := __std_tcp_readers[id]
+	if conn != nil && br == nil {
+		br = bufio.NewReader(conn)
+		__std_tcp_readers[id] = br
+	}
 	__std_net_mu.Unlock()
 	if conn == nil {
 		return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: "invalid connection"}}
@@ -216,11 +234,40 @@ func __std_tcp_read(id int64, maxBytes int64) Result[string, Error] {
 		maxBytes = 4096
 	}
 	buf := make([]byte, int(maxBytes))
-	n, err := conn.Read(buf)
+	n, err := br.Read(buf)
 	if err != nil && err != io.EOF {
 		return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: err.Error()}}
 	}
 	return Result[string, Error]{Is_ok: true, Value: string(buf[:n]), Err: Error{Message: ""}}
+}
+func __std_tcp_poll_readable(id int64, timeoutMs int64) int64 {
+	__std_net_mu.Lock()
+	conn := __std_tcp_conns[id]
+	br := __std_tcp_readers[id]
+	if conn != nil && br == nil {
+		br = bufio.NewReader(conn)
+		__std_tcp_readers[id] = br
+	}
+	__std_net_mu.Unlock()
+	if conn == nil {
+		return -1
+	}
+	if br.Buffered() > 0 {
+		return 1
+	}
+	if timeoutMs <= 0 {
+		timeoutMs = 1
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(time.Duration(timeoutMs) * time.Millisecond))
+	_, err := br.Peek(1)
+	_ = conn.SetReadDeadline(time.Time{})
+	if err == nil {
+		return 1
+	}
+	if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		return 0
+	}
+	return -1
 }
 func __std_tcp_close(id int64) {
 	__std_net_mu.Lock()
@@ -232,6 +279,7 @@ func __std_tcp_close(id int64) {
 	}
 	if conn, ok := __std_tcp_conns[id]; ok {
 		delete(__std_tcp_conns, id)
+		delete(__std_tcp_readers, id)
 		__std_net_mu.Unlock()
 		_ = conn.Close()
 		return
