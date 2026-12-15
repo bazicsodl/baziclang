@@ -514,14 +514,16 @@ func (p llvmDeclPreludePlan) render() (string, error) {
 	b.WriteString("declare void @__bazic_rc_release(ptr) nounwind\n")
 	b.WriteString("declare noalias ptr @__bazic_closure_env_alloc(i64) nounwind\n")
 	b.WriteString("declare noalias ptr @__bazic_arr_alloc(i64, i64) nounwind\n")
+	b.WriteString("declare noalias ptr @__bazic_arr_alloc_uninit(i64, i64) nounwind\n")
 	b.WriteString("declare noalias ptr @__bazic_arr_alloc_managed(i64, i64, i32) nounwind\n")
+	b.WriteString("declare noalias ptr @__bazic_int_to_str(i64) nounwind\n")
 	b.WriteString("declare void @__bazic_arr_bounds_check(i64, i64) cold nounwind\n")
 	b.WriteString("declare void @__bazic_arr_grow(ptr, i64) nounwind\n")
 	b.WriteString("declare void @__bazic_arr_grow_managed(ptr, i64, i32) nounwind\n")
 	b.WriteString("declare noalias ptr @__bazic_map_new(i64, i64) nounwind\n")
 	b.WriteString("declare noalias ptr @__bazic_map_new_managed(i64, i64, i32) nounwind\n")
 	b.WriteString("declare i64 @__bazic_map_len(ptr) readonly nounwind\n")
-	b.WriteString("declare i8 @__bazic_map_has(ptr, i64) readonly nounwind\n")
+	b.WriteString("declare i8 @__bazic_map_has(ptr, i64) nounwind\n")
 	b.WriteString("declare i8 @__bazic_map_get(ptr, i64, ptr) nounwind\n")
 	b.WriteString("declare void @__bazic_map_set(ptr, i64, ptr) nounwind\n")
 	b.WriteString("declare void @__bazic_map_delete(ptr, i64) nounwind\n")
@@ -1132,7 +1134,7 @@ func emitAnyRuntime(strs stringPool) string {
 	falseName, falseLen := stringGlobalRef(strs, "false")
 	anyName, anyLen := stringGlobalRef(strs, "<any>")
 
-	b.WriteString("define ptr @" + intrinsics.LLVMRuntimeAnyToStrFunc + "(%Any %v) {\n")
+	b.WriteString("define internal ptr @" + intrinsics.LLVMRuntimeAnyToStrFunc + "(%Any %v) {\n")
 	b.WriteString("entry:\n")
 	b.WriteString("  %tag = extractvalue %Any %v, 0\n")
 	b.WriteString("  %payload = extractvalue %Any %v, 1\n")
@@ -1165,7 +1167,7 @@ func emitAnyRuntime(strs stringPool) string {
 	b.WriteString("  ret ptr %any_ptr\n")
 	b.WriteString("}\n\n")
 
-	b.WriteString("define i8 @" + intrinsics.LLVMRuntimeAnyEqFunc + "(%Any %a, %Any %b) {\n")
+	b.WriteString("define internal i8 @" + intrinsics.LLVMRuntimeAnyEqFunc + "(%Any %a, %Any %b) {\n")
 	b.WriteString("entry:\n")
 	b.WriteString("  %tagA = extractvalue %Any %a, 0\n")
 	b.WriteString("  %tagB = extractvalue %Any %b, 0\n")
@@ -1380,7 +1382,7 @@ func emitRouteTable(handlers []intrinsics.HTTPHandlerSpec, strs stringPool) stri
 func emitStringRuntime(strs stringPool) string {
 	var b strings.Builder
 	emptyName, emptyLen := stringGlobalRef(strs, "")
-	b.WriteString("define ptr @" + intrinsics.LLVMRuntimeStrConcatFunc + "(ptr %a, ptr %b) {\n")
+	b.WriteString("define internal ptr @" + intrinsics.LLVMRuntimeStrConcatFunc + "(ptr %a, ptr %b) {\n")
 	b.WriteString("entry:\n")
 	emitNormalizedRuntimeStringPtr(&b, strs, "a_safe", "a")
 	emitNormalizedRuntimeStringPtr(&b, strs, "b_safe", "b")
@@ -1428,7 +1430,7 @@ func emitStringRuntime(strs stringPool) string {
 	b.WriteString(fmt.Sprintf("  %%empty = %s\n", stringGEP(emptyName, emptyLen)))
 	b.WriteString("  ret ptr %empty\n")
 	b.WriteString("}\n\n")
-	b.WriteString("define i32 @" + intrinsics.LLVMRuntimeStrCmpFunc + "(ptr %a, ptr %b) {\n")
+	b.WriteString("define internal i32 @" + intrinsics.LLVMRuntimeStrCmpFunc + "(ptr %a, ptr %b) {\n")
 	b.WriteString("entry:\n")
 	emitNormalizedRuntimeStringPtr(&b, strs, "a_safe", "a")
 	emitNormalizedRuntimeStringPtr(&b, strs, "b_safe", "b")
@@ -1460,7 +1462,7 @@ func emitBuiltinRuntimeSection(section intrinsics.LLVMBuiltinRuntimeSection, str
 
 func emitContains(strs stringPool) string {
 	var b strings.Builder
-	b.WriteString("define i8 @" + intrinsics.LLVMRuntimeContainsFunc + "(ptr %s, ptr %sub) {\n")
+	b.WriteString("define internal i8 @" + intrinsics.LLVMRuntimeContainsFunc + "(ptr %s, ptr %sub) {\n")
 	b.WriteString("entry:\n")
 	emitNormalizedRuntimeStringPtr(&b, strs, "s_safe", "s")
 	emitNormalizedRuntimeStringPtr(&b, strs, "sub_safe", "sub")
@@ -1474,7 +1476,7 @@ func emitContains(strs stringPool) string {
 
 func emitStartsWith(strs stringPool) string {
 	var b strings.Builder
-	b.WriteString("define i8 @" + intrinsics.LLVMRuntimeStartsWithFunc + "(ptr %s, ptr %prefix) {\n")
+	b.WriteString("define internal i8 @" + intrinsics.LLVMRuntimeStartsWithFunc + "(ptr %s, ptr %prefix) {\n")
 	b.WriteString("entry:\n")
 	emitNormalizedRuntimeStringPtr(&b, strs, "s_safe", "s")
 	emitNormalizedRuntimeStringPtr(&b, strs, "prefix_safe", "prefix")
@@ -1489,7 +1491,7 @@ func emitStartsWith(strs stringPool) string {
 
 func emitEndsWith(strs stringPool) string {
 	var b strings.Builder
-	b.WriteString("define i8 @" + intrinsics.LLVMRuntimeEndsWithFunc + "(ptr %s, ptr %suffix) {\n")
+	b.WriteString("define internal i8 @" + intrinsics.LLVMRuntimeEndsWithFunc + "(ptr %s, ptr %suffix) {\n")
 	b.WriteString("entry:\n")
 	emitNormalizedRuntimeStringPtr(&b, strs, "s_safe", "s")
 	emitNormalizedRuntimeStringPtr(&b, strs, "suffix_safe", "suffix")
@@ -1556,7 +1558,7 @@ func emitCaseTransform(name string, fn string, strs stringPool) string {
 func emitTrimSpace(strs stringPool) string {
 	var b strings.Builder
 	emptyName, emptyLen := stringGlobalRef(strs, "")
-	b.WriteString("define ptr @" + intrinsics.LLVMRuntimeTrimSpaceFunc + "(ptr %s) {\n")
+	b.WriteString("define internal ptr @" + intrinsics.LLVMRuntimeTrimSpaceFunc + "(ptr %s) {\n")
 	b.WriteString("entry:\n")
 	emitNormalizedRuntimeStringPtr(&b, strs, "s_safe", "s")
 	b.WriteString("  %len = call i64 @strlen(ptr %s_safe)\n")
@@ -1623,7 +1625,7 @@ func emitTrimSpace(strs stringPool) string {
 func emitRepeat(strs stringPool) string {
 	var b strings.Builder
 	emptyName, emptyLen := stringGlobalRef(strs, "")
-	b.WriteString("define ptr @" + intrinsics.LLVMRuntimeRepeatFunc + "(ptr %s, i64 %count) {\n")
+	b.WriteString("define internal ptr @" + intrinsics.LLVMRuntimeRepeatFunc + "(ptr %s, i64 %count) {\n")
 	b.WriteString("entry:\n")
 	emitNormalizedRuntimeStringPtr(&b, strs, "s_safe", "s")
 	b.WriteString("  %nonpos = icmp sle i64 %count, 0\n")
@@ -1668,7 +1670,7 @@ func emitRepeat(strs stringPool) string {
 func emitReplace(strs stringPool) string {
 	var b strings.Builder
 	emptyName, emptyLen := stringGlobalRef(strs, "")
-	b.WriteString("define ptr @" + intrinsics.LLVMRuntimeReplaceFunc + "(ptr %s, ptr %old, ptr %new) {\n")
+	b.WriteString("define internal ptr @" + intrinsics.LLVMRuntimeReplaceFunc + "(ptr %s, ptr %old, ptr %new) {\n")
 	b.WriteString("entry:\n")
 	emitNormalizedRuntimeStringPtr(&b, strs, "s_safe", "s")
 	emitNormalizedRuntimeStringPtr(&b, strs, "old_safe", "old")
@@ -1751,24 +1753,12 @@ func emitReplace(strs stringPool) string {
 }
 
 func emitIntToStr(strs stringPool) string {
+	_ = strs
 	var b strings.Builder
-	emptyName, emptyLen := stringGlobalRef(strs, "")
-	fmtName, fmtLen := stringGlobalRef(strs, "%lld")
-	b.WriteString("define ptr @" + intrinsics.LLVMRuntimeIntToStrFunc + "(i64 %v) {\n")
+	b.WriteString("define internal ptr @" + intrinsics.LLVMRuntimeIntToStrFunc + "(i64 %v) nounwind {\n")
 	b.WriteString("entry:\n")
-	b.WriteString(fmt.Sprintf("  %%fmt = %s\n", stringGEP(fmtName, fmtLen)))
-	b.WriteString("  %len32 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr null, i64 0, ptr %fmt, i64 %v)\n")
-	b.WriteString("  %len = sext i32 %len32 to i64\n")
-	b.WriteString("  %total = add i64 %len, 1\n")
-	b.WriteString("  %buf = call ptr @__bazic_rc_alloc_raw(i64 %total, i32 1)\n")
-	b.WriteString("  %bufNull = icmp eq ptr %buf, null\n")
-	b.WriteString("  br i1 %bufNull, label %oom, label %format\n")
-	b.WriteString("format:\n")
-	b.WriteString("  call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 %total, ptr %fmt, i64 %v)\n")
+	b.WriteString("  %buf = tail call ptr @__bazic_int_to_str(i64 %v)\n")
 	b.WriteString("  ret ptr %buf\n")
-	b.WriteString("oom:\n")
-	b.WriteString(fmt.Sprintf("  %%empty = %s\n", stringGEP(emptyName, emptyLen)))
-	b.WriteString("  ret ptr %empty\n")
 	b.WriteString("}\n")
 	return b.String()
 }
@@ -1777,7 +1767,7 @@ func emitFloatToStr(strs stringPool) string {
 	var b strings.Builder
 	emptyName, emptyLen := stringGlobalRef(strs, "")
 	fmtName, fmtLen := stringGlobalRef(strs, "%g")
-	b.WriteString("define ptr @" + intrinsics.LLVMRuntimeFloatToStrFunc + "(double %v) {\n")
+	b.WriteString("define internal ptr @" + intrinsics.LLVMRuntimeFloatToStrFunc + "(double %v) {\n")
 	b.WriteString("entry:\n")
 	b.WriteString(fmt.Sprintf("  %%fmt = %s\n", stringGEP(fmtName, fmtLen)))
 	b.WriteString("  %len32 = call i32 (ptr, i64, ptr, ...) @snprintf(ptr null, i64 0, ptr %fmt, double %v)\n")
@@ -4317,7 +4307,7 @@ func emitArrayFillExprMIRLLVM(ctx *funcCtx, countExpr mir.Expr, valExpr mir.Expr
 	if ekind != 0 {
 		b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_arr_alloc_managed(i64 %s, i64 %s, i32 %d)\n", dataPtr, sizeVal, cntVal, ekind))
 	} else {
-		b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_arr_alloc(i64 %s, i64 %s)\n", dataPtr, sizeVal, cntVal))
+		b.WriteString(fmt.Sprintf("  %s = call ptr @__bazic_arr_alloc_uninit(i64 %s, i64 %s)\n", dataPtr, sizeVal, cntVal))
 	}
 	if elemType == ast.TypeBool {
 		b.WriteString(fmt.Sprintf("  call void @llvm.memset.p0.i64(ptr %s, i8 %s, i64 %s, i1 false)\n", dataPtr, rawVal, cntVal))

@@ -224,6 +224,9 @@ static char *bazic_strndup(const char *s, size_t n) {
 #define BAZIC_ARC_ARRAY   2
 #define BAZIC_ARC_MAP     3
 #define BAZIC_ARC_CLOSURE 4
+#define BAZIC_ARC_KIND_POOLED 0x80000000u
+#define BAZIC_ARC_TLS_MAX_PAYLOAD 64
+#define BAZIC_ARC_TLS_MAX_CACHE 64
 
 typedef void (*BazicDropFn)(void *payload);
 
@@ -238,9 +241,67 @@ typedef struct {
 static int64_t bazic_arc_live_objects = 0;
 static int64_t bazic_arc_freed_objects = 0;
 
+static _Thread_local BazicArcHeader *bazic_tls_str_free = NULL;
+static _Thread_local int bazic_tls_str_free_cnt = 0;
+static _Thread_local int64_t bazic_tls_live_delta = 0;
+static _Thread_local int64_t bazic_tls_freed_delta = 0;
+static _Thread_local uint32_t bazic_tls_stat_ops = 0;
+
+static void bazic_arc_flush_tls(void) {
+	if (bazic_tls_live_delta != 0) {
+		__atomic_fetch_add(&bazic_arc_live_objects, bazic_tls_live_delta, __ATOMIC_RELAXED);
+		bazic_tls_live_delta = 0;
+	}
+	if (bazic_tls_freed_delta != 0) {
+		__atomic_fetch_add(&bazic_arc_freed_objects, bazic_tls_freed_delta, __ATOMIC_RELAXED);
+		bazic_tls_freed_delta = 0;
+	}
+	bazic_tls_stat_ops = 0;
+}
+
+static inline void bazic_arc_note_alloc(void) {
+	bazic_tls_live_delta++;
+	if (++bazic_tls_stat_ops >= 256) {
+		bazic_arc_flush_tls();
+	}
+}
+
+static inline void bazic_arc_note_free(void) {
+	bazic_tls_live_delta--;
+	bazic_tls_freed_delta++;
+	if (++bazic_tls_stat_ops >= 256) {
+		bazic_arc_flush_tls();
+	}
+}
+
 void *__bazic_rc_alloc(int64_t size, int32_t kind, BazicDropFn drop_fn) {
 	size_t payload_sz = (size > 0) ? (size_t)size : 1;
-	BazicArcHeader *h = (BazicArcHeader *)calloc(1, sizeof(BazicArcHeader) + payload_sz);
+	BazicArcHeader *h = NULL;
+	if (kind == BAZIC_ARC_STRING && drop_fn == NULL && payload_sz <= BAZIC_ARC_TLS_MAX_PAYLOAD) {
+		if (bazic_tls_str_free != NULL) {
+			h = bazic_tls_str_free;
+			bazic_tls_str_free = (BazicArcHeader *)(uintptr_t)h->drop_fn;
+			bazic_tls_str_free_cnt--;
+		} else {
+			h = (BazicArcHeader *)malloc(sizeof(BazicArcHeader) + BAZIC_ARC_TLS_MAX_PAYLOAD);
+			if (!h) {
+				fprintf(stderr, "bazic runtime error: out of memory in ARC allocator\n");
+				abort();
+			}
+		}
+		h->magic = BAZIC_ARC_MAGIC;
+		h->refcount = 1;
+		h->kind = (uint32_t)kind | BAZIC_ARC_KIND_POOLED;
+		h->flags = 0;
+		h->drop_fn = NULL;
+		bazic_arc_note_alloc();
+		return (void *)(h + 1);
+	}
+	if (kind == BAZIC_ARC_STRING && drop_fn == NULL) {
+		h = (BazicArcHeader *)malloc(sizeof(BazicArcHeader) + payload_sz);
+	} else {
+		h = (BazicArcHeader *)calloc(1, sizeof(BazicArcHeader) + payload_sz);
+	}
 	if (!h) {
 		fprintf(stderr, "bazic runtime error: out of memory in ARC allocator\n");
 		abort();
@@ -250,7 +311,7 @@ void *__bazic_rc_alloc(int64_t size, int32_t kind, BazicDropFn drop_fn) {
 	h->kind = (uint32_t)kind;
 	h->flags = 0;
 	h->drop_fn = drop_fn;
-	__atomic_fetch_add(&bazic_arc_live_objects, 1, __ATOMIC_RELAXED);
+	bazic_arc_note_alloc();
 	return (void *)(h + 1);
 }
 
@@ -274,25 +335,73 @@ void __bazic_rc_release(void *p) {
 		return;
 	}
 	BazicArcHeader *h = ((BazicArcHeader *)p) - 1;
-	if (h->magic != BAZIC_ARC_MAGIC || h->refcount < 0) {
+	if (h->magic != BAZIC_ARC_MAGIC) {
 		return;
 	}
-	if (__atomic_sub_fetch(&h->refcount, 1, __ATOMIC_ACQ_REL) == 0) {
+	int64_t rc = __atomic_load_n(&h->refcount, __ATOMIC_ACQUIRE);
+	if (rc < 0) {
+		return;
+	}
+	if (rc == 1 || __atomic_sub_fetch(&h->refcount, 1, __ATOMIC_ACQ_REL) == 0) {
 		h->magic = 0;
 		if (h->drop_fn) {
 			h->drop_fn(p);
 		}
-		__atomic_fetch_sub(&bazic_arc_live_objects, 1, __ATOMIC_RELAXED);
-		__atomic_fetch_add(&bazic_arc_freed_objects, 1, __ATOMIC_RELAXED);
+		bazic_arc_note_free();
+		if ((h->kind & BAZIC_ARC_KIND_POOLED) && bazic_tls_str_free_cnt < BAZIC_ARC_TLS_MAX_CACHE) {
+			h->drop_fn = (BazicDropFn)(uintptr_t)bazic_tls_str_free;
+			bazic_tls_str_free = h;
+			bazic_tls_str_free_cnt++;
+			return;
+		}
 		free(h);
 	}
 }
 
+static const char bazic_digit_pairs[200] =
+	"0001020304050607080910111213141516171819"
+	"2021222324252627282930313233343536373839"
+	"4041424344454647484950515253545556575859"
+	"6061626364656667686970717273747576777879"
+	"8081828384858687888990919293949596979899";
+
+char *__bazic_int_to_str(int64_t v) {
+	char tmp[32];
+	char *end = tmp + sizeof(tmp);
+	char *p = end;
+	bool neg = v < 0;
+	uint64_t uv = neg ? (0ULL - (uint64_t)v) : (uint64_t)v;
+	while (uv >= 100) {
+		uint64_t q = uv / 100;
+		uint64_t r = (uv - q * 100) * 2;
+		uv = q;
+		*--p = bazic_digit_pairs[r + 1];
+		*--p = bazic_digit_pairs[r];
+	}
+	if (uv >= 10) {
+		uint64_t r = uv * 2;
+		*--p = bazic_digit_pairs[r + 1];
+		*--p = bazic_digit_pairs[r];
+	} else {
+		*--p = (char)('0' + uv);
+	}
+	if (neg) {
+		*--p = '-';
+	}
+	size_t len = (size_t)(end - p);
+	char *out = (char *)__bazic_rc_alloc_raw((int64_t)(len + 1), BAZIC_ARC_STRING);
+	memcpy(out, p, len);
+	out[len] = '\0';
+	return out;
+}
+
 int64_t __bazic_arc_live_count(void) {
+	bazic_arc_flush_tls();
 	return __atomic_load_n(&bazic_arc_live_objects, __ATOMIC_ACQUIRE);
 }
 
 int64_t __bazic_arc_freed_count(void) {
+	bazic_arc_flush_tls();
 	return __atomic_load_n(&bazic_arc_freed_objects, __ATOMIC_ACQUIRE);
 }
 
@@ -486,6 +595,25 @@ void *__bazic_arr_alloc_managed(int64_t elem_size, int64_t count, int32_t elem_k
 
 void *__bazic_arr_alloc(int64_t elem_size, int64_t count) {
 	return __bazic_arr_alloc_managed(elem_size, count, BAZIC_ELEM_NONE);
+}
+
+void *__bazic_arr_alloc_uninit(int64_t elem_size, int64_t count) {
+	if (count <= 0 || elem_size <= 0) {
+		return NULL;
+	}
+	size_t payload_sz = (size_t)count * (size_t)elem_size;
+	BazicArcHeader *h = (BazicArcHeader *)malloc(sizeof(BazicArcHeader) + payload_sz);
+	if (!h) {
+		fprintf(stderr, "bazic runtime error: out of memory in array allocator\n");
+		abort();
+	}
+	h->magic = BAZIC_ARC_MAGIC;
+	h->refcount = 1;
+	h->kind = BAZIC_ARC_ARRAY;
+	h->flags = (uint32_t)count;
+	h->drop_fn = NULL;
+	__atomic_fetch_add(&bazic_arc_live_objects, 1, __ATOMIC_RELAXED);
+	return (void *)(h + 1);
 }
 
 void *__bazic_closure_env_alloc(int64_t size) {
@@ -6130,6 +6258,13 @@ typedef struct {
 	void *owner;
 } BazicMapKeysArray;
 
+typedef struct BazicMapStrChunk {
+	struct BazicMapStrChunk *next;
+	size_t used;
+	size_t cap;
+	char data[];
+} BazicMapStrChunk;
+
 typedef struct {
 	int64_t key_kind;
 	int64_t val_size;
@@ -6138,9 +6273,40 @@ typedef struct {
 	int64_t used;
 	int64_t cap;
 	uint8_t *states; /* 0 = empty, 1 = occupied, 2 = tombstone */
+	uint64_t *hashes;
 	uint64_t *keys;
 	uint8_t *vals;
+	BazicMapStrChunk *key_chunks;
+	int64_t last_idx;
 } BazicMap;
+
+static char *bazic_map_arena_dup(BazicMap *m, const char *s, size_t slen) {
+	size_t need = slen + 1;
+	BazicMapStrChunk *c = m->key_chunks;
+	if (!c || c->used + need > c->cap) {
+		size_t cap = 65536;
+		if (need > cap) {
+			cap = need + 1024;
+		}
+		BazicMapStrChunk *nc = (BazicMapStrChunk *)malloc(sizeof(BazicMapStrChunk) + cap);
+		if (!nc) {
+			fprintf(stderr, "bazic runtime error: map arena out of memory\n");
+			exit(1);
+		}
+		nc->next = c;
+		nc->used = 0;
+		nc->cap = cap;
+		m->key_chunks = nc;
+		c = nc;
+	}
+	char *dst = c->data + c->used;
+	c->used += need;
+	if (slen > 0) {
+		memcpy(dst, s, slen);
+	}
+	dst[slen] = '\0';
+	return dst;
+}
 
 static uint64_t bazic_splitmix64(uint64_t x) {
 	x += 0x9e3779b97f4a7c15ULL;
@@ -6149,18 +6315,23 @@ static uint64_t bazic_splitmix64(uint64_t x) {
 	return x ^ (x >> 31);
 }
 
+static uint64_t bazic_str_hash_len(const char *cs, size_t *out_len) {
+	const unsigned char *s = (const unsigned char *)(cs ? cs : "");
+	const unsigned char *start = s;
+	uint64_t h = 14695981039346656037ULL;
+	while (*s) {
+		h ^= (uint64_t)(*s++);
+		h *= 1099511628211ULL;
+	}
+	if (out_len) {
+		*out_len = (size_t)(s - start);
+	}
+	return h;
+}
+
 static uint64_t bazic_map_hash_key(int64_t key_kind, uint64_t key_bits) {
 	if (key_kind == BAZIC_MAP_KEY_STRING) {
-		const unsigned char *s = (const unsigned char *)(uintptr_t)key_bits;
-		if (!s) {
-			s = (const unsigned char *)"";
-		}
-		uint64_t h = 14695981039346656037ULL;
-		while (*s) {
-			h ^= (uint64_t)(*s++);
-			h *= 1099511628211ULL;
-		}
-		return h;
+		return bazic_str_hash_len((const char *)(uintptr_t)key_bits, NULL);
 	}
 	if (key_kind == BAZIC_MAP_KEY_FLOAT) {
 		double d = 0.0;
@@ -6191,14 +6362,15 @@ static bool bazic_map_keys_equal(int64_t key_kind, uint64_t a, uint64_t b) {
 }
 
 static void bazic_map_rehash(BazicMap *m, int64_t new_cap) {
-	if (new_cap < 8) {
-		new_cap = 8;
+	if (new_cap < 16) {
+		new_cap = 16;
 	}
 	size_t val_sz = (size_t)(m->val_size > 0 ? m->val_size : 1);
 	uint8_t *new_states = (uint8_t *)calloc((size_t)new_cap, sizeof(uint8_t));
-	uint64_t *new_keys = (uint64_t *)calloc((size_t)new_cap, sizeof(uint64_t));
-	uint8_t *new_vals = (uint8_t *)calloc((size_t)new_cap, val_sz);
-	if (!new_states || !new_keys || !new_vals) {
+	uint64_t *new_hashes = (uint64_t *)malloc((size_t)new_cap * sizeof(uint64_t));
+	uint64_t *new_keys = (uint64_t *)malloc((size_t)new_cap * sizeof(uint64_t));
+	uint8_t *new_vals = (uint8_t *)malloc((size_t)new_cap * val_sz);
+	if (!new_states || !new_hashes || !new_keys || !new_vals) {
 		fprintf(stderr, "bazic runtime error: map out of memory\n");
 		exit(1);
 	}
@@ -6207,23 +6379,27 @@ static void bazic_map_rehash(BazicMap *m, int64_t new_cap) {
 		if (m->states[i] != 1) {
 			continue;
 		}
-		uint64_t k = m->keys[i];
-		uint64_t idx = bazic_map_hash_key(m->key_kind, k) & mask;
+		uint64_t h = m->hashes[i];
+		uint64_t idx = h & mask;
 		while (new_states[idx] == 1) {
 			idx = (idx + 1) & mask;
 		}
 		new_states[idx] = 1;
-		new_keys[idx] = k;
+		new_hashes[idx] = h;
+		new_keys[idx] = m->keys[i];
 		memcpy(new_vals + idx * val_sz, m->vals + (size_t)i * val_sz, val_sz);
 	}
 	free(m->states);
+	free(m->hashes);
 	free(m->keys);
 	free(m->vals);
 	m->states = new_states;
+	m->hashes = new_hashes;
 	m->keys = new_keys;
 	m->vals = new_vals;
 	m->cap = new_cap;
 	m->used = m->len;
+	m->last_idx = -1;
 }
 
 static void bazic_map_drop(void *mp) {
@@ -6231,23 +6407,26 @@ static void bazic_map_drop(void *mp) {
 	if (!m) {
 		return;
 	}
-	if (m->states) {
+	if (m->states && m->val_elem_kind != BAZIC_ELEM_NONE && m->vals) {
 		for (int64_t i = 0; i < m->cap; i++) {
-			if (m->states[i] != 1) {
-				continue;
-			}
-			if (m->key_kind == BAZIC_MAP_KEY_STRING && m->keys && m->keys[i] != 0) {
-				free((void *)(uintptr_t)m->keys[i]);
-			}
-			if (m->val_elem_kind != BAZIC_ELEM_NONE && m->vals) {
+			if (m->states[i] == 1) {
 				bazic_elem_release(m->val_elem_kind, m->vals + (size_t)i * (size_t)m->val_size);
 			}
 		}
 	}
+	BazicMapStrChunk *c = m->key_chunks;
+	while (c) {
+		BazicMapStrChunk *next = c->next;
+		free(c);
+		c = next;
+	}
+	m->key_chunks = NULL;
 	free(m->states);
+	free(m->hashes);
 	free(m->keys);
 	free(m->vals);
 	m->states = NULL;
+	m->hashes = NULL;
 	m->keys = NULL;
 	m->vals = NULL;
 	m->cap = 0;
@@ -6259,6 +6438,7 @@ void *__bazic_map_new_managed(int64_t key_kind, int64_t val_size, int32_t val_el
 	m->key_kind = key_kind;
 	m->val_size = val_size > 0 ? val_size : 1;
 	m->val_elem_kind = val_elem_kind;
+	m->last_idx = -1;
 	return (void *)m;
 }
 
@@ -6280,13 +6460,15 @@ int8_t __bazic_map_has(void *mp, uint64_t key_bits) {
 		return 0;
 	}
 	uint64_t mask = (uint64_t)(m->cap - 1);
-	uint64_t idx = bazic_map_hash_key(m->key_kind, key_bits) & mask;
+	uint64_t h = bazic_map_hash_key(m->key_kind, key_bits);
+	uint64_t idx = h & mask;
 	for (int64_t step = 0; step < m->cap; step++) {
 		uint8_t st = m->states[idx];
 		if (st == 0) {
 			return 0;
 		}
-		if (st == 1 && bazic_map_keys_equal(m->key_kind, m->keys[idx], key_bits)) {
+		if (st == 1 && m->hashes[idx] == h && bazic_map_keys_equal(m->key_kind, m->keys[idx], key_bits)) {
+			m->last_idx = (int64_t)idx;
 			return 1;
 		}
 		idx = (idx + 1) & mask;
@@ -6299,14 +6481,21 @@ int8_t __bazic_map_get(void *mp, uint64_t key_bits, void *out_val) {
 	if (!m || m->cap == 0 || m->len == 0) {
 		return 0;
 	}
+	if (m->last_idx >= 0 && m->last_idx < m->cap && m->states[m->last_idx] == 1 &&
+		bazic_map_keys_equal(m->key_kind, m->keys[m->last_idx], key_bits)) {
+		memcpy(out_val, m->vals + (size_t)m->last_idx * (size_t)m->val_size, (size_t)m->val_size);
+		return 1;
+	}
 	uint64_t mask = (uint64_t)(m->cap - 1);
-	uint64_t idx = bazic_map_hash_key(m->key_kind, key_bits) & mask;
+	uint64_t h = bazic_map_hash_key(m->key_kind, key_bits);
+	uint64_t idx = h & mask;
 	for (int64_t step = 0; step < m->cap; step++) {
 		uint8_t st = m->states[idx];
 		if (st == 0) {
 			return 0;
 		}
-		if (st == 1 && bazic_map_keys_equal(m->key_kind, m->keys[idx], key_bits)) {
+		if (st == 1 && m->hashes[idx] == h && bazic_map_keys_equal(m->key_kind, m->keys[idx], key_bits)) {
+			m->last_idx = (int64_t)idx;
 			memcpy(out_val, m->vals + (size_t)idx * (size_t)m->val_size, (size_t)m->val_size);
 			return 1;
 		}
@@ -6322,11 +6511,15 @@ void __bazic_map_set(void *mp, uint64_t key_bits, const void *val_ptr) {
 		exit(1);
 	}
 	if (m->cap == 0 || (m->used + 1) * 10 >= m->cap * 7) {
-		int64_t next_cap = m->cap == 0 ? 8 : (m->len * 2 < m->cap ? m->cap : m->cap * 2);
+		int64_t next_cap = m->cap == 0 ? 16 : (m->len * 2 < m->cap ? m->cap : m->cap * 2);
 		bazic_map_rehash(m, next_cap);
 	}
 	uint64_t mask = (uint64_t)(m->cap - 1);
-	uint64_t idx = bazic_map_hash_key(m->key_kind, key_bits) & mask;
+	size_t key_len = 0;
+	uint64_t h = (m->key_kind == BAZIC_MAP_KEY_STRING)
+		? bazic_str_hash_len((const char *)(uintptr_t)key_bits, &key_len)
+		: bazic_map_hash_key(m->key_kind, key_bits);
+	uint64_t idx = h & mask;
 	int64_t first_tomb = -1;
 	for (int64_t step = 0; step < m->cap; step++) {
 		uint8_t st = m->states[idx];
@@ -6336,9 +6529,10 @@ void __bazic_map_set(void *mp, uint64_t key_bits, const void *val_ptr) {
 				m->used++;
 			}
 			m->states[dst] = 1;
+			m->hashes[dst] = h;
 			if (m->key_kind == BAZIC_MAP_KEY_STRING) {
 				const char *ks = (const char *)(uintptr_t)key_bits;
-				char *dup = bazic_strdup(ks ? ks : "");
+				char *dup = bazic_map_arena_dup(m, ks ? ks : "", key_len);
 				m->keys[dst] = (uint64_t)(uintptr_t)dup;
 			} else {
 				m->keys[dst] = key_bits;
@@ -6347,7 +6541,7 @@ void __bazic_map_set(void *mp, uint64_t key_bits, const void *val_ptr) {
 			m->len++;
 			return;
 		}
-		if (st == 1 && bazic_map_keys_equal(m->key_kind, m->keys[idx], key_bits)) {
+		if (st == 1 && m->hashes[idx] == h && bazic_map_keys_equal(m->key_kind, m->keys[idx], key_bits)) {
 			uint8_t *dst_val = m->vals + (size_t)idx * (size_t)m->val_size;
 			if (m->val_elem_kind != BAZIC_ELEM_NONE) {
 				bazic_elem_release(m->val_elem_kind, dst_val);
@@ -6368,23 +6562,25 @@ void __bazic_map_delete(void *mp, uint64_t key_bits) {
 		return;
 	}
 	uint64_t mask = (uint64_t)(m->cap - 1);
-	uint64_t idx = bazic_map_hash_key(m->key_kind, key_bits) & mask;
+	uint64_t h = bazic_map_hash_key(m->key_kind, key_bits);
+	uint64_t idx = h & mask;
 	for (int64_t step = 0; step < m->cap; step++) {
 		uint8_t st = m->states[idx];
 		if (st == 0) {
 			return;
 		}
-		if (st == 1 && bazic_map_keys_equal(m->key_kind, m->keys[idx], key_bits)) {
-			if (m->key_kind == BAZIC_MAP_KEY_STRING) {
-				free((void *)(uintptr_t)m->keys[idx]);
-			}
+		if (st == 1 && m->hashes[idx] == h && bazic_map_keys_equal(m->key_kind, m->keys[idx], key_bits)) {
 			if (m->val_elem_kind != BAZIC_ELEM_NONE && m->vals) {
 				bazic_elem_release(m->val_elem_kind, m->vals + (size_t)idx * (size_t)m->val_size);
 				memset(m->vals + (size_t)idx * (size_t)m->val_size, 0, (size_t)m->val_size);
 			}
 			m->states[idx] = 2;
+			m->hashes[idx] = 0;
 			m->keys[idx] = 0;
 			m->len--;
+			if (m->last_idx == (int64_t)idx) {
+				m->last_idx = -1;
+			}
 			return;
 		}
 		idx = (idx + 1) & mask;
@@ -6738,6 +6934,7 @@ static void bazic_pool_exec_task(BazicPoolTask *t) {
 		__bazic_rc_release(t->env);
 		t->env = NULL;
 	}
+	bazic_arc_flush_tls();
 	__atomic_fetch_add(&g_pool_completed, 1, __ATOMIC_RELAXED);
 	bazic_os_mutex_lock(&t->mu);
 	t->done = true;
