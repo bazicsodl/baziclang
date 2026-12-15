@@ -1,0 +1,26 @@
+/// Bazic Native PostgreSQL Wire-Protocol v3.0 Driver (std/pg.bz)
+/// Zero external libpq dependency — works natively on both Go and LLVM backends.
+
+fn pg_connect(addr: string, user: string, password: string = "", database: string = "postgres"): Result[int, Error] {
+    return __std_pg_connect(addr, user, password, database)
+}
+
+fn pg_query_json(conn: int, sql: string): Result[string, Error] {
+    return __std_pg_query_json(conn, sql)
+}
+
+fn pg_exec(conn: int, sql: string): Result[string, Error] {
+    let r = __std_pg_query_json(conn, sql)
+    if !r.is_ok {
+        return err("", r.err)
+    }
+    let cmd = json_get_string(r.value, "command")
+    if cmd.is_ok {
+        return ok(cmd.value, Error { message: "" })
+    }
+    return ok("OK", Error { message: "" })
+}
+
+fn pg_close(conn: int): void {
+    __std_pg_close(conn)
+}

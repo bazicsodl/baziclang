@@ -834,6 +834,244 @@ func __std_str_slice(s string, start, length int64) string {
 	}
 	return s[start:end]
 }
+
+// ===== Native PostgreSQL Wire-Protocol v3.0 Client (zero external drivers) =====
+type __std_pg_conn struct {
+	conn net.Conn
+	br   *bufio.Reader
+}
+
+var __std_pg_conns = map[int64]*__std_pg_conn{}
+
+func __std_pg_put_u32(b []byte, v uint32) {
+	b[0] = byte(v >> 24)
+	b[1] = byte(v >> 16)
+	b[2] = byte(v >> 8)
+	b[3] = byte(v)
+}
+
+func __std_pg_get_i32(b []byte) int32 {
+	return int32(uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3]))
+}
+
+func __std_pg_get_i16(b []byte) int16 {
+	return int16(uint16(b[0])<<8 | uint16(b[1]))
+}
+
+func __std_pg_read_msg(br *bufio.Reader) (byte, []byte, error) {
+	hdr := make([]byte, 5)
+	if _, err := io.ReadFull(br, hdr); err != nil {
+		return 0, nil, err
+	}
+	mtype := hdr[0]
+	mlen := int(__std_pg_get_i32(hdr[1:5])) - 4
+	if mlen < 0 || mlen > 64*1024*1024 {
+		return 0, nil, fmt.Errorf("pg: invalid message length %d", mlen)
+	}
+	payload := make([]byte, mlen)
+	if mlen > 0 {
+		if _, err := io.ReadFull(br, payload); err != nil {
+			return 0, nil, err
+		}
+	}
+	return mtype, payload, nil
+}
+
+func __std_pg_parse_err(payload []byte) string {
+	i := 0
+	for i < len(payload) {
+		code := payload[i]
+		i++
+		if code == 0 {
+			break
+		}
+		end := i
+		for end < len(payload) && payload[end] != 0 {
+			end++
+		}
+		if code == 'M' {
+			return string(payload[i:end])
+		}
+		i = end + 1
+	}
+	return "postgres error"
+}
+
+func __std_pg_connect(addr, user, password, database string) Result[int64, Error] {
+	c, err := net.DialTimeout("tcp", addr, 10*time.Second)
+	if err != nil {
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: err.Error()}}
+	}
+	br := bufio.NewReader(c)
+	var body bytes.Buffer
+	var proto [4]byte
+	__std_pg_put_u32(proto[:], 196608) // 3.0
+	body.Write(proto[:])
+	body.WriteString("user\x00" + user + "\x00")
+	if database != "" {
+		body.WriteString("database\x00" + database + "\x00")
+	}
+	body.WriteByte(0)
+	var pkt bytes.Buffer
+	var lenBuf [4]byte
+	__std_pg_put_u32(lenBuf[:], uint32(body.Len()+4))
+	pkt.Write(lenBuf[:])
+	pkt.Write(body.Bytes())
+	if _, err := c.Write(pkt.Bytes()); err != nil {
+		_ = c.Close()
+		return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: err.Error()}}
+	}
+	for {
+		mt, pl, err := __std_pg_read_msg(br)
+		if err != nil {
+			_ = c.Close()
+			return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: err.Error()}}
+		}
+		switch mt {
+		case 'R':
+			if len(pl) >= 4 {
+				authType := __std_pg_get_i32(pl[0:4])
+				if authType == 3 {
+					// CleartextPassword
+					pwPayload := append([]byte(password), 0)
+					var pmsg bytes.Buffer
+					pmsg.WriteByte('p')
+					var plb [4]byte
+					__std_pg_put_u32(plb[:], uint32(len(pwPayload)+4))
+					pmsg.Write(plb[:])
+					pmsg.Write(pwPayload)
+					if _, err := c.Write(pmsg.Bytes()); err != nil {
+						_ = c.Close()
+						return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: err.Error()}}
+					}
+				} else if authType != 0 {
+					_ = c.Close()
+					return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: fmt.Sprintf("pg: unsupported auth method %d", authType)}}
+				}
+			}
+		case 'E':
+			_ = c.Close()
+			return Result[int64, Error]{Is_ok: false, Value: 0, Err: Error{Message: __std_pg_parse_err(pl)}}
+		case 'Z':
+			__std_net_mu.Lock()
+			__std_net_seq++
+			id := __std_net_seq
+			__std_pg_conns[id] = &__std_pg_conn{conn: c, br: br}
+			__std_net_mu.Unlock()
+			return Result[int64, Error]{Is_ok: true, Value: id, Err: Error{Message: ""}}
+		}
+	}
+}
+
+func __std_pg_query_json(id int64, sql string) Result[string, Error] {
+	__std_net_mu.Lock()
+	pg := __std_pg_conns[id]
+	__std_net_mu.Unlock()
+	if pg == nil {
+		return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: "pg_query: invalid connection handle"}}
+	}
+	qBytes := append([]byte(sql), 0)
+	var msg bytes.Buffer
+	msg.WriteByte('Q')
+	var lb [4]byte
+	__std_pg_put_u32(lb[:], uint32(len(qBytes)+4))
+	msg.Write(lb[:])
+	msg.Write(qBytes)
+	if _, err := pg.conn.Write(msg.Bytes()); err != nil {
+		return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: err.Error()}}
+	}
+	cols := []string{}
+	rows := [][]string{}
+	cmdTag := ""
+	var queryErr string
+	for {
+		mt, pl, err := __std_pg_read_msg(pg.br)
+		if err != nil {
+			return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: err.Error()}}
+		}
+		switch mt {
+		case 'T':
+			if len(pl) >= 2 {
+				n := int(__std_pg_get_i16(pl[0:2]))
+				pos := 2
+				for i := 0; i < n && pos < len(pl); i++ {
+					end := pos
+					for end < len(pl) && pl[end] != 0 {
+						end++
+					}
+					cols = append(cols, string(pl[pos:end]))
+					pos = end + 1 + 18
+				}
+			}
+		case 'D':
+			if len(pl) >= 2 {
+				n := int(__std_pg_get_i16(pl[0:2]))
+				pos := 2
+				row := make([]string, 0, n)
+				for i := 0; i < n && pos+4 <= len(pl); i++ {
+					flen := int(__std_pg_get_i32(pl[pos : pos+4]))
+					pos += 4
+					if flen < 0 {
+						row = append(row, "")
+					} else if pos+flen <= len(pl) {
+						row = append(row, string(pl[pos:pos+flen]))
+						pos += flen
+					}
+				}
+				rows = append(rows, row)
+			}
+		case 'C':
+			cmdTag = strings.TrimRight(string(pl), "\x00")
+		case 'E':
+			queryErr = __std_pg_parse_err(pl)
+		case 'Z':
+			if queryErr != "" {
+				return Result[string, Error]{Is_ok: false, Value: "", Err: Error{Message: queryErr}}
+			}
+			var jb strings.Builder
+			jb.WriteString("{\"command\":\"")
+			jb.WriteString(__std_json_escape(cmdTag))
+			jb.WriteString("\",\"columns\":[")
+			for i, c := range cols {
+				if i > 0 {
+					jb.WriteByte(',')
+				}
+				jb.WriteByte('"')
+				jb.WriteString(__std_json_escape(c))
+				jb.WriteByte('"')
+			}
+			jb.WriteString("],\"rows\":[")
+			for i, r := range rows {
+				if i > 0 {
+					jb.WriteByte(',')
+				}
+				jb.WriteByte('[')
+				for j, v := range r {
+					if j > 0 {
+						jb.WriteByte(',')
+					}
+					jb.WriteByte('"')
+					jb.WriteString(__std_json_escape(v))
+					jb.WriteByte('"')
+				}
+				jb.WriteByte(']')
+			}
+			jb.WriteString("]}")
+			return Result[string, Error]{Is_ok: true, Value: jb.String(), Err: Error{Message: ""}}
+		}
+	}
+}
+
+func __std_pg_close(id int64) {
+	__std_net_mu.Lock()
+	pg, ok := __std_pg_conns[id]
+	delete(__std_pg_conns, id)
+	__std_net_mu.Unlock()
+	if ok && pg != nil {
+		_, _ = pg.conn.Write([]byte{'X', 0, 0, 0, 4})
+		_ = pg.conn.Close()
+	}
+}
 `)
 	return b.String()
 }

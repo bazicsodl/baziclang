@@ -9209,3 +9209,289 @@ char *__std_str_slice(char *s, int64_t start, int64_t length) {
 	if (start + take > n) take = n - start;
 	return bazic_arc_strndup(s + start, (size_t)take);
 }
+
+/* ===== Native PostgreSQL Wire-Protocol v3.0 Client (zero external drivers) ===== */
+
+#define BAZIC_PG_MAX_CONNS 256
+static bazic_socket_t g_pg_conns[BAZIC_PG_MAX_CONNS];
+static bool g_pg_used[BAZIC_PG_MAX_CONNS];
+
+static void bazic_pg_put_u32(uint8_t *p, uint32_t v) {
+	p[0] = (uint8_t)((v >> 24) & 0xFF);
+	p[1] = (uint8_t)((v >> 16) & 0xFF);
+	p[2] = (uint8_t)((v >> 8) & 0xFF);
+	p[3] = (uint8_t)(v & 0xFF);
+}
+
+static int32_t bazic_pg_get_i32(const uint8_t *p) {
+	uint32_t u = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+	return (int32_t)u;
+}
+
+static int16_t bazic_pg_get_i16(const uint8_t *p) {
+	uint16_t u = (uint16_t)(((uint16_t)p[0] << 8) | (uint16_t)p[1]);
+	return (int16_t)u;
+}
+
+static bool bazic_pg_read_msg(bazic_socket_t sock, uint8_t *out_type, uint8_t **out_buf, int32_t *out_len) {
+	uint8_t hdr[5];
+	if (!bazic_sock_recv_exact(sock, hdr, 5)) return false;
+	*out_type = hdr[0];
+	int32_t mlen = bazic_pg_get_i32(hdr + 1) - 4;
+	if (mlen < 0 || mlen > 64 * 1024 * 1024) return false;
+	uint8_t *buf = (uint8_t *)malloc((size_t)(mlen > 0 ? mlen : 1));
+	if (!buf) return false;
+	if (mlen > 0 && !bazic_sock_recv_exact(sock, buf, (size_t)mlen)) {
+		free(buf);
+		return false;
+	}
+	*out_buf = buf;
+	*out_len = mlen;
+	return true;
+}
+
+static void bazic_pg_buf_append(char **buf, size_t *len, size_t *cap, const char *s, size_t n) {
+	if (*len + n + 1 > *cap) {
+		size_t ncap = (*cap == 0) ? 256 : (*cap * 2);
+		while (ncap < *len + n + 1) ncap *= 2;
+		char *nb = (char *)realloc(*buf, ncap);
+		if (!nb) return;
+		*buf = nb;
+		*cap = ncap;
+	}
+	memcpy(*buf + *len, s, n);
+	*len += n;
+	(*buf)[*len] = '\0';
+}
+
+static void bazic_pg_buf_append_json_str(char **buf, size_t *len, size_t *cap, const char *s, size_t n) {
+	bazic_pg_buf_append(buf, len, cap, "\"", 1);
+	for (size_t i = 0; i < n; i++) {
+		unsigned char c = (unsigned char)s[i];
+		if (c == '"') bazic_pg_buf_append(buf, len, cap, "\\\"", 2);
+		else if (c == '\\') bazic_pg_buf_append(buf, len, cap, "\\\\", 2);
+		else if (c == '\n') bazic_pg_buf_append(buf, len, cap, "\\n", 2);
+		else if (c == '\r') bazic_pg_buf_append(buf, len, cap, "\\r", 2);
+		else if (c == '\t') bazic_pg_buf_append(buf, len, cap, "\\t", 2);
+		else bazic_pg_buf_append(buf, len, cap, (const char *)&c, 1);
+	}
+	bazic_pg_buf_append(buf, len, cap, "\"", 1);
+}
+
+static char *bazic_pg_parse_error(const uint8_t *pl, int32_t plen) {
+	int32_t i = 0;
+	while (i < plen) {
+		uint8_t code = pl[i++];
+		if (code == 0) break;
+		int32_t start = i;
+		while (i < plen && pl[i] != 0) i++;
+		if (code == 'M') {
+			return bazic_strndup((const char *)(pl + start), (size_t)(i - start));
+		}
+		i++;
+	}
+	return bazic_strdup("postgres error");
+}
+
+Result_int_Error __std_pg_connect(char *addr, char *user, char *password, char *database) {
+	bazic_net_ensure_wsa();
+	const char *u = user ? user : "postgres";
+	const char *pw = password ? password : "";
+	const char *db = database ? database : "";
+	char host[256], port[32];
+	if (!bazic_parse_host_port(addr ? addr : "127.0.0.1:5432", host, sizeof(host), port, sizeof(port))) {
+		return err_int("pg_connect: invalid address");
+	}
+	struct addrinfo hints, *res = NULL;
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_STREAM;
+	if (getaddrinfo(host, port, &hints, &res) != 0 || !res) {
+		return err_int("pg_connect: resolve failed");
+	}
+	bazic_socket_t sock = BAZIC_INVALID_SOCK;
+	for (struct addrinfo *p = res; p; p = p->ai_next) {
+		sock = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+		if (sock == BAZIC_INVALID_SOCK) continue;
+		if (connect(sock, p->ai_addr, (int)p->ai_addrlen) == 0) break;
+		bazic_sock_close_raw(sock);
+		sock = BAZIC_INVALID_SOCK;
+	}
+	freeaddrinfo(res);
+	if (sock == BAZIC_INVALID_SOCK) return err_int("pg_connect: connect failed");
+	bazic_sync_ensure_init();
+
+	size_t ulen = strlen(u);
+	size_t dblen = strlen(db);
+	size_t body_len = 4 + 5 + ulen + 1 + (dblen > 0 ? (9 + dblen + 1) : 0) + 1;
+	uint8_t *pkt = (uint8_t *)malloc(4 + body_len);
+	if (!pkt) { bazic_sock_close_raw(sock); return err_int("pg_connect: oom"); }
+	bazic_pg_put_u32(pkt, (uint32_t)(4 + body_len));
+	bazic_pg_put_u32(pkt + 4, 196608u);
+	size_t off = 8;
+	memcpy(pkt + off, "user", 5); off += 5;
+	memcpy(pkt + off, u, ulen + 1); off += ulen + 1;
+	if (dblen > 0) {
+		memcpy(pkt + off, "database", 9); off += 9;
+		memcpy(pkt + off, db, dblen + 1); off += dblen + 1;
+	}
+	pkt[off++] = 0;
+	bool sent = bazic_sock_send_all(sock, pkt, off);
+	free(pkt);
+	if (!sent) { bazic_sock_close_raw(sock); return err_int("pg_connect: startup write failed"); }
+
+	for (;;) {
+		uint8_t mt = 0;
+		uint8_t *pl = NULL;
+		int32_t plen = 0;
+		if (!bazic_pg_read_msg(sock, &mt, &pl, &plen)) {
+			bazic_sock_close_raw(sock);
+			return err_int("pg_connect: connection closed during handshake");
+		}
+		if (mt == 'R' && plen >= 4) {
+			int32_t at = bazic_pg_get_i32(pl);
+			free(pl);
+			if (at == 3) {
+				size_t pwlen = strlen(pw);
+				uint8_t *pm = (uint8_t *)malloc(5 + pwlen + 1);
+				pm[0] = 'p';
+				bazic_pg_put_u32(pm + 1, (uint32_t)(4 + pwlen + 1));
+				memcpy(pm + 5, pw, pwlen + 1);
+				bool ok = bazic_sock_send_all(sock, pm, 5 + pwlen + 1);
+				free(pm);
+				if (!ok) { bazic_sock_close_raw(sock); return err_int("pg_connect: password write failed"); }
+			} else if (at != 0) {
+				bazic_sock_close_raw(sock);
+				return err_int("pg_connect: unsupported auth method");
+			}
+		} else if (mt == 'E') {
+			char *emsg = bazic_pg_parse_error(pl, plen);
+			free(pl);
+			bazic_sock_close_raw(sock);
+			Result_int_Error r = err_int(emsg);
+			free(emsg);
+			return r;
+		} else if (mt == 'Z') {
+			free(pl);
+			bazic_os_mutex_lock(&bazic_sync_table_mu);
+			int64_t handle = 0;
+			for (int64_t i = 1; i < BAZIC_PG_MAX_CONNS; i++) {
+				if (!g_pg_used[i]) {
+					g_pg_used[i] = true;
+					g_pg_conns[i] = sock;
+					handle = i;
+					break;
+				}
+			}
+			bazic_os_mutex_unlock(&bazic_sync_table_mu);
+			if (handle == 0) { bazic_sock_close_raw(sock); return err_int("pg_connect: connection pool full"); }
+			return ok_int(handle);
+		} else {
+			free(pl);
+		}
+	}
+}
+
+Result_string_Error __std_pg_query_json(int64_t id, char *sql) {
+	if (id <= 0 || id >= BAZIC_PG_MAX_CONNS || !g_pg_used[id]) return err_string("pg_query: invalid handle");
+	bazic_socket_t sock = g_pg_conns[id];
+	const char *q = sql ? sql : "";
+	size_t qlen = strlen(q);
+	uint8_t *msg = (uint8_t *)malloc(5 + qlen + 1);
+	if (!msg) return err_string("pg_query: oom");
+	msg[0] = 'Q';
+	bazic_pg_put_u32(msg + 1, (uint32_t)(4 + qlen + 1));
+	memcpy(msg + 5, q, qlen + 1);
+	bool sent = bazic_sock_send_all(sock, msg, 5 + qlen + 1);
+	free(msg);
+	if (!sent) return err_string("pg_query: write failed");
+
+	char *cols_j = NULL; size_t cols_l = 0, cols_c = 0; int col_cnt = 0;
+	char *rows_j = NULL; size_t rows_l = 0, rows_c = 0; int row_cnt = 0;
+	char *cmd_tag = bazic_strdup("");
+	char *qerr = NULL;
+
+	for (;;) {
+		uint8_t mt = 0;
+		uint8_t *pl = NULL;
+		int32_t plen = 0;
+		if (!bazic_pg_read_msg(sock, &mt, &pl, &plen)) {
+			free(cols_j); free(rows_j); free(cmd_tag); free(qerr);
+			return err_string("pg_query: read failed");
+		}
+		if (mt == 'T' && plen >= 2) {
+			int n = (int)bazic_pg_get_i16(pl);
+			int32_t pos = 2;
+			for (int i = 0; i < n && pos < plen; i++) {
+				int32_t start = pos;
+				while (pos < plen && pl[pos] != 0) pos++;
+				if (col_cnt > 0) bazic_pg_buf_append(&cols_j, &cols_l, &cols_c, ",", 1);
+				bazic_pg_buf_append_json_str(&cols_j, &cols_l, &cols_c, (const char *)(pl + start), (size_t)(pos - start));
+				col_cnt++;
+				pos += 1 + 18;
+			}
+		} else if (mt == 'D' && plen >= 2) {
+			int n = (int)bazic_pg_get_i16(pl);
+			int32_t pos = 2;
+			if (row_cnt > 0) bazic_pg_buf_append(&rows_j, &rows_l, &rows_c, ",", 1);
+			bazic_pg_buf_append(&rows_j, &rows_l, &rows_c, "[", 1);
+			for (int i = 0; i < n && pos + 4 <= plen; i++) {
+				int32_t flen = bazic_pg_get_i32(pl + pos);
+				pos += 4;
+				if (i > 0) bazic_pg_buf_append(&rows_j, &rows_l, &rows_c, ",", 1);
+				if (flen < 0) {
+					bazic_pg_buf_append(&rows_j, &rows_l, &rows_c, "\"\"", 2);
+				} else if (pos + flen <= plen) {
+					bazic_pg_buf_append_json_str(&rows_j, &rows_l, &rows_c, (const char *)(pl + pos), (size_t)flen);
+					pos += flen;
+				}
+			}
+			bazic_pg_buf_append(&rows_j, &rows_l, &rows_c, "]", 1);
+			row_cnt++;
+		} else if (mt == 'C') {
+			free(cmd_tag);
+			cmd_tag = bazic_strndup((const char *)pl, (size_t)(plen > 0 ? plen - 1 : 0));
+		} else if (mt == 'E') {
+			free(qerr);
+			qerr = bazic_pg_parse_error(pl, plen);
+		} else if (mt == 'Z') {
+			free(pl);
+			if (qerr) {
+				Result_string_Error er = err_string(qerr);
+				free(cols_j); free(rows_j); free(cmd_tag); free(qerr);
+				return er;
+			}
+			char *out = NULL; size_t ol = 0, oc = 0;
+			bazic_pg_buf_append(&out, &ol, &oc, "{\"command\":", 11);
+			bazic_pg_buf_append_json_str(&out, &ol, &oc, cmd_tag, strlen(cmd_tag));
+			bazic_pg_buf_append(&out, &ol, &oc, ",\"columns\":[", 12);
+			if (cols_j) bazic_pg_buf_append(&out, &ol, &oc, cols_j, cols_l);
+			bazic_pg_buf_append(&out, &ol, &oc, "],\"rows\":[", 10);
+			if (rows_j) bazic_pg_buf_append(&out, &ol, &oc, rows_j, rows_l);
+			bazic_pg_buf_append(&out, &ol, &oc, "]}", 2);
+			Result_string_Error res;
+			res.is_ok = true;
+			res.value = bazic_arc_take_cstr(out);
+			res.err = bazic_error("");
+			free(cols_j); free(rows_j); free(cmd_tag);
+			return res;
+		}
+		free(pl);
+	}
+}
+
+void __std_pg_close(int64_t id) {
+	if (id <= 0 || id >= BAZIC_PG_MAX_CONNS) return;
+	bazic_sync_ensure_init();
+	bazic_os_mutex_lock(&bazic_sync_table_mu);
+	bool used = g_pg_used[id];
+	bazic_socket_t sock = g_pg_conns[id];
+	g_pg_used[id] = false;
+	g_pg_conns[id] = BAZIC_INVALID_SOCK;
+	bazic_os_mutex_unlock(&bazic_sync_table_mu);
+	if (used && sock != BAZIC_INVALID_SOCK) {
+		uint8_t term[5] = { 'X', 0, 0, 0, 4 };
+		bazic_sock_send_all(sock, term, 5);
+		bazic_sock_close_raw(sock);
+	}
+}
