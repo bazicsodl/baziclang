@@ -1,6 +1,7 @@
 /// Bazic Native Full-Stack Web Framework (std/webapp.bz)
 /// SSR HTML5 rendering, dynamic route matching (/users/:id), layouts, API routes,
-/// zero-dependency live DOM hydration & server actions, and Static Site Generation.
+/// zero-dependency keyed DOM morphing hydrator, SSE dev live-reload, static assets
+/// with MIME/ETag, cookies, redirects, middleware, multipart uploads, and SSG.
 
 struct WebCtx {
     method: string
@@ -8,6 +9,7 @@ struct WebCtx {
     query: Map[string, string]
     params: Map[string, string]
     headers: Map[string, string]
+    cookies: Map[string, string]
     body: string
     action: string
     value: string
@@ -18,6 +20,7 @@ struct WebResp {
     status: int
     content_type: string
     body: string
+    headers: Map[string, string]
 }
 
 struct WebPageRoute {
@@ -36,6 +39,23 @@ struct WebActionRoute {
     handler: fn(WebCtx): void
 }
 
+struct WebStaticMount {
+    url_prefix: string
+    fs_dir: string
+}
+
+struct WebMiddleware {
+    name: string
+    before: fn(WebCtx): WebResp
+}
+
+struct MultipartPart {
+    name: string
+    filename: string
+    content_type: string
+    body: string
+}
+
 struct WebApp {
     title: string
     theme: string
@@ -43,6 +63,8 @@ struct WebApp {
     pages: []WebPageRoute
     apis: []WebApiRoute
     actions: []WebActionRoute
+    statics: []WebStaticMount
+    middlewares: []WebMiddleware
     has_layout: bool
     layout: fn(WebCtx, VNode): VNode
     store: UIStore
@@ -53,16 +75,15 @@ fn web_default_layout(_: WebCtx, body: VNode): VNode {
 }
 
 fn webapp_new(title: string): WebApp {
-    let empty_pages: []WebPageRoute = []
-    let empty_apis: []WebApiRoute = []
-    let empty_actions: []WebActionRoute = []
     return WebApp {
         title: title,
         theme: "dark",
         custom_css: "",
-        pages: empty_pages,
-        apis: empty_apis,
-        actions: empty_actions,
+        pages: [],
+        apis: [],
+        actions: [],
+        statics: [],
+        middlewares: [],
         has_layout: false,
         layout: web_default_layout,
         store: ui_store_new()
@@ -100,16 +121,45 @@ fn webapp_action(app: WebApp, prefix: string, handler_fn: fn(WebCtx): void): Web
     return app
 }
 
+fn webapp_static(app: WebApp, url_prefix: string, fs_dir: string): WebApp {
+    app.statics = push(app.statics, WebStaticMount { url_prefix: url_prefix, fs_dir: fs_dir })
+    return app
+}
+
+fn webapp_use(app: WebApp, name: string, before_fn: fn(WebCtx): WebResp): WebApp {
+    app.middlewares = push(app.middlewares, WebMiddleware { name: name, before: before_fn })
+    return app
+}
+
+fn web_next(): WebResp {
+    return WebResp { status: 0, content_type: "", body: "", headers: Map[string, string] {} }
+}
+
 fn web_resp_json(status: int, json_body: string): WebResp {
-    return WebResp { status: status, content_type: "application/json; charset=utf-8", body: json_body }
+    return WebResp { status: status, content_type: "application/json; charset=utf-8", body: json_body, headers: Map[string, string] {} }
 }
 
 fn web_resp_text(status: int, text_body: string): WebResp {
-    return WebResp { status: status, content_type: "text/plain; charset=utf-8", body: text_body }
+    return WebResp { status: status, content_type: "text/plain; charset=utf-8", body: text_body, headers: Map[string, string] {} }
 }
 
 fn web_resp_html(status: int, html_body: string): WebResp {
-    return WebResp { status: status, content_type: "text/html; charset=utf-8", body: html_body }
+    return WebResp { status: status, content_type: "text/html; charset=utf-8", body: html_body, headers: Map[string, string] {} }
+}
+
+fn web_resp_with_header(resp: WebResp, key: string, val: string): WebResp {
+    resp.headers[key] = val
+    return resp
+}
+
+fn web_resp_set_cookie(resp: WebResp, name: string, val: string, path: string = "/"): WebResp {
+    resp.headers["Set-Cookie"] = name + "=" + val + "; Path=" + path + "; HttpOnly; SameSite=Lax"
+    return resp
+}
+
+fn web_resp_redirect(location: string, status: int = 302): WebResp {
+    let hdrs = Map[string, string] { "Location": location }
+    return WebResp { status: status, content_type: "text/plain; charset=utf-8", body: "Redirecting to " + location, headers: hdrs }
 }
 
 // ===== Dynamic Path Matcher (/users/:id -> params["id"]) =====
@@ -177,51 +227,248 @@ fn webapp_parse_kv(raw: string): Map[string, string] {
     return m
 }
 
-// ===== Zero-Dependency Bazic Client Hydrator (<2.5 KB) =====
+fn webapp_parse_cookies(cookie_hdr: string): Map[string, string] {
+    let m = Map[string, string] {}
+    if cookie_hdr == "" {
+        return m
+    }
+    let pairs = str_split(cookie_hdr, ";")
+    for raw_pair in pairs {
+        let pair = trim_space(raw_pair)
+        if pair == "" {
+            continue
+        }
+        let eq = str_index_of(pair, "=")
+        if eq > 0 {
+            let k = trim_space(str_slice(pair, 0, eq))
+            let v = trim_space(str_slice(pair, eq + 1, len(pair) - eq - 1))
+            m[k] = v
+        }
+    }
+    return m
+}
+
+// ===== Multipart Form-Data Parser (RFC 7578) =====
+
+fn webapp_extract_param(hdr: string, key: string): string {
+    let needle = key + "=\""
+    let idx = str_index_of(hdr, needle)
+    if idx < 0 {
+        return ""
+    }
+    let start = idx + len(needle)
+    let rest = str_slice(hdr, start, len(hdr) - start)
+    let end_q = str_index_of(rest, "\"")
+    if end_q < 0 {
+        return ""
+    }
+    return str_slice(rest, 0, end_q)
+}
+
+fn webapp_parse_multipart(content_type: string, body: string): []MultipartPart {
+    let parts: []MultipartPart = []
+    let b_idx = str_index_of(content_type, "boundary=")
+    if b_idx < 0 {
+        return parts
+    }
+    let boundary = trim_space(str_slice(content_type, b_idx + 9, len(content_type) - b_idx - 9))
+    boundary = replace(boundary, "\"", "")
+    if boundary == "" {
+        return parts
+    }
+    let delim = "--" + boundary
+    let chunks = str_split(body, delim)
+    for raw_chunk in chunks {
+        let c = raw_chunk
+        if starts_with(c, "\r\n") {
+            c = str_slice(c, 2, len(c) - 2)
+        }
+        if c == "" || starts_with(c, "--") {
+            continue
+        }
+        if ends_with(c, "\r\n") {
+            c = str_slice(c, 0, len(c) - 2)
+        }
+        let sep = str_index_of(c, "\r\n\r\n")
+        if sep < 0 {
+            continue
+        }
+        let head = str_slice(c, 0, sep)
+        let pbody = str_slice(c, sep + 4, len(c) - sep - 4)
+        let pname = ""
+        let pfile = ""
+        let pct = "text/plain"
+        let hlines = str_split(head, "\r\n")
+        for hl in hlines {
+            let low = to_lower(hl)
+            if starts_with(low, "content-disposition:") {
+                pname = webapp_extract_param(hl, "name")
+                pfile = webapp_extract_param(hl, "filename")
+            } else if starts_with(low, "content-type:") {
+                let ci = str_index_of(hl, ":")
+                if ci >= 0 {
+                    pct = trim_space(str_slice(hl, ci + 1, len(hl) - ci - 1))
+                }
+            }
+        }
+        parts = push(parts, MultipartPart { name: pname, filename: pfile, content_type: pct, body: pbody })
+    }
+    return parts
+}
+
+// ===== Static Asset Serving with MIME, ETag & Path-Traversal Guard =====
+
+fn webapp_mime_for_path(path: string): string {
+    let p = to_lower(path)
+    if ends_with(p, ".html") || ends_with(p, ".htm") { return "text/html; charset=utf-8" }
+    if ends_with(p, ".css") { return "text/css; charset=utf-8" }
+    if ends_with(p, ".js") || ends_with(p, ".mjs") { return "application/javascript; charset=utf-8" }
+    if ends_with(p, ".json") { return "application/json; charset=utf-8" }
+    if ends_with(p, ".svg") { return "image/svg+xml" }
+    if ends_with(p, ".png") { return "image/png" }
+    if ends_with(p, ".jpg") || ends_with(p, ".jpeg") { return "image/jpeg" }
+    if ends_with(p, ".gif") { return "image/gif" }
+    if ends_with(p, ".webp") { return "image/webp" }
+    if ends_with(p, ".ico") { return "image/x-icon" }
+    if ends_with(p, ".wasm") { return "application/wasm" }
+    if ends_with(p, ".xml") { return "application/xml" }
+    return "text/plain; charset=utf-8"
+}
+
+fn webapp_try_static(app: WebApp, ctx: WebCtx): WebResp {
+    if ctx.method != "GET" && ctx.method != "HEAD" {
+        return web_next()
+    }
+    for m in app.statics {
+        let prefix = m.url_prefix
+        if !ends_with(prefix, "/") {
+            prefix = prefix + "/"
+        }
+        if !starts_with(ctx.path, prefix) {
+            continue
+        }
+        let rel = str_slice(ctx.path, len(prefix), len(ctx.path) - len(prefix))
+        if rel == "" || contains(rel, "..") || contains(rel, "\\") || starts_with(rel, "/") {
+            return web_resp_text(403, "Forbidden: unsafe static path")
+        }
+        let full = m.fs_dir + "/" + rel
+        if !fs_exists(full) {
+            return web_resp_text(404, "Static asset not found")
+        }
+        let data = fs_read_file(full)
+        if !data.is_ok {
+            return web_resp_text(500, "Failed reading static asset")
+        }
+        let etag = "\"" + str_slice(crypto_sha256_hex(data.value), 0, 16) + "\""
+        if has(ctx.headers, "if-none-match") && ctx.headers["if-none-match"] == etag {
+            let r304 = WebResp { status: 304, content_type: webapp_mime_for_path(rel), body: "", headers: Map[string, string] {} }
+            return web_resp_with_header(r304, "ETag", etag)
+        }
+        let resp = WebResp {
+            status: 200,
+            content_type: webapp_mime_for_path(rel),
+            body: data.value,
+            headers: Map[string, string] {
+                "ETag": etag,
+                "Cache-Control": "public, max-age=300"
+            }
+        }
+        return resp
+    }
+    return web_next()
+}
+
+// ===== Zero-Dependency Keyed DOM Morphing Hydrator + Dev Live-Reload =====
 
 fn webapp_hydrator_js(): string {
-    return "(function(){" +
-        "const root=document.getElementById('__bazic_root');" +
-        "let busy=false;" +
-        "async function dispatch(path,action,value,formObj){" +
-        "if(busy)return;busy=true;" +
-        "try{" +
-        "const activeId=document.activeElement&&document.activeElement.id||'';" +
-        "const selStart=document.activeElement&&typeof document.activeElement.selectionStart==='number'?document.activeElement.selectionStart:null;" +
-        "const params=new URLSearchParams();" +
-        "params.set('_path',path);params.set('_action',action||'');params.set('_value',value||'');" +
-        "if(formObj){for(const [k,v] of Object.entries(formObj))params.set(k,String(v));}" +
-        "const res=await fetch('/_bazic/dispatch',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:params.toString()});" +
-        "if(res.ok){" +
-        "const html=await res.text();" +
-        "if(root)root.innerHTML=html;" +
-        "const nextTheme=res.headers.get('X-Bazic-Theme');" +
-        "if(nextTheme)document.documentElement.setAttribute('data-theme',nextTheme);" +
-        "if(activeId){const el=document.getElementById(activeId);if(el&&el.focus){el.focus();if(selStart!==null&&el.setSelectionRange){try{el.setSelectionRange(selStart,selStart);}catch(_){}}}}" +
-        "}" +
-        "}finally{busy=false;}" +
-        "}" +
-        "document.addEventListener('click',function(e){" +
-        "const nav=e.target.closest&&e.target.closest('[data-bz-nav]');" +
-        "if(nav){e.preventDefault();const href=nav.getAttribute('data-bz-nav');history.pushState({},'',href);dispatch(href,'','',null);return;}" +
-        "const clk=e.target.closest&&e.target.closest('[data-bz-click]');" +
-        "if(clk){const act=clk.getAttribute('data-bz-click');dispatch(location.pathname+location.search,act,clk.value||'',null);}" +
-        "});" +
-        "let inputTimer=null;" +
-        "document.addEventListener('input',function(e){" +
-        "const inp=e.target.closest&&e.target.closest('[data-bz-input]');" +
-        "if(!inp)return;" +
-        "const act=inp.getAttribute('data-bz-input');const val=inp.value||'';" +
-        "clearTimeout(inputTimer);inputTimer=setTimeout(function(){dispatch(location.pathname+location.search,act,val,null);},120);" +
-        "});" +
-        "document.addEventListener('submit',function(e){" +
-        "const frm=e.target.closest&&e.target.closest('[data-bz-submit]');" +
-        "if(!frm)return;e.preventDefault();" +
-        "const fd=new FormData(frm);const obj={};fd.forEach(function(v,k){obj[k]=v;});" +
-        "dispatch(location.pathname+location.search,frm.getAttribute('data-bz-submit'),'',obj);" +
-        "});" +
-        "window.addEventListener('popstate',function(){dispatch(location.pathname+location.search,'','',null);});" +
-        "})();"
+    return `(function(){
+const root=document.getElementById('__bazic_root');
+let busy=false;
+function nodeKey(n){return n&&n.nodeType===1?(n.getAttribute('data-bz-key')||n.id||''):'';}
+function morphEl(cur,next){
+  if(!cur||!next)return;
+  if(cur.nodeType!==next.nodeType||cur.nodeName!==next.nodeName){cur.replaceWith(next.cloneNode(true));return;}
+  if(cur.nodeType===3){if(cur.nodeValue!==next.nodeValue)cur.nodeValue=next.nodeValue;return;}
+  if(cur.nodeType!==1)return;
+  for(let i=cur.attributes.length-1;i>=0;i--){
+    const a=cur.attributes[i];
+    if(!next.hasAttribute(a.name))cur.removeAttribute(a.name);
+  }
+  for(let i=0;i<next.attributes.length;i++){
+    const a=next.attributes[i];
+    if(cur.getAttribute(a.name)!==a.value)cur.setAttribute(a.name,a.value);
+  }
+  if(cur.tagName==='INPUT'||cur.tagName==='TEXTAREA'||cur.tagName==='SELECT'){
+    if(cur.type==='checkbox'||cur.type==='radio'){
+      const chk=next.hasAttribute('checked');if(cur.checked!==chk)cur.checked=chk;
+    }else if(document.activeElement!==cur){
+      const nv=next.tagName==='TEXTAREA'?next.textContent:(next.getAttribute('value')||'');
+      if(cur.value!==nv)cur.value=nv;
+    }
+  }
+  const keyed=new Map();
+  for(const ch of Array.from(cur.childNodes)){const k=nodeKey(ch);if(k)keyed.set(k,ch);}
+  const nextCh=Array.from(next.childNodes);
+  for(let i=0;i<nextCh.length;i++){
+    const nc=nextCh[i];
+    const k=nodeKey(nc);
+    let existing=(k&&keyed.has(k))?keyed.get(k):cur.childNodes[i];
+    if(!existing){cur.appendChild(nc.cloneNode(true));}
+    else{
+      if(existing!==cur.childNodes[i])cur.insertBefore(existing,cur.childNodes[i]||null);
+      morphEl(existing,nc);
+    }
+  }
+  while(cur.childNodes.length>nextCh.length){cur.removeChild(cur.lastChild);}
+}
+function applyMorph(html){
+  if(!root)return;
+  const tpl=document.createElement('template');
+  tpl.innerHTML=html;
+  const nextRoot=document.createElement('div');
+  nextRoot.id='__bazic_root';
+  nextRoot.appendChild(tpl.content);
+  morphEl(root,nextRoot);
+}
+async function dispatch(path,action,value,formObj){
+  if(busy)return;busy=true;
+  try{
+    const params=new URLSearchParams();
+    params.set('_path',path);params.set('_action',action||'');params.set('_value',value||'');
+    if(formObj){for(const [k,v] of Object.entries(formObj))params.set(k,String(v));}
+    const res=await fetch('/_bazic/dispatch',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:params.toString()});
+    if(res.ok){
+      applyMorph(await res.text());
+      const nextTheme=res.headers.get('X-Bazic-Theme');
+      if(nextTheme)document.documentElement.setAttribute('data-theme',nextTheme);
+    }
+  }finally{busy=false;}
+}
+document.addEventListener('click',function(e){
+  const nav=e.target.closest&&e.target.closest('[data-bz-nav]');
+  if(nav){e.preventDefault();const href=nav.getAttribute('data-bz-nav');history.pushState({},'',href);dispatch(href,'','',null);return;}
+  const clk=e.target.closest&&e.target.closest('[data-bz-click]');
+  if(clk){dispatch(location.pathname+location.search,clk.getAttribute('data-bz-click'),clk.value||'',null);}
+});
+let inputTimer=null;
+document.addEventListener('input',function(e){
+  const inp=e.target.closest&&e.target.closest('[data-bz-input]');
+  if(!inp)return;
+  const act=inp.getAttribute('data-bz-input'),val=inp.value||'';
+  clearTimeout(inputTimer);inputTimer=setTimeout(function(){dispatch(location.pathname+location.search,act,val,null);},120);
+});
+document.addEventListener('submit',function(e){
+  const frm=e.target.closest&&e.target.closest('[data-bz-submit]');
+  if(!frm)return;e.preventDefault();
+  const fd=new FormData(frm),obj={};fd.forEach(function(v,k){obj[k]=v;});
+  dispatch(location.pathname+location.search,frm.getAttribute('data-bz-submit'),'',obj);
+});
+window.addEventListener('popstate',function(){dispatch(location.pathname+location.search,'','',null);});
+const reloadUrl=document.documentElement.getAttribute('data-bz-reload');
+if(reloadUrl&&typeof EventSource!=='undefined'){
+  try{const es=new EventSource(reloadUrl);es.onmessage=function(m){if(m.data==='reload')location.reload();};}catch(_){}
+}
+})();`
 }
 
 fn webapp_render_fragment(app: WebApp, ctx: WebCtx): WebResp {
@@ -245,7 +492,12 @@ fn webapp_render_fragment(app: WebApp, ctx: WebCtx): WebResp {
 fn webapp_render_document(app: WebApp, ctx: WebCtx): WebResp {
     let frag = webapp_render_fragment(app, ctx)
     let theme = ui_store_read(app.store, "__theme__", app.theme)
-    let doc = "<!doctype html><html lang=\"en\" data-theme=\"" + bz_escape_html(theme) + "\"><head>" +
+    let reload_attr = ""
+    let env_reload = os_getenv("BAZIC_DEV_RELOAD")
+    if env_reload.is_ok && env_reload.value != "" {
+        reload_attr = " data-bz-reload=\"" + bz_escape_html(env_reload.value) + "\""
+    }
+    let doc = "<!doctype html><html lang=\"en\" data-theme=\"" + bz_escape_html(theme) + "\"" + reload_attr + "><head>" +
         "<meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">" +
         "<title>" + bz_escape_html(app.title) + "</title>" +
         "<style>" + bz_default_css() + app.custom_css + "</style>" +
@@ -255,7 +507,21 @@ fn webapp_render_document(app: WebApp, ctx: WebCtx): WebResp {
 }
 
 fn webapp_dispatch(app: WebApp, ctx: WebCtx): WebResp {
-    // 1. Live reactive action / SPA navigation endpoint
+    // 0. Middleware pipeline
+    for mw in app.middlewares {
+        let res = mw.before(ctx)
+        if res.status != 0 {
+            return res
+        }
+    }
+
+    // 1. Static asset mounts
+    let st_resp = webapp_try_static(app, ctx)
+    if st_resp.status != 0 {
+        return st_resp
+    }
+
+    // 2. Live reactive action / SPA navigation endpoint
     if ctx.method == "POST" && ctx.path == "/_bazic/dispatch" {
         let form = webapp_parse_kv(ctx.body)
         let target_full = "/"
@@ -283,6 +549,7 @@ fn webapp_dispatch(app: WebApp, ctx: WebCtx): WebResp {
             query: target_query,
             params: Map[string, string] {},
             headers: ctx.headers,
+            cookies: ctx.cookies,
             body: ctx.body,
             action: act,
             value: val,
@@ -298,7 +565,7 @@ fn webapp_dispatch(app: WebApp, ctx: WebCtx): WebResp {
         return webapp_render_fragment(app, act_ctx)
     }
 
-    // 2. API routes
+    // 3. API routes
     for api in app.apis {
         if api.method == ctx.method || api.method == "*" {
             let matched = webapp_match_pattern(api.pattern, ctx.path)
@@ -309,7 +576,7 @@ fn webapp_dispatch(app: WebApp, ctx: WebCtx): WebResp {
         }
     }
 
-    // 3. SSR Page routes
+    // 4. SSR Page routes
     return webapp_render_document(app, ctx)
 }
 
@@ -319,8 +586,14 @@ fn webapp_status_text(code: int): string {
     if code == 200 { return "OK" }
     if code == 201 { return "Created" }
     if code == 204 { return "No Content" }
+    if code == 301 { return "Moved Permanently" }
+    if code == 302 { return "Found" }
+    if code == 303 { return "See Other" }
+    if code == 304 { return "Not Modified" }
+    if code == 307 { return "Temporary Redirect" }
     if code == 400 { return "Bad Request" }
     if code == 401 { return "Unauthorized" }
+    if code == 403 { return "Forbidden" }
     if code == 404 { return "Not Found" }
     if code == 500 { return "Internal Server Error" }
     return "OK"
@@ -365,12 +638,17 @@ fn webapp_parse_http_request(raw: string): WebCtx {
             i = i + 1
         }
     }
+    let cookies = Map[string, string] {}
+    if has(headers, "cookie") {
+        cookies = webapp_parse_cookies(headers["cookie"])
+    }
     return WebCtx {
         method: method,
         path: path,
         query: query,
         params: Map[string, string] {},
         headers: headers,
+        cookies: cookies,
         body: body,
         action: "",
         value: "",
@@ -380,12 +658,15 @@ fn webapp_parse_http_request(raw: string): WebCtx {
 
 fn webapp_format_http_response(app: WebApp, resp: WebResp): string {
     let theme = ui_store_read(app.store, "__theme__", app.theme)
-    return "HTTP/1.1 " + str(resp.status) + " " + webapp_status_text(resp.status) + "\r\n" +
+    let out = "HTTP/1.1 " + str(resp.status) + " " + webapp_status_text(resp.status) + "\r\n" +
         "Content-Type: " + resp.content_type + "\r\n" +
         "Content-Length: " + str(len(resp.body)) + "\r\n" +
-        "X-Bazic-Theme: " + theme + "\r\n" +
-        "Connection: close\r\n\r\n" +
-        resp.body
+        "X-Bazic-Theme: " + theme + "\r\n"
+    let hks = keys(resp.headers)
+    for hk in hks {
+        out = out + hk + ": " + resp.headers[hk] + "\r\n"
+    }
+    return out + "Connection: close\r\n\r\n" + resp.body
 }
 
 fn webapp_extract_content_length(head: string): int {
@@ -488,6 +769,7 @@ fn webapp_export_static(app: WebApp, out_dir: string, paths: []string): Result[i
             query: Map[string, string] {},
             params: Map[string, string] {},
             headers: Map[string, string] {},
+            cookies: Map[string, string] {},
             body: "",
             action: "",
             value: "",

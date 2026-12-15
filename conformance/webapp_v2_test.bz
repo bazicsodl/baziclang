@@ -1,0 +1,49 @@
+import "std"
+
+fn test_webapp_v2_middleware_cookies_redirect_multipart_and_morph(): bool {
+    let app = webapp_new("WebApp V2 Test")
+    app = webapp_use(app, "auth_guard", fn(ctx: WebCtx): WebResp {
+        if ctx.path == "/admin" {
+            if !ctx.cookies.has("session") || ctx.cookies["session"] != "valid-token" {
+                return web_resp_redirect("/login")
+            }
+        }
+        return web_next()
+    })
+    app = webapp_page(app, "/", fn(_: WebCtx): VNode {
+        return bz_container([bz_h1("Morph Ready")])
+    })
+    app = webapp_api(app, "GET", "/admin", fn(ctx: WebCtx): WebResp {
+        return web_resp_with_header(
+            web_resp_set_cookie(web_resp_json(200, "{\"ok\":true,\"user\":\"" + ctx.cookies["session"] + "\"}"), "seen", "1"),
+            "X-Custom",
+            "bazic"
+        )
+    })
+
+    // 1. Keyed DOM morphing hydrator present in SSR document
+    let r_home = webapp_dispatch(app, webapp_parse_http_request("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+    let ok_morph = r_home.status == 200 && r_home.body.contains("function morphEl(") && r_home.body.contains("data-bz-key")
+
+    // 2. Middleware redirects unauthenticated /admin -> 302 /login
+    let r_unauth = webapp_dispatch(app, webapp_parse_http_request("GET /admin HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+    let ok_redir = r_unauth.status == 302 && r_unauth.headers.has("Location") && r_unauth.headers["Location"] == "/login"
+
+    // 3. Authenticated /admin with Cookie header passes middleware & sets custom header + cookie
+    let r_auth = webapp_dispatch(app, webapp_parse_http_request("GET /admin HTTP/1.1\r\nHost: localhost\r\nCookie: theme=dark; session=valid-token\r\n\r\n"))
+    let ok_auth = r_auth.status == 200 && r_auth.body.contains("valid-token") && r_auth.headers["X-Custom"] == "bazic" && r_auth.headers["Set-Cookie"].contains("seen=1")
+
+    // 4. Static asset serving + path traversal rejection
+    app = webapp_static(app, "/public", "examples/domains")
+    let r_trav = webapp_dispatch(app, webapp_parse_http_request("GET /public/../README.md HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+    let r_stat = webapp_dispatch(app, webapp_parse_http_request("GET /public/README.md HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+    let ok_static = r_trav.status == 403 && r_stat.status == 200 && r_stat.headers.has("ETag") && r_stat.body.contains("Bazic-Lang")
+
+    // 5. RFC 7578 Multipart form-data upload parsing
+    let mp_ct = "multipart/form-data; boundary=----BazicBound"
+    let mp_body = "------BazicBound\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nHello Upload\r\n------BazicBound\r\nContent-Disposition: form-data; name=\"avatar\"; filename=\"pic.txt\"\r\nContent-Type: text/plain\r\n\r\nPNGDATA\r\n------BazicBound--\r\n"
+    let parts = webapp_parse_multipart(mp_ct, mp_body)
+    let ok_mp = parts.len() == 2 && parts[0].name == "title" && parts[0].body == "Hello Upload" && parts[1].filename == "pic.txt" && parts[1].body == "PNGDATA"
+
+    return ok_morph && ok_redir && ok_auth && ok_static && ok_mp
+}
