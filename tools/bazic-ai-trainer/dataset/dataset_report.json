@@ -1,0 +1,11 @@
+{
+  "bazic_bin": "C:\\Users\\Ipeh\\.gemini\\antigravity\\worktrees\\baziclang\\bazic_lang_compiler_handover\\studio\\.bin\\bazic.exe",
+  "verified_bz_files": 31,
+  "skipped_non_compiling": 23,
+  "self_heal_pairs": 1,
+  "total_samples": 113,
+  "train_samples": 102,
+  "eval_samples": 11,
+  "train_file": "C:\\Users\\Ipeh\\.gemini\\antigravity\\worktrees\\baziclang\\bazic_lang_compiler_handover\\tools\\bazic-ai-trainer\\dataset\\bazic_sft_train.jsonl",
+  "eval_file": "C:\\Users\\Ipeh\\.gemini\\antigravity\\worktrees\\baziclang\\bazic_lang_compiler_handover\\tools\\bazic-ai-trainer\\dataset\\bazic_sft_eval.jsonl"
+}
