@@ -72,7 +72,7 @@ func Run(args []string, opts Options) int {
 	defaultBackend := resolveDefaultBackend(opts.DefaultBackend)
 	version := strings.TrimSpace(opts.Version)
 	if version == "" {
-		version = "v0.2.0"
+		version = "v1.0.0"
 	}
 	if len(args) < 2 {
 		usage(name)

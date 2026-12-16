@@ -23,7 +23,7 @@ func readOnlyNonReleasingCallee(name string) bool {
 	switch name {
 	case "strlen", "strcmp", "strncmp", "strstr", "memcmp",
 		"bazic_len", "bazic_contains", "bazic_starts_with", "bazic_ends_with",
-		"__std_str_index_of", "__bazic_map_len", "__bazic_map_has",
+		"__std_str_index_of", "__std_str_byte_len", "__bazic_map_len", "__bazic_map_has",
 		"__bazic_arr_bounds_check", "__bazic_slice_bounds_check",
 		"llvm.sadd.with.overflow.i64", "llvm.ssub.with.overflow.i64", "llvm.smul.with.overflow.i64":
 		return true

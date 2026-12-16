@@ -79,6 +79,11 @@ fn str_slice(s: string, start: int, length: int): string {
 }
 
 
+fn str_byte_len(s: string): int {
+    return __std_str_byte_len(s)
+}
+
+
 fn str_split(s: string, sep: string): []string {
     let out: []string = []
     if sep == "" {

@@ -24,11 +24,15 @@ if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
 
 New-Item -ItemType Directory -Force -Path $BinDir, $StdDst, $RtDst | Out-Null
 
-Write-Host "[1/4] Building bazic.exe..." -ForegroundColor Yellow
+Write-Host "[1/4] Building bazic.exe, bazlsp.exe, and axiom-pm.exe..." -ForegroundColor Yellow
 Push-Location $RepoRoot
 try {
     & go build -o (Join-Path $BinDir "bazic.exe") ./cmd/bazic
     if ($LASTEXITCODE -ne 0) { throw "go build ./cmd/bazic failed" }
+    & go build -o (Join-Path $BinDir "bazlsp.exe") ./cmd/bazlsp
+    if ($LASTEXITCODE -ne 0) { throw "go build ./cmd/bazlsp failed" }
+    & go build -o (Join-Path $BinDir "axiom-pm.exe") ./cmd/axiom-pm
+    if ($LASTEXITCODE -ne 0) { throw "go build ./cmd/axiom-pm failed" }
 } finally {
     Pop-Location
 }

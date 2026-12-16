@@ -554,6 +554,15 @@ int64_t bazic_len(char *s) {
 	return count;
 }
 
+void __bazic_overflow_trap(void) {
+	fprintf(stderr, "bazic runtime error: integer arithmetic overflow\n");
+	exit(1);
+}
+
+int64_t __std_str_byte_len(char *s) {
+	return s ? (int64_t)strlen(s) : 0;
+}
+
 typedef struct {
 	void *data;
 	int64_t len;
@@ -8662,15 +8671,9 @@ Result_string_Error __std_gzip_decompress_b64(char *b64) {
 
 /* =========================================================================
  * Stage A2 Standard Library Native Runtime:
- *   - Checked Integer Overflow Trap
  *   - Math (std/math)
  *   - RFC 6455 WebSocket Client & Server (std/ws)
  * ========================================================================= */
-
-void __bazic_overflow_trap(void) {
-	fprintf(stderr, "bazic runtime error: integer arithmetic overflow\n");
-	exit(1);
-}
 
 double __std_math_sqrt(double x) { return sqrt(x); }
 double __std_math_pow(double x, double y) { return pow(x, y); }

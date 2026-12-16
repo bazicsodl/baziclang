@@ -489,7 +489,7 @@ func irNeedsFullRuntime(ir string) bool {
 		"__std_path_", "__std_base64_", "__std_json_",
 		"__std_kv_get", "__std_header_get", "__std_query_get",
 		"__std_mutex_", "__std_chan_", "__std_thread_", "__std_executor_stats",
-		"__std_str_index_of", "__std_str_slice",
+		"__std_str_index_of", "__std_str_slice", "__std_str_byte_len",
 	}
 	isCore := func(sym string) bool {
 		for _, p := range corePrefixes {

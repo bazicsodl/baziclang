@@ -1,0 +1,33 @@
+// Binary & Byte Buffer Helpers (std/bytes)
+
+fn bytes_len(b: string): int {
+    return __std_str_byte_len(b)
+}
+
+fn bytes_slice(b: string, start: int, length: int): string {
+    return __std_str_slice(b, start, length)
+}
+
+fn bytes_to_base64(b: string): string {
+    return base64_encode(b)
+}
+
+fn bytes_from_base64(encoded: string): Result[string, Error] {
+    return base64_decode(encoded)
+}
+
+fn bytes_sha256(b: string): string {
+    return crypto_sha256_hex(b)
+}
+
+fn bytes_equals(a: string, b: string): bool {
+    return a == b
+}
+
+fn bytes_read_file(path: string): Result[string, Error] {
+    return fs_read_file(path)
+}
+
+fn bytes_write_file(path: string, data: string): Result[bool, Error] {
+    return fs_write_file(path, data)
+}

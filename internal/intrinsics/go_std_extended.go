@@ -986,6 +986,10 @@ func __std_str_slice(s string, start, length int64) string {
 	return s[start:end]
 }
 
+func __std_str_byte_len(s string) int64 {
+	return int64(len(s))
+}
+
 // ===== Native PostgreSQL Wire-Protocol v3.0 Client (zero external drivers) =====
 type __std_pg_conn struct {
 	conn net.Conn

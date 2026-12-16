@@ -599,10 +599,64 @@ fn webapp_dispatch(app: WebApp, ctx: WebCtx): WebResp {
 
 // ===== Raw HTTP/1.1 Parser & Native Multi-Threaded Server =====
 
+fn webapp_client_ip(ctx: WebCtx): string {
+    if has(ctx.headers, "x-forwarded-for") {
+        let xff = trim_space(ctx.headers["x-forwarded-for"])
+        if xff != "" {
+            let parts = str_split(xff, ",")
+            if len(parts) > 0 {
+                return trim_space(parts[0])
+            }
+        }
+    }
+    return "127.0.0.1"
+}
+
+fn webapp_is_https(ctx: WebCtx): bool {
+    if has(ctx.headers, "x-forwarded-proto") {
+        return to_lower(trim_space(ctx.headers["x-forwarded-proto"])) == "https"
+    }
+    return false
+}
+
+fn webapp_range_response(data: string, content_type: string, range_hdr: string): WebResp {
+    let total = str_byte_len(data)
+    if range_hdr == "" || !starts_with(to_lower(trim_space(range_hdr)), "bytes=") {
+        let full = WebResp { status: 200, content_type: content_type, body: data, headers: Map[string, string] {} }
+        return web_resp_with_header(full, "Accept-Ranges", "bytes")
+    }
+    let spec = str_slice(trim_space(range_hdr), 6, len(trim_space(range_hdr)) - 6)
+    let dash = str_index_of(spec, "-")
+    let start_pos = 0
+    let end_pos = total - 1
+    if dash >= 0 {
+        let s_part = trim_space(str_slice(spec, 0, dash))
+        let e_part = trim_space(str_slice(spec, dash + 1, len(spec) - dash - 1))
+        if s_part != "" {
+            let ps = parse_int(s_part)
+            if ps.is_ok { start_pos = ps.value }
+        }
+        if e_part != "" {
+            let pe = parse_int(e_part)
+            if pe.is_ok { end_pos = pe.value }
+        }
+    }
+    if start_pos < 0 { start_pos = 0 }
+    if end_pos >= total { end_pos = total - 1 }
+    if start_pos > end_pos || total == 0 {
+        return WebResp { status: 416, content_type: "text/plain", body: "Range Not Satisfiable", headers: Map[string, string] {} }
+    }
+    let chunk = str_slice(data, start_pos, end_pos - start_pos + 1)
+    let r = WebResp { status: 206, content_type: content_type, body: chunk, headers: Map[string, string] {} }
+    r = web_resp_with_header(r, "Accept-Ranges", "bytes")
+    return web_resp_with_header(r, "Content-Range", "bytes " + str(start_pos) + "-" + str(end_pos) + "/" + str(total))
+}
+
 fn webapp_status_text(code: int): string {
     if code == 200 { return "OK" }
     if code == 201 { return "Created" }
     if code == 204 { return "No Content" }
+    if code == 206 { return "Partial Content" }
     if code == 301 { return "Moved Permanently" }
     if code == 302 { return "Found" }
     if code == 303 { return "See Other" }
@@ -695,7 +749,7 @@ fn webapp_format_http_headers(app: WebApp, resp: WebResp, keep_alive: bool, is_g
 
 fn webapp_format_http_response_opts(app: WebApp, resp: WebResp, keep_alive: bool): string {
     let prefix = webapp_format_http_headers(app, resp, keep_alive, false)
-    return prefix + "Content-Length: " + str(len(resp.body)) + "\r\n\r\n" + resp.body
+    return prefix + "Content-Length: " + str(str_byte_len(resp.body)) + "\r\n\r\n" + resp.body
 }
 
 fn webapp_format_http_response(app: WebApp, resp: WebResp): string {

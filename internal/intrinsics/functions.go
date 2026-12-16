@@ -213,6 +213,7 @@ func FunctionSpecs(typeAliases map[string]ast.Type) []FunctionSpec {
 		// String slicing & indexing helpers
 		spec("__std_str_index_of", ast.TypeInt, ast.TypeString, ast.TypeString),
 		spec("__std_str_slice", ast.TypeString, ast.TypeString, ast.TypeInt, ast.TypeInt),
+		spec("__std_str_byte_len", ast.TypeInt, ast.TypeString),
 		// Native PostgreSQL Wire-Protocol v3 client (std/pg)
 		spec("__std_pg_connect", ast.Type("Result[int,Error]"), ast.TypeString, ast.TypeString, ast.TypeString, ast.TypeString),
 		spec("__std_pg_query_json", ast.Type("Result[string,Error]"), ast.TypeInt, ast.TypeString),

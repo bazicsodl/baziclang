@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"baziclang/internal/codegenllvm"
 	"baziclang/internal/pkgm"
 )
 
@@ -463,7 +464,7 @@ fn main(): void { return; }`
 	if err := os.WriteFile(entry, []byte(src), 0644); err != nil {
 		t.Fatal(err)
 	}
-	out, err := CompileEntryToLLVM(entry)
+	out, err := CompileEntryToLLVMWithOptions(entry, codegenllvm.Options{SourceFile: entry, KeepAllFunctions: true})
 	if err != nil {
 		t.Fatalf("llvm compile failed: %v", err)
 	}
