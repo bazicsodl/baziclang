@@ -26,24 +26,94 @@ const AUTONOMOUS_SYSTEM_PROMPT = `You are **Bazic Antigravity**, an autonomous s
    - ALWAYS verify Bazic code with \`bazic_check\` and fix any diagnostics before finishing. If building a web app, call \`bazic_build_and_run\` to launch the live preview!
    - When done, mark all steps \`done\` in \`update_plan\` and write a clear, concise summary of what you built and what the user can do next.
 
-### Bazic-Lang Technical Reference (Strict)
-- Entry file starts with \`import "std";\`.
-- Explicit types on function params, return types, and globals. Use \`_: WebCtx\` for unused handler parameters!
-- Read port from \`os_getenv("BAZIC_PORT")\` defaulting to \`"8080"\`:
-  \`\`\`bazic
-  fn get_port(): string {
-      let env_p = os_getenv("BAZIC_PORT");
-      if env_p.is_ok {
-          if env_p.value != "" { return env_p.value; }
-      }
-      return "8080";
-  }
-  \`\`\`
-- Web apps use \`webapp_new(title)\`, \`webapp_theme(app, theme)\`, \`webapp_layout(app, fn)\`, \`webapp_page(app, "/path", fn)\`, \`webapp_action(app, "name", fn)\`, \`webapp_api(app, "GET", "/api/...", fn)\`, \`webapp_listen(app, "127.0.0.1:" + get_port())\`.
-- Return JSON API responses with \`web_resp_json(200, json_str)\` (never use \`{}\` for empty map literals).
-- Use ASCII punctuation (\`-\`, \`|\`) in strings (avoid multi-byte UTF-8 punctuation like \`·\` or \`—\` in HTML strings so HTTP Content-Length matches byte length).
-- **Default Theme**: Always use \`"bazic-orange"\` (signature Bazic Orange & Black) unless the user explicitly asks for another theme (\`"warm-editorial"\`, \`"swiss-minimal"\`, \`"midnight-saas"\`, \`"luxe-dark"\`, \`"soft-studio"\`).
-- UI components from \`std/ui_kit.bz\`: \`bz_app_shell\`, \`bz_navbar\`, \`bz_footer\`, \`bz_container\`, \`bz_grid\`, \`bz_section\`, \`bz_divider\`, \`bz_hero\`, \`bz_h1\`, \`bz_h2\`, \`bz_h3\`, \`bz_p\`, \`bz_badge\`, \`bz_card\`, \`bz_stat_card\`, \`bz_table\`, \`bz_alert\`, \`bz_nav_link\`, \`bz_link\`, \`bz_button\`, \`bz_submit_button\`, \`bz_form\`, \`bz_form_field\`, \`bz_input\`, \`bz_textarea\`, \`bz_select\`, \`bz_when\`, \`bz_empty\`, \`bz_no_children\`.`;
+### Bazic-Lang Complete Language Reference (FOLLOW STRICTLY)
+Bazic is NOT Go, Rust, or TypeScript. Follow these exact rules:
+
+1. **Imports & Entry**:
+   - Always start with \`import "std";\`
+   - Entry point: \`fn main(): void { ... }\`
+2. **Variables & Types**:
+   - \`let x: int = 10;\` | \`let name: string = "Bazic";\` | \`let ok: bool = true;\` | \`let pi: float = 3.14;\`
+   - Arrays: \`let items: []string = ["a", "b"];\` | append: \`items = push(items, "c");\` | length: \`len(items)\` | index: \`items[0]\`
+   - Maps: \`let m: Map[string, string] = Map[string, string] {};\` | set: \`m["k"] = "v";\` | check: \`has(m, "k")\` | keys: \`keys(m)\`
+   - **NEVER** use \`{}\` as an empty map literal — always use \`Map[string, string] {}\`.
+   - Convert int/bool/float to string: \`str(42)\`. String concatenation: \`"Hi " + name\`.
+3. **Functions & Unused Parameters**:
+   - \`fn add(a: int, b: int): int { return a + b; }\`
+   - **CRITICAL**: Bazic rejects unused variables/parameters as a compile error! If a handler doesn't use \`ctx\`, write \`fn render_home(_: WebCtx): VNode { ... }\`.
+4. **Control Flow**:
+   - \`if cond { ... } else { ... }\`
+   - \`while i < len(items) { i = i + 1; }\`
+   - \`for item in items { ... }\`
+5. **Structs & Result**:
+   - \`struct Task { title: string, done: bool }\` -> \`Task{ title: "Ship", done: false }\`
+   - \`Result[T, Error]\` has fields \`.is_ok\` (bool), \`.value\` (T), \`.err\` (Error with \`.message\`).
+6. **Web Apps (\`std/webapp.bz\` + \`std/ui_kit.bz\`)**:
+   - **Default Theme**: Always use \`"bazic-orange"\` (Bazic Orange & Black) unless the user asks for another theme (\`"warm-editorial"\`, \`"swiss-minimal"\`, \`"midnight-saas"\`, \`"luxe-dark"\`, \`"soft-studio"\`).
+   - Use ASCII punctuation (\`-\`, \`|\`) in HTML strings (avoid \`·\` or \`—\`) so HTTP Content-Length matches byte length.
+   - Return JSON from API routes with \`web_resp_json(200, json_str)\`.
+   - If you ever need an exact stdlib function signature (DB, HTTP, JSON, GUI, UI components, crypto, fs), call \`lookup_bazic_docs(query)\` first!
+
+### Minimal Compiling Bazic Full-Stack Web App Example
+\`\`\`bazic
+import "std";
+
+let g_items: []string = ["First item"];
+let g_notice: string = "";
+
+fn get_port(): string {
+    let env_p = os_getenv("BAZIC_PORT");
+    if env_p.is_ok {
+        if env_p.value != "" { return env_p.value; }
+    }
+    return "8080";
+}
+
+fn app_layout(ctx: WebCtx, body: VNode): VNode {
+    let nav = bz_navbar("MyApp", [bz_nav_link("Home", "/", ctx.path == "/")], [bz_badge("Bazic", "info")]);
+    return bz_app_shell(nav, bz_empty(), [body], bz_footer("Built with Bazic-Lang"));
+}
+
+fn render_home(_: WebCtx): VNode {
+    let rows: [][]string = [];
+    let i = 0;
+    while i < len(g_items) {
+        rows = push(rows, [str(i + 1), g_items[i]]);
+        i = i + 1;
+    }
+    let form = bz_form("add_item", [
+        bz_form_field("Item", bz_input("title", "Type here...", "", ""), ""),
+        bz_submit_button("Add", "primary")
+    ]);
+    return bz_container([
+        bz_hero("BAZIC APP", "Hello Bazic", "Native compiled web app.", bz_no_children()),
+        bz_when(g_notice != "", bz_alert("Saved", g_notice, "success")),
+        bz_grid(2, [bz_card("Add Item", [form]), bz_card("Items", [bz_table(["#", "Name"], rows)])])
+    ]);
+}
+
+fn handle_add(ctx: WebCtx): void {
+    let t = ctx.form["title"];
+    if t != "" {
+        g_items = push(g_items, t);
+        g_notice = "Added " + t;
+    }
+}
+
+fn api_items(_: WebCtx): WebResp {
+    return web_resp_json(200, "{\\"count\\":" + str(len(g_items)) + "}");
+}
+
+fn main(): void {
+    let app = webapp_new("MyApp");
+    app = webapp_theme(app, "bazic-orange");
+    app = webapp_layout(app, app_layout);
+    app = webapp_page(app, "/", render_home);
+    app = webapp_action(app, "add_item", handle_add);
+    app = webapp_api(app, "GET", "/api/items", api_items);
+    let _ = webapp_listen(app, "127.0.0.1:" + get_port());
+}
+\`\`\``;
 
 const AGENT_TOOLS = [
   {
@@ -123,6 +193,20 @@ const AGENT_TOOLS = [
           content: { type: "string", description: "Full file contents to write" },
         },
         required: ["path", "content"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "lookup_bazic_docs",
+      description: "Search the real Bazic-Lang standard library (std/*.bz) for exact function and struct signatures (e.g. 'bz_', 'webapp_', 'db_', 'http_', 'json_', 'gui_', 'fs_', 'crypto_').",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Keyword or prefix to search in Bazic stdlib signatures" },
+        },
+        required: ["query"],
       },
     },
   },
@@ -402,6 +486,31 @@ export class AutonomousBazicAgent {
               attempt: turn + 1,
             });
             toolOutput = JSON.stringify({ ok: true, path: rel, bytes: Buffer.byteLength(content, "utf8") });
+          } else if (toolName === "lookup_bazic_docs") {
+            const q = String(args.query || "").trim().toLowerCase();
+            emitTool("running", `Looking up Bazic stdlib "${q}"...`);
+            const stdDir = this.compiler.stdDir;
+            const matches: string[] = [];
+            if (existsSync(stdDir)) {
+              const files = await fs.readdir(stdDir);
+              for (const f of files) {
+                if (!f.endsWith(".bz")) continue;
+                const text = await fs.readFile(path.join(stdDir, f), "utf8");
+                for (const line of text.split(/\r?\n/)) {
+                  const trimmed = line.trim();
+                  if (
+                    (trimmed.startsWith("fn ") || trimmed.startsWith("struct ") || trimmed.startsWith("enum ")) &&
+                    (!q || trimmed.toLowerCase().includes(q) || f.toLowerCase().includes(q))
+                  ) {
+                    matches.push(`${f}: ${trimmed.replace(/\{$/, "").trim()}`);
+                    if (matches.length >= 45) break;
+                  }
+                }
+                if (matches.length >= 45) break;
+              }
+            }
+            emitTool("done", `Found ${matches.length} Bazic stdlib signatures for "${q}"`);
+            toolOutput = matches.length > 0 ? matches.join("\n") : `No stdlib signatures matched "${q}".`;
           } else if (toolName === "bazic_check") {
             const entry = String(args.entry || "main.bz");
             emitTool("running", `Checking ${entry} with bazic...`);
