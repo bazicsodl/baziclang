@@ -112,7 +112,11 @@ export class StudioLLMClient {
   private async callGeminiJSON(userPrompt: string): Promise<GeneratedBundle | null> {
     if (!this.apiKey) return null;
     try {
-      const url = `${this.baseUrl}/models/${encodeURIComponent(this.model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+      const effectiveBase =
+        this.apiKey.startsWith("AQ.") && this.baseUrl.includes("generativelanguage.googleapis.com")
+          ? "https://aiplatform.googleapis.com/v1/publishers/google"
+          : this.baseUrl;
+      const url = `${effectiveBase}/models/${encodeURIComponent(this.model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
       const resp = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -171,6 +175,80 @@ export class StudioLLMClient {
     if (this.mode !== "live") return null;
     if (this.provider === "gemini") return this.callGeminiJSON(userPrompt);
     return this.callOpenAICompatJSON(userPrompt);
+  }
+
+  /**
+   * Natural conversational reply (for greetings, questions, brainstorming) without triggering a build.
+   */
+  async chat(args: {
+    prompt: string;
+    history?: Array<{ prompt: string; reply?: string }>;
+    workspaceDir?: string;
+    hasExistingApp?: boolean;
+  }): Promise<string> {
+    const sys = `You are Bazic Antigravity, a friendly, concise AI senior engineer inside Bazic Studio (an IDE for the native compiled Bazic-Lang).
+Reply naturally and conversationally in 1-3 short sentences—no walls of text, no code dumps unless asked.
+If the user says hi/hey/hello, greet them warmly and ask what they'd like to build or work on today.`;
+
+    if (this.mode === "live") {
+      try {
+        if (this.provider === "gemini" && this.apiKey) {
+          const effectiveBase =
+            this.apiKey.startsWith("AQ.") && this.baseUrl.includes("generativelanguage.googleapis.com")
+              ? "https://aiplatform.googleapis.com/v1/publishers/google"
+              : this.baseUrl;
+          const url = `${effectiveBase}/models/${encodeURIComponent(this.model)}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
+          const resp = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: sys }] },
+              contents: [{ role: "user", parts: [{ text: args.prompt }] }],
+              generationConfig: { temperature: 0.7 },
+            }),
+          });
+          if (resp.ok) {
+            const data = (await resp.json()) as {
+              candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+            };
+            const txt = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+            if (txt) return txt;
+          }
+        } else {
+          const headers: Record<string, string> = { "Content-Type": "application/json" };
+          if (this.apiKey) headers["Authorization"] = `Bearer ${this.apiKey}`;
+          const msgs: Array<{ role: string; content: string }> = [{ role: "system", content: sys }];
+          for (const h of (args.history ?? []).slice(-4)) {
+            msgs.push({ role: "user", content: h.prompt });
+            if (h.reply) msgs.push({ role: "assistant", content: h.reply });
+          }
+          msgs.push({ role: "user", content: args.prompt });
+          const resp = await fetch(`${this.baseUrl}/chat/completions`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ model: this.model, temperature: 0.7, messages: msgs }),
+          });
+          if (resp.ok) {
+            const data = (await resp.json()) as {
+              choices?: Array<{ message?: { content?: string } }>;
+            };
+            const txt = data.choices?.[0]?.message?.content?.trim();
+            if (txt) return txt;
+          }
+        }
+      } catch {
+        // fall through to local friendly reply
+      }
+    }
+
+    const p = args.prompt.trim().toLowerCase();
+    if (/^(hi|hey|hello|yo|sup|hiya|good morning|good afternoon|good evening)\b/.test(p)) {
+      return "Hey! I'm Bazic Antigravity. Tell me what you want to build or open a folder on the left and we'll get right into it.";
+    }
+    if (p.includes("how are you") || p.includes("what's up")) {
+      return "Doing great and ready to build! What app or idea do you want to bring to life in Bazic today?";
+    }
+    return "I'm right here! Describe an app you want me to build, click an element in the preview to tweak it, or ask me anything about your Bazic project.";
   }
 
   async generate(args: {

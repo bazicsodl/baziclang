@@ -586,6 +586,8 @@ export function createStudioServer(opts: StudioServerOptions): StudioServerInsta
               if (event.type === "plan_announced") {
                 turn.planHeadline = event.headline;
                 turn.planSummary = event.summary;
+              } else if (event.type === "architect_note") {
+                turn.chatReply = event.body;
               } else if (event.type === "healing_explained") {
                 turn.healNotes.push(event.message);
               } else if (event.type === "design_rationale") {

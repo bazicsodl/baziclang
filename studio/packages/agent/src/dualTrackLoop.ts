@@ -45,6 +45,25 @@ const CALM_HEAL_MESSAGES = [
   "Running a final polish pass on the layout before launching your live preview.",
 ];
 
+function isConversationalOnly(prompt: string, selectedElement?: ElementSelection): boolean {
+  if (selectedElement) return false;
+  const p = prompt.trim().toLowerCase();
+  if (!p) return true;
+  // Pure greetings / short social messages
+  if (/^(hi|hey|hello|yo|sup|hiya|heyy+|hii+|good\s+(morning|afternoon|evening)|how\s+are\s+you|what'?s\s+up|thanks|thank\s+you|ok|okay|cool|nice|awesome|test|testing)[\s!?.]*$/i.test(p)) {
+    return true;
+  }
+  // Explicit build/code action verbs -> always build
+  if (/\b(build|create|make|generate|design|add|change|update|edit|fix|refactor|switch|remove|delete|style|theme|page|website|app|dashboard|form|button|api|route|store|booking|portfolio|landing)\b/i.test(p)) {
+    return false;
+  }
+  // Short questions or general chat without build intent
+  if (p.length < 140 && (/^(what|who|why|how|can you|do you|tell me|explain)\b/i.test(p) || p.endsWith("?"))) {
+    return true;
+  }
+  return false;
+}
+
 export class DualTrackAgentLoop {
   constructor(
     private readonly compiler: BazicCompilerService,
@@ -81,6 +100,36 @@ export class DualTrackAgentLoop {
       theme,
       selectedElement: params.selectedElement,
     });
+
+    // Natural conversational turn (greetings / questions) — reply naturally without rebuilding!
+    if (!params.seedSource && isConversationalOnly(params.prompt, params.selectedElement)) {
+      const reply = await this.llm.chat({
+        prompt: params.prompt,
+        workspaceDir: params.projectDir,
+        hasExistingApp: Boolean(params.currentFiles && Object.keys(params.currentFiles).length > 0),
+      });
+      send({
+        track: "narration",
+        type: "architect_note",
+        title: "",
+        body: reply,
+      });
+      send({
+        track: "execution",
+        type: "run_completed",
+        checkpointId: "",
+        attempts: 0,
+        healed: false,
+      });
+      return {
+        ok: true,
+        files: params.currentFiles ?? {},
+        theme,
+        astNodes: [],
+        attempts: 0,
+        healed: false,
+      };
+    }
 
     // Track B: plain-English architectural plan
     send({

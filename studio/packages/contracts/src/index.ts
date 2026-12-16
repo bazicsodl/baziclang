@@ -271,6 +271,7 @@ export interface ChatTurnRecord {
   status: "running" | "done" | "failed";
   planHeadline?: string;
   planSummary?: string;
+  chatReply?: string;
   healNotes: string[];
   rationale?: {
     headline: string;
