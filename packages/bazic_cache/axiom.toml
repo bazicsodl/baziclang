@@ -1,0 +1,5 @@
+[package]
+name = "bazic_cache"
+version = "0.1.0"
+description = "In-memory TTL key-value cache for Bazic-Lang web apps and services"
+license = "MIT"

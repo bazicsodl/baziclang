@@ -1,0 +1,65 @@
+package bazic_ai;
+
+import "std";
+
+pub struct AiClient {
+    base_url: string;
+    api_key: string;
+    model: string;
+}
+
+pub fn ai_client_new(base_url: string, api_key: string, model: string): AiClient {
+    return AiClient{ base_url: base_url, api_key: api_key, model: model };
+}
+
+pub fn ai_client_groq(api_key: string, model: string): AiClient {
+    return AiClient{ base_url: "https://api.groq.com/openai/v1", api_key: api_key, model: model };
+}
+
+pub fn ai_client_ollama(model: string): AiClient {
+    return AiClient{ base_url: "http://127.0.0.1:11434/v1", api_key: "", model: model };
+}
+
+fn ai_escape_json(s: string): string {
+    let out = replace(s, "\\", "\\\\");
+    out = replace(out, "\"", "\\\"");
+    out = replace(out, "\n", "\\n");
+    out = replace(out, "\r", "");
+    return out;
+}
+
+pub fn ai_build_chat_body(c: AiClient, system_prompt: string, user_prompt: string): string {
+    return "{\"model\":\"" + ai_escape_json(c.model) + "\",\"messages\":[{\"role\":\"system\",\"content\":\"" + ai_escape_json(system_prompt) + "\"},{\"role\":\"user\",\"content\":\"" + ai_escape_json(user_prompt) + "\"}]}";
+}
+
+pub fn ai_chat_raw(c: AiClient, system_prompt: string, user_prompt: string): Result[string, Error] {
+    let body = ai_build_chat_body(c, system_prompt, user_prompt);
+    let url = c.base_url + "/chat/completions";
+    let opts = http_options_default();
+    opts.content_type = "application/json";
+    opts.timeout_ms = 30000;
+    if c.api_key != "" {
+        opts.headers = "Authorization: Bearer " + c.api_key;
+    }
+    return http_post_opts(url, body, opts);
+}
+
+pub fn ai_cosine_similarity(a: []float, b: []float): float {
+    let n = len(a);
+    if len(b) < n { n = len(b); }
+    if n == 0 { return 0.0; }
+    let dot = 0.0;
+    let na = 0.0;
+    let nb = 0.0;
+    let i = 0;
+    while i < n {
+        dot = dot + a[i] * b[i];
+        na = na + a[i] * a[i];
+        nb = nb + b[i] * b[i];
+        i = i + 1;
+    }
+    if na == 0.0 || nb == 0.0 {
+        return 0.0;
+    }
+    return dot / (math_sqrt(na) * math_sqrt(nb));
+}

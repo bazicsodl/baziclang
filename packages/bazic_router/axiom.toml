@@ -1,0 +1,5 @@
+[package]
+name = "bazic_router"
+version = "0.1.0"
+description = "HTTP middleware helpers: CORS, security headers, rate limiting, and CSRF tokens for Bazic-Lang"
+license = "MIT"

@@ -1,0 +1,5 @@
+[package]
+name = "bazic_orm"
+version = "0.1.0"
+description = "Safe SQL query builder and schema migration helpers for SQLite and Postgres in Bazic-Lang"
+license = "MIT"

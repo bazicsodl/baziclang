@@ -1,0 +1,73 @@
+import "std";
+import "bazic_testkit";
+import "bazic_cache";
+import "bazic_orm";
+import "bazic_router";
+import "bazic_auth";
+import "bazic_queue";
+import "bazic_ai";
+
+fn main(): void {
+    let s = bazic_testkit.tk_suite("Wave 3 Production Packages");
+
+    // 1. bazic_cache
+    let c = bazic_cache.cache_new();
+    c = bazic_cache.cache_set(c, "theme", "bazic-orange", 60000);
+    s = bazic_testkit.tk_assert_true(s, "cache_has", bazic_cache.cache_has(c, "theme"));
+    s = bazic_testkit.tk_assert_eq_str(s, "cache_get", bazic_cache.cache_get(c, "theme", ""), "bazic-orange");
+    c = bazic_cache.cache_delete(c, "theme");
+    s = bazic_testkit.tk_assert_true(s, "cache_deleted", !bazic_cache.cache_has(c, "theme"));
+
+    // 2. bazic_orm
+    let q = bazic_orm.qb_select("users", ["id", "email"]);
+    q = bazic_orm.qb_where_eq(q, "role", "admin");
+    q = bazic_orm.qb_where_int(q, "active", "=", 1);
+    q = bazic_orm.qb_order_by(q, "id", "desc");
+    q = bazic_orm.qb_limit(q, 10);
+    let sql = bazic_orm.qb_to_sql(q);
+    s = bazic_testkit.tk_assert_eq_str(s, "orm_select", sql, "SELECT id, email FROM users WHERE role = 'admin' AND active = 1 ORDER BY id DESC LIMIT 10;");
+    let ins = bazic_orm.qb_insert("users", ["name"], ["O'Connor"]);
+    s = bazic_testkit.tk_assert_contains(s, "orm_escape_quote", ins, "'O''Connor'");
+
+    // 3. bazic_router
+    let rl = bazic_router.mw_rate_limiter_new(2, 60000);
+    s = bazic_testkit.tk_assert_true(s, "rate_1", bazic_router.mw_rate_allow(rl, "ip1"));
+    s = bazic_testkit.tk_assert_true(s, "rate_2", bazic_router.mw_rate_allow(rl, "ip1"));
+    s = bazic_testkit.tk_assert_true(s, "rate_3_blocked", !bazic_router.mw_rate_allow(rl, "ip1"));
+    let csrf = bazic_router.mw_csrf_token("sess_1", "top_secret");
+    s = bazic_testkit.tk_assert_true(s, "csrf_verify", bazic_router.mw_csrf_verify("sess_1", "top_secret", csrf));
+
+    // 4. bazic_auth
+    let store = bazic_auth.auth_store_new("super_secret_key");
+    store = bazic_auth.auth_register(store, "Founder@Bazic.org", "pass1234", "admin");
+    let bad_tok = bazic_auth.auth_login(store, "founder@bazic.org", "wrong");
+    s = bazic_testkit.tk_assert_eq_str(s, "auth_bad_pass", bad_tok, "");
+    let tok = bazic_auth.auth_login(store, "founder@bazic.org", "pass1234");
+    s = bazic_testkit.tk_assert_true(s, "auth_good_pass", tok != "");
+    s = bazic_testkit.tk_assert_true(s, "auth_role_admin", bazic_auth.auth_has_role(store, tok, "admin"));
+    let card_html = vnode_to_html(bazic_auth.auth_login_card("do_login", "Sign in to Bazic"));
+    s = bazic_testkit.tk_assert_contains(s, "auth_login_ui", card_html, "Sign in to Bazic");
+
+    // 5. bazic_queue
+    let jq = bazic_queue.queue_new();
+    jq = bazic_queue.queue_enqueue(jq, "send_email", "{\"to\":\"a@b.com\"}", 2);
+    jq = bazic_queue.queue_enqueue(jq, "resize_img", "hero.png", 2);
+    let idx0 = bazic_queue.queue_next_pending_index(jq);
+    s = bazic_testkit.tk_assert_eq_int(s, "queue_first_idx", idx0, 0);
+    jq = bazic_queue.queue_complete(jq, idx0);
+    s = bazic_testkit.tk_assert_eq_int(s, "queue_done_1", bazic_queue.queue_count_status(jq, "done"), 1);
+    let idx1 = bazic_queue.queue_next_pending_index(jq);
+    jq = bazic_queue.queue_fail(jq, idx1, "timeout");
+    jq = bazic_queue.queue_fail(jq, idx1, "timeout");
+    s = bazic_testkit.tk_assert_eq_int(s, "queue_dead_1", bazic_queue.queue_count_status(jq, "dead"), 1);
+
+    // 6. bazic_ai
+    let ai = bazic_ai.ai_client_ollama("bazic-coder");
+    let body = bazic_ai.ai_build_chat_body(ai, "You are Bazic AI.", "Say hi");
+    s = bazic_testkit.tk_assert_contains(s, "ai_payload_model", body, "\"model\":\"bazic-coder\"");
+    let sim = bazic_ai.ai_cosine_similarity([1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    s = bazic_testkit.tk_assert_true(s, "ai_cosine_identical", sim > 0.99);
+
+    let all_ok = bazic_testkit.tk_report(s);
+    assert(all_ok);
+}

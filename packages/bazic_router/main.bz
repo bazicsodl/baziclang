@@ -1,0 +1,57 @@
+package bazic_router;
+
+import "std";
+
+pub struct RateLimiter {
+    window_ms: int;
+    max_requests: int;
+    counts: Map[string, int];
+    window_start: Map[string, int];
+}
+
+pub fn mw_rate_limiter_new(max_requests: int, window_ms: int): RateLimiter {
+    return RateLimiter{
+        window_ms: window_ms,
+        max_requests: max_requests,
+        counts: Map[string, int] {},
+        window_start: Map[string, int] {}
+    };
+}
+
+pub fn mw_rate_allow(rl: RateLimiter, client_key: string): bool {
+    let now = time_unix_millis();
+    if !has(rl.window_start, client_key) || now - rl.window_start[client_key] > rl.window_ms {
+        rl.window_start[client_key] = now;
+        rl.counts[client_key] = 1;
+        return true;
+    }
+    let cur = rl.counts[client_key];
+    if cur >= rl.max_requests {
+        return false;
+    }
+    rl.counts[client_key] = cur + 1;
+    return true;
+}
+
+pub fn mw_apply_cors(resp: WebResp, origin: string): WebResp {
+    let out = web_resp_with_header(resp, "Access-Control-Allow-Origin", origin);
+    out = web_resp_with_header(out, "Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
+    out = web_resp_with_header(out, "Access-Control-Allow-Headers", "Content-Type, Authorization");
+    return out;
+}
+
+pub fn mw_apply_security_headers(resp: WebResp): WebResp {
+    let out = web_resp_with_header(resp, "X-Content-Type-Options", "nosniff");
+    out = web_resp_with_header(out, "X-Frame-Options", "DENY");
+    out = web_resp_with_header(out, "Referrer-Policy", "strict-origin-when-cross-origin");
+    return out;
+}
+
+pub fn mw_csrf_token(session_id: string, secret: string): string {
+    return crypto_hmac_sha256_hex("csrf:" + session_id, secret);
+}
+
+pub fn mw_csrf_verify(session_id: string, secret: string, provided: string): bool {
+    let expected = mw_csrf_token(session_id, secret);
+    return expected == provided && provided != "";
+}

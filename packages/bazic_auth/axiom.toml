@@ -1,0 +1,5 @@
+[package]
+name = "bazic_auth"
+version = "0.1.0"
+description = "Session tokens, salted password hashing, RBAC guards, and drop-in login UI for Bazic-Lang"
+license = "MIT"

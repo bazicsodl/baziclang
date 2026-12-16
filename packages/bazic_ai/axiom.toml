@@ -1,0 +1,5 @@
+[package]
+name = "bazic_ai"
+version = "0.1.0"
+description = "Native Bazic-Lang LLM SDK (OpenAI, Groq, Ollama, Bazic-Coder) and vector cosine similarity"
+license = "MIT"

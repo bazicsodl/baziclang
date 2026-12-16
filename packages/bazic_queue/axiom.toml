@@ -1,0 +1,5 @@
+[package]
+name = "bazic_queue"
+version = "0.1.0"
+description = "Background job queue with automatic retries and dead-letter tracking for Bazic-Lang"
+license = "MIT"

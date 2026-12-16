@@ -1,0 +1,78 @@
+package bazic_auth;
+
+import "std";
+
+pub struct AuthStore {
+    secret: string;
+    passwords: Map[string, string];
+    roles: Map[string, string];
+    sessions: Map[string, string];
+}
+
+pub fn auth_store_new(secret: string): AuthStore {
+    return AuthStore{
+        secret: secret,
+        passwords: Map[string, string] {},
+        roles: Map[string, string] {},
+        sessions: Map[string, string] {}
+    };
+}
+
+pub fn auth_hash_password(password: string, salt: string, secret: string): string {
+    return salt + ":" + crypto_hmac_sha256_hex(salt + ":" + password, secret);
+}
+
+pub fn auth_verify_password(password: string, stored: string, secret: string): bool {
+    let sep = str_index_of(stored, ":");
+    if sep <= 0 {
+        return false;
+    }
+    let salt = str_slice(stored, 0, sep);
+    return auth_hash_password(password, salt, secret) == stored;
+}
+
+pub fn auth_register(s: AuthStore, email: string, password: string, role: string): AuthStore {
+    let norm = to_lower(trim_space(email));
+    let salt = crypto_sha256_hex(norm + ":" + str(time_unix_millis()));
+    s.passwords[norm] = auth_hash_password(password, str_slice(salt, 0, 16), s.secret);
+    s.roles[norm] = role;
+    return s;
+}
+
+pub fn auth_login(s: AuthStore, email: string, password: string): string {
+    let norm = to_lower(trim_space(email));
+    if !has(s.passwords, norm) {
+        return "";
+    }
+    if !auth_verify_password(password, s.passwords[norm], s.secret) {
+        return "";
+    }
+    let tok = crypto_hmac_sha256_hex(norm + ":" + str(time_unix_millis()), s.secret);
+    s.sessions[tok] = norm;
+    return tok;
+}
+
+pub fn auth_current_user(s: AuthStore, token: string): string {
+    if token == "" || !has(s.sessions, token) {
+        return "";
+    }
+    return s.sessions[token];
+}
+
+pub fn auth_has_role(s: AuthStore, token: string, required_role: string): bool {
+    let user = auth_current_user(s, token);
+    if user == "" || !has(s.roles, user) {
+        return false;
+    }
+    return s.roles[user] == required_role;
+}
+
+pub fn auth_login_card(action_name: string, title: string): VNode {
+    return bz_card(title, [
+        bz_form(action_name, [
+            bz_form_field("Email", bz_input("email", "you@company.com", "", ""), ""),
+            bz_form_field("Password", bz_input("password", "Enter password", "", ""), ""),
+            bz_submit_button("Sign In", "primary")
+        ])
+    ]);
+}
