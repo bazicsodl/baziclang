@@ -1,0 +1,65 @@
+package bazic_testkit;
+
+import "std";
+
+pub struct TestSuite {
+    name: string;
+    passed: int;
+    failed: int;
+    failures: []string;
+}
+
+pub fn tk_suite(name: string): TestSuite {
+    return TestSuite{ name: name, passed: 0, failed: 0, failures: [] };
+}
+
+pub fn tk_assert_true(s: TestSuite, label: string, cond: bool): TestSuite {
+    if cond {
+        s.passed = s.passed + 1;
+    } else {
+        s.failed = s.failed + 1;
+        s.failures = push(s.failures, label + ": expected true, got false");
+    }
+    return s;
+}
+
+pub fn tk_assert_eq_int(s: TestSuite, label: string, actual: int, expected: int): TestSuite {
+    if actual == expected {
+        s.passed = s.passed + 1;
+    } else {
+        s.failed = s.failed + 1;
+        s.failures = push(s.failures, label + ": expected " + str(expected) + ", got " + str(actual));
+    }
+    return s;
+}
+
+pub fn tk_assert_eq_str(s: TestSuite, label: string, actual: string, expected: string): TestSuite {
+    if actual == expected {
+        s.passed = s.passed + 1;
+    } else {
+        s.failed = s.failed + 1;
+        s.failures = push(s.failures, label + ": expected '" + expected + "', got '" + actual + "'");
+    }
+    return s;
+}
+
+pub fn tk_assert_contains(s: TestSuite, label: string, haystack: string, needle: string): TestSuite {
+    if contains(haystack, needle) {
+        s.passed = s.passed + 1;
+    } else {
+        s.failed = s.failed + 1;
+        s.failures = push(s.failures, label + ": expected '" + haystack + "' to contain '" + needle + "'");
+    }
+    return s;
+}
+
+pub fn tk_report(s: TestSuite): bool {
+    println("=== " + s.name + " ===");
+    println("Passed: " + str(s.passed) + " | Failed: " + str(s.failed));
+    let i = 0;
+    while i < len(s.failures) {
+        println("  FAIL: " + s.failures[i]);
+        i = i + 1;
+    }
+    return s.failed == 0;
+}

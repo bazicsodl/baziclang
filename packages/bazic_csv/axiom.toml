@@ -1,0 +1,5 @@
+[package]
+name = "bazic_csv"
+version = "0.1.0"
+description = "Pure-Bazic CSV parser and serializer for data pipelines and exports"
+license = "MIT"

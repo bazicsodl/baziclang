@@ -1,0 +1,5 @@
+[package]
+name = "bazic_cli"
+version = "0.1.0"
+description = "Declarative CLI argument/flag parser and table formatter for Bazic-Lang"
+license = "MIT"

@@ -1,0 +1,51 @@
+{
+  "Main Function": {
+    "prefix": "main",
+    "body": [
+      "import \"std\";",
+      "",
+      "fn main(): void {",
+      "    $0",
+      "}"
+    ],
+    "description": "Bazic entry point with std import"
+  },
+  "Function": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:arg: string}): ${3:void} {",
+      "    $0",
+      "}"
+    ],
+    "description": "Typed Bazic function"
+  },
+  "Struct": {
+    "prefix": "struct",
+    "body": [
+      "struct ${1:Name} {",
+      "    ${2:field}: ${3:string}",
+      "}"
+    ],
+    "description": "Bazic struct definition"
+  },
+  "Bazic Orange WebApp": {
+    "prefix": "bzweb",
+    "body": [
+      "import \"std\";",
+      "",
+      "fn render_home(_: WebCtx): VNode {",
+      "    return bz_container([",
+      "        bz_hero(\"BAZIC\", \"${1:Welcome}\", \"${2:Built natively with Bazic-Lang.}\", bz_no_children())",
+      "    ]);",
+      "}",
+      "",
+      "fn main(): void {",
+      "    let app = webapp_new(\"${1:Welcome}\");",
+      "    app = webapp_theme(app, \"bazic-orange\");",
+      "    app = webapp_page(app, \"/\", render_home);",
+      "    let _ = webapp_listen(app, \"127.0.0.1:8080\");",
+      "}"
+    ],
+    "description": "Full-stack Bazic web app with Bazic Orange theme"
+  }
+}

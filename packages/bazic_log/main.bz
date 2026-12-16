@@ -1,0 +1,74 @@
+package bazic_log;
+
+import "std";
+
+pub struct Logger {
+    service: string;
+    min_level: int;
+    json_mode: bool;
+}
+
+// Levels: 0 = DEBUG, 1 = INFO, 2 = WARN, 3 = ERROR
+pub fn log_new(service: string, min_level: int, json_mode: bool): Logger {
+    return Logger{ service: service, min_level: min_level, json_mode: json_mode };
+}
+
+fn log_level_name(level: int): string {
+    if level <= 0 { return "DEBUG"; }
+    if level == 1 { return "INFO"; }
+    if level == 2 { return "WARN"; }
+    return "ERROR";
+}
+
+fn log_escape_json(s: string): string {
+    let out = replace(s, "\\", "\\\\");
+    out = replace(out, "\"", "\\\"");
+    out = replace(out, "\n", "\\n");
+    return out;
+}
+
+pub fn log_format(l: Logger, level: int, msg: string, fields: Map[string, string]): string {
+    let lvl = log_level_name(level);
+    let ks = keys(fields);
+    if l.json_mode {
+        let out = "{\"level\":\"" + lvl + "\",\"service\":\"" + log_escape_json(l.service) + "\",\"msg\":\"" + log_escape_json(msg) + "\"";
+        let i = 0;
+        while i < len(ks) {
+            let k = ks[i];
+            out = out + ",\"" + log_escape_json(k) + "\":\"" + log_escape_json(fields[k]) + "\"";
+            i = i + 1;
+        }
+        return out + "}";
+    }
+    let out = "[" + lvl + "] [" + l.service + "] " + msg;
+    let i = 0;
+    while i < len(ks) {
+        let k = ks[i];
+        out = out + " " + k + "=" + fields[k];
+        i = i + 1;
+    }
+    return out;
+}
+
+pub fn log_emit(l: Logger, level: int, msg: string, fields: Map[string, string]): void {
+    if level < l.min_level {
+        return;
+    }
+    println(log_format(l, level, msg, fields));
+}
+
+pub fn log_debug(l: Logger, msg: string): void {
+    log_emit(l, 0, msg, Map[string, string] {});
+}
+
+pub fn log_info(l: Logger, msg: string): void {
+    log_emit(l, 1, msg, Map[string, string] {});
+}
+
+pub fn log_warn(l: Logger, msg: string): void {
+    log_emit(l, 2, msg, Map[string, string] {});
+}
+
+pub fn log_error(l: Logger, msg: string): void {
+    log_emit(l, 3, msg, Map[string, string] {});
+}

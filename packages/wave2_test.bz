@@ -1,0 +1,54 @@
+import "std";
+import "bazic_env";
+import "bazic_log";
+import "bazic_validate";
+import "bazic_testkit";
+import "bazic_cli";
+import "bazic_csv";
+
+fn main(): void {
+    let s = bazic_testkit.tk_suite("Wave 2 Official Packages");
+
+    // 1. bazic_env
+    let cfg = bazic_env.dotenv_parse("# comment\nPORT=4170\nAPP_NAME=\"Bazic Studio\"\nDEBUG=true\n");
+    s = bazic_testkit.tk_assert_eq_int(s, "dotenv_int", bazic_env.dotenv_int(cfg, "PORT", 8080), 4170);
+    s = bazic_testkit.tk_assert_eq_str(s, "dotenv_get", bazic_env.dotenv_get(cfg, "APP_NAME", ""), "Bazic Studio");
+    s = bazic_testkit.tk_assert_true(s, "dotenv_bool", bazic_env.dotenv_bool(cfg, "DEBUG", false));
+
+    // 2. bazic_log
+    let logger = bazic_log.log_new("api", 1, true);
+    let fields: Map[string, string] = Map[string, string] {};
+    fields["route"] = "/health";
+    let line = bazic_log.log_format(logger, 1, "ready", fields);
+    s = bazic_testkit.tk_assert_contains(s, "log_json_service", line, "\"service\":\"api\"");
+    s = bazic_testkit.tk_assert_contains(s, "log_json_route", line, "\"route\":\"/health\"");
+
+    // 3. bazic_validate
+    let v1 = bazic_validate.val_new();
+    v1 = bazic_validate.val_required(v1, "name", "Churchill");
+    v1 = bazic_validate.val_email(v1, "email", "dev@bazic.org");
+    v1 = bazic_validate.val_url(v1, "site", "https://bazic.org");
+    v1 = bazic_validate.val_in_range(v1, "age", 21, 18, 99);
+    s = bazic_testkit.tk_assert_true(s, "val_ok", v1.ok);
+
+    let v2 = bazic_validate.val_new();
+    v2 = bazic_validate.val_email(v2, "email", "not-an-email");
+    s = bazic_testkit.tk_assert_true(s, "val_invalid_email", !v2.ok);
+
+    // 4. bazic_cli
+    let parsed = bazic_cli.cli_parse(["build", "--backend=llvm", "--out", "app.exe", "main.bz"]);
+    s = bazic_testkit.tk_assert_eq_str(s, "cli_cmd", parsed.command, "build");
+    s = bazic_testkit.tk_assert_eq_str(s, "cli_flag_eq", bazic_cli.cli_flag(parsed, "backend", ""), "llvm");
+    s = bazic_testkit.tk_assert_eq_str(s, "cli_flag_space", bazic_cli.cli_flag(parsed, "out", ""), "app.exe");
+    s = bazic_testkit.tk_assert_eq_int(s, "cli_pos_len", len(parsed.positionals), 1);
+
+    // 5. bazic_csv
+    let rows = bazic_csv.csv_parse("name,role,note\nAlice,Engineer,\"Builds, ships\"\nBob,Designer,Orange\n");
+    s = bazic_testkit.tk_assert_eq_int(s, "csv_rows", len(rows), 3);
+    s = bazic_testkit.tk_assert_eq_str(s, "csv_quoted_cell", rows[1][2], "Builds, ships");
+    let dumped = bazic_csv.csv_stringify(rows);
+    s = bazic_testkit.tk_assert_contains(s, "csv_roundtrip", dumped, "\"Builds, ships\"");
+
+    let all_ok = bazic_testkit.tk_report(s);
+    assert(all_ok);
+}

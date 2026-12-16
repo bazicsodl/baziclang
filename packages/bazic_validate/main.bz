@@ -1,0 +1,78 @@
+package bazic_validate;
+
+import "std";
+
+pub struct ValidationResult {
+    ok: bool;
+    errors: Map[string, string];
+}
+
+pub fn val_new(): ValidationResult {
+    return ValidationResult{ ok: true, errors: Map[string, string] {} };
+}
+
+pub fn val_add_error(v: ValidationResult, field: string, msg: string): ValidationResult {
+    if !has(v.errors, field) {
+        v.errors[field] = msg;
+    }
+    v.ok = false;
+    return v;
+}
+
+pub fn val_required(v: ValidationResult, field: string, value: string): ValidationResult {
+    if trim_space(value) == "" {
+        return val_add_error(v, field, field + " is required");
+    }
+    return v;
+}
+
+pub fn val_min_len(v: ValidationResult, field: string, value: string, min_n: int): ValidationResult {
+    if len(trim_space(value)) < min_n {
+        return val_add_error(v, field, field + " must be at least " + str(min_n) + " characters");
+    }
+    return v;
+}
+
+pub fn val_max_len(v: ValidationResult, field: string, value: string, max_n: int): ValidationResult {
+    if len(trim_space(value)) > max_n {
+        return val_add_error(v, field, field + " must be at most " + str(max_n) + " characters");
+    }
+    return v;
+}
+
+pub fn val_email(v: ValidationResult, field: string, value: string): ValidationResult {
+    let s = trim_space(value);
+    let at = str_index_of(s, "@");
+    if at <= 0 || at >= len(s) - 3 {
+        return val_add_error(v, field, field + " must be a valid email address");
+    }
+    let domain = str_slice(s, at + 1, len(s) - at - 1);
+    let dot = str_index_of(domain, ".");
+    if dot <= 0 || dot >= len(domain) - 1 {
+        return val_add_error(v, field, field + " must contain a valid domain");
+    }
+    return v;
+}
+
+pub fn val_url(v: ValidationResult, field: string, value: string): ValidationResult {
+    let s = trim_space(value);
+    if !starts_with(s, "http://") && !starts_with(s, "https://") {
+        return val_add_error(v, field, field + " must start with http:// or https://");
+    }
+    return v;
+}
+
+pub fn val_in_range(v: ValidationResult, field: string, n: int, min_v: int, max_v: int): ValidationResult {
+    if n < min_v || n > max_v {
+        return val_add_error(v, field, field + " must be between " + str(min_v) + " and " + str(max_v));
+    }
+    return v;
+}
+
+pub fn val_first_error(v: ValidationResult): string {
+    let ks = keys(v.errors);
+    if len(ks) == 0 {
+        return "";
+    }
+    return v.errors[ks[0]];
+}

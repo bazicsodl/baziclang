@@ -1,0 +1,5 @@
+[package]
+name = "bazic_validate"
+version = "0.1.0"
+description = "Declarative form, payload, and schema validation for Bazic-Lang web apps and APIs"
+license = "MIT"

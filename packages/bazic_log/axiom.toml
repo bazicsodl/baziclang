@@ -1,0 +1,5 @@
+[package]
+name = "bazic_log"
+version = "0.1.0"
+description = "Structured JSON and ANSI-colored console logger for Bazic-Lang"
+license = "MIT"

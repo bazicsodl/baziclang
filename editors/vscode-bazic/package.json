@@ -1,0 +1,72 @@
+{
+  "name": "bazic-lang",
+  "displayName": "Bazic-Lang Official",
+  "description": "Official Bazic-Lang support for VS Code: syntax highlighting, snippets, formatting, and bazic lsp integration.",
+  "version": "0.1.0",
+  "publisher": "baziclang",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Formatters"
+  ],
+  "activationEvents": [
+    "onLanguage:bazic"
+  ],
+  "main": "./src/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "bazic",
+        "aliases": ["Bazic", "Bazic-Lang", "bazic"],
+        "extensions": [".bz"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "bazic",
+        "scopeName": "source.bazic",
+        "path": "./syntaxes/bazic.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "bazic",
+        "path": "./snippets/bazic.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "bazic.checkFile",
+        "title": "Bazic: Check Current File"
+      },
+      {
+        "command": "bazic.runFile",
+        "title": "Bazic: Run Current File"
+      },
+      {
+        "command": "bazic.formatFile",
+        "title": "Bazic: Format Current File"
+      }
+    ],
+    "configuration": {
+      "title": "Bazic-Lang",
+      "properties": {
+        "bazic.executablePath": {
+          "type": "string",
+          "default": "bazic",
+          "description": "Path to the bazic compiler CLI binary."
+        },
+        "bazic.backend": {
+          "type": "string",
+          "enum": ["llvm", "go"],
+          "default": "llvm",
+          "description": "Default compiler backend for run/build commands."
+        }
+      }
+    }
+  }
+}

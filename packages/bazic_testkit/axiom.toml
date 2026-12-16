@@ -1,0 +1,5 @@
+[package]
+name = "bazic_testkit"
+version = "0.1.0"
+description = "Ergonomic assertions and test suite runner helpers for Bazic-Lang"
+license = "MIT"

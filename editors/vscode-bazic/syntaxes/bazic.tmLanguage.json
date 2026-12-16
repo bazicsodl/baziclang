@@ -1,0 +1,74 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Bazic-Lang",
+  "scopeName": "source.bazic",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#numbers" },
+    { "include": "#functions" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.double-slash.bazic", "match": "//.*$" },
+        { "name": "comment.block.bazic", "begin": "/\\*", "end": "\\*/" }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.bazic",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        { "name": "constant.character.escape.bazic", "match": "\\\\." }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.bazic",
+          "match": "\\b(if|else|while|for|in|return|break|continue|match|async|await|spawn)\\b"
+        },
+        {
+          "name": "keyword.declaration.bazic",
+          "match": "\\b(fn|let|const|struct|enum|interface|import|package|pub|as)\\b"
+        },
+        {
+          "name": "constant.language.bazic",
+          "match": "\\b(true|false|null|Ok|Err)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.bazic",
+          "match": "\\b(int|float|bool|string|void|any)\\b"
+        },
+        {
+          "name": "entity.name.type.bazic",
+          "match": "\\b(Map|Result|Error|VNode|WebApp|WebCtx|WebResp|HttpRequest|HttpResponse)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "name": "constant.numeric.bazic",
+      "match": "\\b\\d+(\\.\\d+)?\\b"
+    },
+    "functions": {
+      "patterns": [
+        {
+          "name": "entity.name.function.bazic",
+          "match": "\\b([a-zA-Z_][a-zA-Z0-9_]*)\\s*(?=\\()"
+        }
+      ]
+    },
+    "operators": {
+      "name": "keyword.operator.bazic",
+      "match": "(==|!=|<=|>=|&&|\\|\\||->|\\+|-|\\*|/|%|!|=|<|>)"
+    }
+  }
+}

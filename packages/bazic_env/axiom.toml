@@ -1,0 +1,5 @@
+[package]
+name = "bazic_env"
+version = "0.1.0"
+description = "Zero-dependency .env parser and typed environment configuration for Bazic-Lang"
+license = "MIT"
