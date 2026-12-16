@@ -20,7 +20,7 @@ import type {
   ThemePreset,
 } from "@bazic-studio/contracts";
 import { BazicCompilerService, SandboxManager } from "@bazic-studio/compiler-bridge";
-import { DualTrackAgentLoop, StudioLLMClient } from "@bazic-studio/agent";
+import { AutonomousBazicAgent, DualTrackAgentLoop, StudioLLMClient } from "@bazic-studio/agent";
 
 export interface StudioServerOptions {
   repoRoot: string;
@@ -178,6 +178,7 @@ export function createStudioServer(opts: StudioServerOptions): StudioServerInsta
   const sandbox = new SandboxManager();
   const llm = new StudioLLMClient();
   const agent = new DualTrackAgentLoop(compiler, sandbox, llm);
+  const autonomousAgent = new AutonomousBazicAgent(compiler, sandbox, llm);
 
   let settings: StudioSettings = {
     provider: llm.activeProvider,
@@ -575,6 +576,8 @@ export function createStudioServer(opts: StudioServerOptions): StudioServerInsta
             createdAt: new Date().toISOString(),
             selectedElement: body.selectedElement,
             status: "running",
+            steps: [],
+            toolCalls: [],
             healNotes: [],
             executionLogs: [],
             healedCount: 0,
@@ -599,7 +602,14 @@ export function createStudioServer(opts: StudioServerOptions): StudioServerInsta
                 };
               }
             } else {
-              if (event.type === "file_written") {
+              if (event.type === "plan_updated") {
+                turn.steps = event.steps;
+              } else if (event.type === "tool_call") {
+                if (!turn.toolCalls) turn.toolCalls = [];
+                const idx = turn.toolCalls.findIndex((t) => t.id === event.toolCall.id);
+                if (idx >= 0) turn.toolCalls[idx] = event.toolCall;
+                else turn.toolCalls.push(event.toolCall);
+              } else if (event.type === "file_written") {
                 turn.executionLogs.push(`Wrote ${event.file} (${event.bytes} bytes, attempt ${event.attempt})`);
               } else if (event.type === "compile_started") {
                 turn.executionLogs.push(`bazic ${event.stage} --json (attempt ${event.attempt}/${event.maxAttempts})`);
@@ -625,32 +635,64 @@ export function createStudioServer(opts: StudioServerOptions): StudioServerInsta
             res.write(`data: ${JSON.stringify(event)}\n\n`);
           };
 
-          const result = await agent.run({
-            projectId,
-            projectDir: project.workspaceDir,
-            prompt: promptText,
-            theme: body.theme,
-            currentFiles,
-            selectedElement: body.selectedElement,
-            seedSource: body.seedSource,
-            emit: writeSSE,
-          });
+          let runOk = false;
+          const useAutonomous =
+            !body.seedSource &&
+            llm.mode === "live" &&
+            llm.activeProvider !== "gemini";
 
-          if (result.ok && result.checkpoint) {
-            project.files = result.files;
-            project.theme = result.theme;
-            project.astNodes = result.astNodes;
-            project.checkpoints.unshift(result.checkpoint);
-            project.activeCheckpointId = result.checkpoint.id;
-            if (project.messages.length === 0 && result.checkpoint.narrationHeadline) {
-              project.name = result.checkpoint.narrationHeadline;
+          if (useAutonomous) {
+            const autoRes = await autonomousAgent.run({
+              projectId,
+              projectDir: project.workspaceDir,
+              prompt: promptText,
+              theme: body.theme || project.theme,
+              history: project.messages,
+              selectedElement: body.selectedElement,
+              emit: writeSSE,
+            });
+            runOk = autoRes.ok;
+            if (Object.keys(autoRes.files).length > 0) {
+              project.files = { ...project.files, ...autoRes.files };
+            }
+            if (autoRes.astNodes.length > 0) {
+              project.astNodes = autoRes.astNodes;
+            }
+            if (autoRes.checkpoint) {
+              project.checkpoints.unshift(autoRes.checkpoint);
+              project.activeCheckpointId = autoRes.checkpoint.id;
+            }
+            if (project.messages.length === 0) {
+              project.name = promptText.slice(0, 36);
+            }
+          } else {
+            const result = await agent.run({
+              projectId,
+              projectDir: project.workspaceDir,
+              prompt: promptText,
+              theme: body.theme,
+              currentFiles,
+              selectedElement: body.selectedElement,
+              seedSource: body.seedSource,
+              emit: writeSSE,
+            });
+            runOk = result.ok;
+            if (result.ok && result.checkpoint) {
+              project.files = result.files;
+              project.theme = result.theme;
+              project.astNodes = result.astNodes;
+              project.checkpoints.unshift(result.checkpoint);
+              project.activeCheckpointId = result.checkpoint.id;
+              if (project.messages.length === 0 && result.checkpoint.narrationHeadline) {
+                project.name = result.checkpoint.narrationHeadline;
+              }
             }
           }
           project.messages.push(turn);
           project.updatedAt = new Date().toISOString();
           savePersistedState();
 
-          res.write(`event: done\ndata: ${JSON.stringify({ ok: result.ok, project: await toProjectState(project) })}\n\n`);
+          res.write(`event: done\ndata: ${JSON.stringify({ ok: runOk, project: await toProjectState(project) })}\n\n`);
           res.end();
           return;
         }

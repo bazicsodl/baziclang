@@ -103,6 +103,15 @@ export class StudioLLMClient {
     return this.provider;
   }
 
+  getConnectionInfo(): { provider: LLMProvider; baseUrl: string; apiKey: string; model: string } {
+    return {
+      provider: this.provider,
+      baseUrl: this.baseUrl,
+      apiKey: this.apiKey,
+      model: this.model,
+    };
+  }
+
   get mode(): "live" | "local-architect" {
     if (this.provider === "local-architect") return "local-architect";
     if (this.provider === "custom" && this.baseUrl) return "live"; // allows local Ollama without API key

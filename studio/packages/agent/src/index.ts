@@ -11,3 +11,8 @@ export {
   type RunAgentParams,
   type RunAgentResult,
 } from "./dualTrackLoop.js";
+export {
+  AutonomousBazicAgent,
+  type AutonomousRunParams,
+  type AutonomousRunResult,
+} from "./autonomousAgent.js";

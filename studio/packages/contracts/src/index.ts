@@ -154,7 +154,30 @@ export interface BaseStreamEvent {
   timestamp: string;
 }
 
+export interface AgentStepItem {
+  title: string;
+  status: "pending" | "in_progress" | "done" | "failed";
+}
+
+export interface ToolCallLog {
+  id: string;
+  tool: string;
+  label: string;
+  status: "running" | "done" | "error";
+  detail?: string;
+}
+
 export type ExecutionEvent =
+  | (BaseStreamEvent & {
+      track: "execution";
+      type: "plan_updated";
+      steps: AgentStepItem[];
+    })
+  | (BaseStreamEvent & {
+      track: "execution";
+      type: "tool_call";
+      toolCall: ToolCallLog;
+    })
   | (BaseStreamEvent & {
       track: "execution";
       type: "run_started";
@@ -272,6 +295,8 @@ export interface ChatTurnRecord {
   planHeadline?: string;
   planSummary?: string;
   chatReply?: string;
+  steps?: AgentStepItem[];
+  toolCalls?: ToolCallLog[];
   healNotes: string[];
   rationale?: {
     headline: string;

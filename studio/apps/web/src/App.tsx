@@ -422,7 +422,15 @@ export function App() {
                   };
                 }
               } else {
-                if (ev.type === "file_written") {
+                if (ev.type === "plan_updated") {
+                  next.steps = ev.steps;
+                } else if (ev.type === "tool_call") {
+                  const list = [...(next.toolCalls || [])];
+                  const idx = list.findIndex((t) => t.id === ev.toolCall.id);
+                  if (idx >= 0) list[idx] = ev.toolCall;
+                  else list.push(ev.toolCall);
+                  next.toolCalls = list;
+                } else if (ev.type === "file_written") {
                   next.executionLogs.push(`Wrote ${ev.file}`);
                 } else if (ev.type === "compile_result") {
                   next.executionLogs.push(
@@ -601,7 +609,9 @@ export function App() {
                 )}
 
                 {runs.map((r) => {
-                  const didBuild = r.executionLogs.length > 0 || Boolean(r.rationale);
+                  const hasSteps = Boolean(r.steps && r.steps.length > 0);
+                  const hasTools = Boolean(r.toolCalls && r.toolCalls.length > 0);
+                  const didBuild = !hasTools && (r.executionLogs.length > 0 || Boolean(r.rationale));
                   return (
                     <div key={r.runId} className="msg-group">
                       <div className="user-bubble">
@@ -614,6 +624,44 @@ export function App() {
                       </div>
 
                       <div className="ai-reply">
+                        {/* Live Antigravity Step Checklist */}
+                        {hasSteps && (
+                          <div className="plan-card">
+                            {r.steps!.map((st, idx) => (
+                              <div key={idx} className={`plan-step ${st.status}`}>
+                                <span className="plan-icon">
+                                  {st.status === "done"
+                                    ? "✓"
+                                    : st.status === "in_progress"
+                                      ? "◐"
+                                      : st.status === "failed"
+                                        ? "✕"
+                                        : "○"}
+                                </span>
+                                <span>{st.title}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Live Autonomous Tool Call Pills */}
+                        {hasTools && (
+                          <div className="tools-list">
+                            {r.toolCalls!.map((tc) => (
+                              <div key={tc.id} className={`tool-pill ${tc.status}`}>
+                                <span>
+                                  {tc.status === "running"
+                                    ? "⏳"
+                                    : tc.status === "error"
+                                      ? "⚠"
+                                      : "✓"}
+                                </span>
+                                <span>{tc.label}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
                         {didBuild && (
                           <>
                             <button
@@ -639,9 +687,11 @@ export function App() {
                           </>
                         )}
 
-                        {r.chatReply && <p>{r.chatReply}</p>}
+                        {r.chatReply && (
+                          <p style={{ whiteSpace: "pre-wrap" }}>{r.chatReply}</p>
+                        )}
 
-                        {!r.chatReply && !r.rationale && r.status === "running" && (
+                        {!r.chatReply && !r.rationale && r.status === "running" && !hasTools && !hasSteps && (
                           <p style={{ color: "var(--muted)" }}>
                             {r.planSummary || "Thinking..."}
                           </p>
