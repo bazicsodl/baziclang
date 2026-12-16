@@ -65,9 +65,9 @@ function buildInspectorScript(previewPrefix: string): string {
   var PREFIX = ${JSON.stringify(previewPrefix)};
   var overlay = document.createElement('div');
   overlay.id = '__bz_studio_overlay';
-  overlay.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #6366f1;background:rgba(99,102,241,0.12);border-radius:6px;display:none;transition:all 60ms ease;';
+  overlay.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #f97316;background:rgba(249,115,22,0.14);border-radius:6px;display:none;transition:all 60ms ease;';
   var tag = document.createElement('div');
-  tag.style.cssText = 'position:absolute;top:-24px;left:-2px;background:#4f46e5;color:#fff;font:600 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;padding:3px 7px;border-radius:4px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.25);';
+  tag.style.cssText = 'position:absolute;top:-24px;left:-2px;background:#ea580c;color:#fff;font:600 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;padding:3px 7px;border-radius:4px;white-space:nowrap;box-shadow:0 2px 8px rgba(0,0,0,0.35);';
   overlay.appendChild(tag);
   document.documentElement.appendChild(overlay);
 
@@ -301,7 +301,7 @@ export class SandboxManager {
     if (!sb) {
       res.writeHead(503, { "Content-Type": "text/html; charset=utf-8" });
       res.end(
-        `<!doctype html><html><body style="font-family:system-ui;background:#0b1120;color:#cbd5e1;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2>Preview is idle</h2><p>Send a prompt on the left to compile and launch your Bazic app.</p></div></body></html>`
+        `<!doctype html><html><body style="font-family:system-ui;background:#09090b;color:#d4d4d8;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2 style="color:#f97316">Preview is idle</h2><p>Send a prompt on the left to compile and launch your Bazic app.</p></div></body></html>`
       );
       return;
     }

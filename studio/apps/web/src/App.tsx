@@ -30,14 +30,14 @@ interface RunFeedItem {
 }
 
 const STARTER_PROMPTS = [
-  'Build me a booking website for "Atelier Sol" with a warm editorial theme and explain what you built in simple terms.',
-  'Create a SaaS analytics dashboard for "Pulseline" in a midnight dark theme with team invites and pricing.',
-  'Build a calm wellness studio booking app for "Verdant Spa" using the Soft Studio theme.',
+  'Build me a booking website for "Atelier Sol" and explain what you built in simple terms.',
+  'Create a SaaS analytics dashboard for "Pulseline" with team invites and pricing.',
+  'Build a warm editorial boutique booking app for "Maison Sol" using the Warm Editorial theme.',
 ];
 
 export function App() {
   const [project, setProject] = useState<ProjectState | null>(null);
-  const [theme, setTheme] = useState<ThemePreset>("warm-editorial");
+  const [theme, setTheme] = useState<ThemePreset>("bazic-orange");
   const [prompt, setPrompt] = useState("");
   const [runs, setRuns] = useState<RunFeedItem[]>([]);
   const [expandedRun, setExpandedRun] = useState<Record<string, boolean>>({});
@@ -308,7 +308,7 @@ export function App() {
                 <div key={r.runId} className="run-card">
                   <div className="run-prompt">
                     {r.selectedElement && (
-                      <span style={{ color: "#818cf8", marginRight: 6 }}>
+                      <span style={{ color: "#fb923c", marginRight: 6 }}>
                         [{r.selectedElement.componentName} · L{r.selectedElement.line}]
                       </span>
                     )}

@@ -5,6 +5,7 @@
  */
 
 export type ThemePreset =
+  | "bazic-orange"
   | "warm-editorial"
   | "swiss-minimal"
   | "midnight-saas"
@@ -21,6 +22,14 @@ export interface ThemePresetMeta {
 }
 
 export const STUDIO_THEMES: ThemePresetMeta[] = [
+  {
+    id: "bazic-orange",
+    label: "Bazic Orange",
+    tagline: "Signature obsidian black canvas, razor charcoal cards, blazing Bazic orange accent",
+    swatchBg: "#09090b",
+    swatchAccent: "#f97316",
+    swatchText: "#fafafa",
+  },
   {
     id: "warm-editorial",
     label: "Warm Editorial",

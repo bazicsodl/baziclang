@@ -1,13 +1,14 @@
 :root {
-  --bg: #090c12;
-  --panel: #0f141e;
-  --panel-elev: #151c2a;
-  --border: #1f293b;
-  --border-strong: #334155;
-  --text: #f1f5f9;
-  --text-muted: #94a3b8;
-  --accent: #6366f1;
-  --accent-soft: rgba(99, 102, 241, 0.14);
+  --bg: #070709;
+  --panel: #0d0d11;
+  --panel-elev: #15151b;
+  --border: #24242d;
+  --border-strong: #353542;
+  --text: #fafafa;
+  --text-muted: #a1a1aa;
+  --accent: #f97316;
+  --accent-hover: #ea580c;
+  --accent-soft: rgba(249, 115, 22, 0.14);
   --success: #10b981;
   --warning: #f59e0b;
   --danger: #ef4444;
@@ -64,12 +65,13 @@ body,
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  background: linear-gradient(135deg, #6366f1, #8b5cf6);
+  background: linear-gradient(135deg, #f97316, #ea580c);
   display: grid;
   place-items: center;
   font-weight: 800;
   font-size: 14px;
-  color: #fff;
+  color: #09090b;
+  box-shadow: 0 0 16px rgba(249, 115, 22, 0.35);
 }
 
 .brand-title {
@@ -163,8 +165,8 @@ body,
 
 .starter-btn {
   text-align: left;
-  background: rgba(99, 102, 241, 0.08);
-  border: 1px solid rgba(99, 102, 241, 0.28);
+  background: rgba(249, 115, 22, 0.08);
+  border: 1px solid rgba(249, 115, 22, 0.28);
   color: var(--text);
   padding: 10px 12px;
   border-radius: 10px;
@@ -175,7 +177,7 @@ body,
 }
 
 .starter-btn:hover {
-  background: rgba(99, 102, 241, 0.16);
+  background: rgba(249, 115, 22, 0.16);
   border-color: var(--accent);
 }
 
@@ -283,8 +285,8 @@ body,
   align-items: center;
   justify-content: space-between;
   background: var(--accent-soft);
-  border: 1px solid rgba(99, 102, 241, 0.45);
-  color: #c7d2fe;
+  border: 1px solid rgba(249, 115, 22, 0.5);
+  color: #fed7aa;
   padding: 6px 10px;
   border-radius: 8px;
   font-size: 12px;
@@ -293,7 +295,7 @@ body,
 .selected-chip button {
   background: transparent;
   border: none;
-  color: #c7d2fe;
+  color: #fed7aa;
   cursor: pointer;
   font-weight: 700;
 }
@@ -359,14 +361,19 @@ body,
 
 .send-btn {
   background: var(--accent);
-  color: #fff;
+  color: #09090b;
   border: none;
   border-radius: 10px;
   padding: 10px 16px;
-  font-weight: 600;
+  font-weight: 700;
   font-size: 13px;
   cursor: pointer;
   height: 40px;
+}
+
+.send-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+  color: #fff;
 }
 
 .send-btn:disabled {
@@ -422,7 +429,7 @@ body,
 }
 
 .code-line.highlight {
-  background: rgba(99, 102, 241, 0.22);
+  background: rgba(249, 115, 22, 0.22);
 }
 
 .code-ln {
@@ -468,7 +475,7 @@ body,
 .tool-btn.active {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: #09090b;
 }
 
 .url-bar {

@@ -104,7 +104,7 @@ export function createStudioServer(opts: StudioServerOptions): StudioServerInsta
       p = {
         id,
         name: id === "default" ? "My Bazic App" : id,
-        theme: "warm-editorial",
+        theme: "bazic-orange",
         files: {},
         astNodes: [],
         checkpoints: [],

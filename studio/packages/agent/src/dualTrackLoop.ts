@@ -56,7 +56,7 @@ export class DualTrackAgentLoop {
     const runId = crypto.randomUUID();
     const maxRetries = params.maxHealRetries ?? 3;
     const maxAttempts = maxRetries + 1; // 1 initial + up to 3 automatic self-heal retries
-    const theme = params.theme ?? inferThemeFromPrompt(params.prompt, "warm-editorial");
+    const theme = params.theme ?? inferThemeFromPrompt(params.prompt, "bazic-orange");
 
     type EventPayload = DualTrackEvent extends infer E
       ? E extends DualTrackEvent

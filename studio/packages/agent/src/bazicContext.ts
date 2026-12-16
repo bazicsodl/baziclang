@@ -12,7 +12,7 @@ You generate complete, production-grade full-stack web applications written in *
    - Layout: \`bz_app_shell\`, \`bz_navbar\`, \`bz_footer\`, \`bz_container\`, \`bz_vstack\`, \`bz_hstack\`, \`bz_grid\`, \`bz_section\`, \`bz_divider\`
    - Content: \`bz_hero\`, \`bz_h1\`, \`bz_h2\`, \`bz_h3\`, \`bz_p\`, \`bz_muted\`, \`bz_badge\`, \`bz_card\`, \`bz_stat_card\`, \`bz_table\`, \`bz_alert\`, \`bz_nav_link\`, \`bz_link\`, \`bz_empty_state\`
    - Interactive: \`bz_button\`, \`bz_submit_button\`, \`bz_form\`, \`bz_form_field\`, \`bz_input\`, \`bz_textarea\`, \`bz_select\`, \`bz_no_children\`
-6. Supported high-craft theme presets: \`warm-editorial\`, \`swiss-minimal\`, \`midnight-saas\`, \`luxe-dark\`, \`soft-studio\`.
+6. Supported high-craft theme presets: \`bazic-orange\` (default Bazic Orange & Black), \`warm-editorial\`, \`swiss-minimal\`, \`midnight-saas\`, \`luxe-dark\`, \`soft-studio\`. Always default to \`bazic-orange\` unless the user explicitly asks for another theme.
 7. Never write raw unescaped HTML when a \`bz_*\` component exists.
 
 ### Track B Narration Rules (Mandatory)
@@ -32,8 +32,11 @@ Return ONLY valid JSON:
   }
 }`;
 
-export function inferThemeFromPrompt(prompt: string, fallback: ThemePreset): ThemePreset {
+export function inferThemeFromPrompt(prompt: string, fallback: ThemePreset = "bazic-orange"): ThemePreset {
   const p = prompt.toLowerCase();
+  if (p.includes("orange") || p.includes("bazic-orange") || p.includes("bazic theme")) {
+    return "bazic-orange";
+  }
   if (p.includes("warm") || p.includes("editorial") || p.includes("ivory") || p.includes("terracotta") || p.includes("cafe") || p.includes("boutique")) {
     return "warm-editorial";
   }

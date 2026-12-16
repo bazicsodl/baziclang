@@ -535,7 +535,7 @@ export function generateLocalApp(
   // If user is asking to only switch theme on an existing app
   if (
     currentSource &&
-    /\b(theme|warm-editorial|swiss-minimal|midnight-saas|luxe-dark|soft-studio|dark mode|light mode)\b/i.test(prompt) &&
+    /\b(theme|bazic-orange|warm-editorial|swiss-minimal|midnight-saas|luxe-dark|soft-studio|dark mode|light mode)\b/i.test(prompt) &&
     prompt.trim().length < 90
   ) {
     const updated = currentSource.replace(
