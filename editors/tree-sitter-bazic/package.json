@@ -1,0 +1,8 @@
+{
+  "name": "tree-sitter-bazic",
+  "version": "0.1.0",
+  "description": "Official Tree-Sitter grammar for Bazic-Lang (.bz) for Neovim, Zed, Helix, and GitHub",
+  "main": "bindings/node",
+  "license": "MIT",
+  "keywords": ["tree-sitter", "bazic", "bazic-lang", "parser"]
+}

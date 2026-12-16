@@ -1,0 +1,41 @@
+import "std";
+import "bazic_testkit";
+import "bazic_toml";
+import "bazic_seo";
+import "bazic_sse";
+import "bazic_pay";
+
+fn main(): void {
+    let s = bazic_testkit.tk_suite("Wave 4 Domain Packages");
+
+    // 1. bazic_toml
+    let doc = bazic_toml.toml_parse("[package]\nname = \"bazic_app\"\nport = 4170\nprod = true\n");
+    s = bazic_testkit.tk_assert_eq_str(s, "toml_str", bazic_toml.toml_get(doc, "package.name", ""), "bazic_app");
+    s = bazic_testkit.tk_assert_eq_int(s, "toml_int", bazic_toml.toml_int(doc, "package.port", 0), 4170);
+    s = bazic_testkit.tk_assert_true(s, "toml_bool", bazic_toml.toml_bool(doc, "package.prod", false));
+
+    // 2. bazic_seo
+    let meta = bazic_seo.seo_meta_tags("Bazic", "Fast native language", "https://bazic.org", "https://bazic.org/og.png");
+    s = bazic_testkit.tk_assert_contains(s, "seo_og_title", meta, "og:title");
+    let sm = bazic_seo.seo_sitemap_xml("https://bazic.org", ["/", "/docs"]);
+    s = bazic_testkit.tk_assert_contains(s, "seo_sitemap", sm, "<loc>https://bazic.org/docs</loc>");
+    let robots = bazic_seo.seo_robots_txt("https://bazic.org/sitemap.xml", ["/admin"]);
+    s = bazic_testkit.tk_assert_contains(s, "seo_robots", robots, "Disallow: /admin");
+
+    // 3. bazic_sse
+    let ev = bazic_sse.sse_event("update", "{\"step\":1}");
+    s = bazic_testkit.tk_assert_contains(s, "sse_event_name", ev, "event: update\n");
+    s = bazic_testkit.tk_assert_contains(s, "sse_event_data", ev, "data: {\"step\":1}\n\n");
+    let resp = bazic_sse.sse_response([ev, bazic_sse.sse_comment("keepalive")]);
+    s = bazic_testkit.tk_assert_eq_int(s, "sse_status", resp.status, 200);
+
+    // 4. bazic_pay
+    let sig = bazic_pay.pay_sign_webhook("{\"amount\":2500}", "whsec_test");
+    s = bazic_testkit.tk_assert_true(s, "pay_webhook_ok", bazic_pay.pay_verify_webhook("{\"amount\":2500}", "whsec_test", sig));
+    s = bazic_testkit.tk_assert_true(s, "pay_webhook_tamper", !bazic_pay.pay_verify_webhook("{\"amount\":9999}", "whsec_test", sig));
+    s = bazic_testkit.tk_assert_eq_str(s, "pay_cents", bazic_pay.pay_format_cents(1905, "$"), "$19.05");
+    s = bazic_testkit.tk_assert_true(s, "pay_idem_prefix", starts_with(bazic_pay.pay_idempotency_key("cus_1", "ord_9"), "idem_"));
+
+    let all_ok = bazic_testkit.tk_report(s);
+    assert(all_ok);
+}

@@ -1,0 +1,42 @@
+package bazic_sse;
+
+import "std";
+
+pub fn sse_event(event_name: string, data: string): string {
+    let out = "";
+    if event_name != "" {
+        out = out + "event: " + event_name + "\n";
+    }
+    let norm = replace(data, "\r\n", "\n");
+    let lines = str_split(norm, "\n");
+    let i = 0;
+    while i < len(lines) {
+        out = out + "data: " + lines[i] + "\n";
+        i = i + 1;
+    }
+    return out + "\n";
+}
+
+pub fn sse_data(data: string): string {
+    return sse_event("", data);
+}
+
+pub fn sse_comment(msg: string): string {
+    return ": " + msg + "\n\n";
+}
+
+pub fn sse_response(frames: []string): WebResp {
+    let body = "";
+    let i = 0;
+    while i < len(frames) {
+        body = body + frames[i];
+        i = i + 1;
+    }
+    let resp = WebResp{
+        status: 200,
+        content_type: "text/event-stream; charset=utf-8",
+        body: body,
+        headers: Map[string, string] {}
+    };
+    return web_resp_with_header(resp, "Cache-Control", "no-cache");
+}

@@ -1,0 +1,5 @@
+[package]
+name = "bazic_seo"
+version = "0.1.0"
+description = "SEO meta tags, OpenGraph, XML sitemap, robots.txt, and RSS feed generator for Bazic-Lang"
+license = "MIT"

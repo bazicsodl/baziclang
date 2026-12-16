@@ -1,0 +1,66 @@
+package bazic_toml;
+
+import "std";
+
+// Parses TOML into a flat dotted-key map: [section] + key = val -> "section.key" => "val"
+pub fn toml_parse(raw: string): Map[string, string] {
+    let out: Map[string, string] = Map[string, string] {};
+    let section = "";
+    let norm = replace(raw, "\r\n", "\n");
+    let lines = str_split(norm, "\n");
+    let i = 0;
+    while i < len(lines) {
+        let line = trim_space(lines[i]);
+        i = i + 1;
+        if line == "" || starts_with(line, "#") {
+            continue;
+        }
+        if starts_with(line, "[") && ends_with(line, "]") {
+            section = trim_space(str_slice(line, 1, len(line) - 2));
+            continue;
+        }
+        let eq = str_index_of(line, "=");
+        if eq <= 0 {
+            continue;
+        }
+        let k = trim_space(str_slice(line, 0, eq));
+        let v = trim_space(str_slice(line, eq + 1, len(line) - eq - 1));
+        if len(v) >= 2 && ((starts_with(v, "\"") && ends_with(v, "\"")) || (starts_with(v, "'") && ends_with(v, "'"))) {
+            v = str_slice(v, 1, len(v) - 2);
+        }
+        let full_key = k;
+        if section != "" {
+            full_key = section + "." + k;
+        }
+        out[full_key] = v;
+    }
+    return out;
+}
+
+pub fn toml_get(doc: Map[string, string], key: string, fallback: string): string {
+    if has(doc, key) {
+        return doc[key];
+    }
+    return fallback;
+}
+
+pub fn toml_int(doc: Map[string, string], key: string, fallback: int): int {
+    if !has(doc, key) {
+        return fallback;
+    }
+    let r = parse_int(doc[key]);
+    if r.is_ok {
+        return r.value;
+    }
+    return fallback;
+}
+
+pub fn toml_bool(doc: Map[string, string], key: string, fallback: bool): bool {
+    if !has(doc, key) {
+        return fallback;
+    }
+    let v = to_lower(doc[key]);
+    if v == "true" { return true; }
+    if v == "false" { return false; }
+    return fallback;
+}

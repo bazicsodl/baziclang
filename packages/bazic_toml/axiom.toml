@@ -1,0 +1,5 @@
+[package]
+name = "bazic_toml"
+version = "0.1.0"
+description = "Pure-Bazic TOML configuration parser for axiom.toml and app configs"
+license = "MIT"

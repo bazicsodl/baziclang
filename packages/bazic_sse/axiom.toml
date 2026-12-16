@@ -1,0 +1,5 @@
+[package]
+name = "bazic_sse"
+version = "0.1.0"
+description = "Server-Sent Events (SSE) frame formatting and streaming response helpers for Bazic-Lang"
+license = "MIT"

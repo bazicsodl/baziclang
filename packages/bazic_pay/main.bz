@@ -1,0 +1,38 @@
+package bazic_pay;
+
+import "std";
+
+pub fn pay_sign_webhook(payload: string, secret: string): string {
+    return crypto_hmac_sha256_hex(payload, secret);
+}
+
+pub fn pay_verify_webhook(payload: string, secret: string, signature: string): bool {
+    if signature == "" {
+        return false;
+    }
+    return pay_sign_webhook(payload, secret) == signature;
+}
+
+pub fn pay_idempotency_key(customer_id: string, order_id: string): string {
+    return "idem_" + str_slice(crypto_sha256_hex(customer_id + ":" + order_id), 0, 24);
+}
+
+pub fn pay_format_cents(cents: int, symbol: string): string {
+    let neg = false;
+    let v = cents;
+    if v < 0 {
+        neg = true;
+        v = 0 - v;
+    }
+    let whole = v / 100;
+    let rem = v % 100;
+    let rem_str = str(rem);
+    if rem < 10 {
+        rem_str = "0" + rem_str;
+    }
+    let prefix = symbol;
+    if neg {
+        prefix = "-" + symbol;
+    }
+    return prefix + str(whole) + "." + rem_str;
+}

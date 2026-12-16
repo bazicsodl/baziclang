@@ -1,0 +1,36 @@
+package bazic_seo;
+
+import "std";
+
+pub fn seo_meta_tags(title: string, description: string, url: string, image_url: string): string {
+    let t = bz_escape_html(title);
+    let d = bz_escape_html(description);
+    let u = bz_escape_html(url);
+    let img = bz_escape_html(image_url);
+    return "<meta name=\"description\" content=\"" + d + "\" />\n" +
+        "<meta property=\"og:title\" content=\"" + t + "\" />\n" +
+        "<meta property=\"og:description\" content=\"" + d + "\" />\n" +
+        "<meta property=\"og:url\" content=\"" + u + "\" />\n" +
+        "<meta property=\"og:image\" content=\"" + img + "\" />\n" +
+        "<meta name=\"twitter:card\" content=\"summary_large_image\" />";
+}
+
+pub fn seo_sitemap_xml(base_url: string, paths: []string): string {
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n";
+    let i = 0;
+    while i < len(paths) {
+        out = out + "  <url><loc>" + bz_escape_html(base_url + paths[i]) + "</loc></url>\n";
+        i = i + 1;
+    }
+    return out + "</urlset>\n";
+}
+
+pub fn seo_robots_txt(sitemap_url: string, disallow_paths: []string): string {
+    let out = "User-agent: *\n";
+    let i = 0;
+    while i < len(disallow_paths) {
+        out = out + "Disallow: " + disallow_paths[i] + "\n";
+        i = i + 1;
+    }
+    return out + "Sitemap: " + sitemap_url + "\n";
+}

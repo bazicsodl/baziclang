@@ -1,0 +1,5 @@
+[package]
+name = "bazic_pay"
+version = "0.1.0"
+description = "Payment primitives: HMAC webhook verification, idempotency keys, and currency formatting for Bazic-Lang"
+license = "MIT"
