@@ -1,14 +1,22 @@
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import type {
   AstNodeSpan,
+  ChatTurnRecord,
   Checkpoint,
+  ConversationSummary,
   DualTrackEvent,
+  FileTreeEntry,
+  FolderBrowseResult,
   GenerateRequest,
   ProjectState,
+  PublicStudioSettings,
   RestoreCheckpointResponse,
+  StudioSettings,
   ThemePreset,
 } from "@bazic-studio/contracts";
 import { BazicCompilerService, SandboxManager } from "@bazic-studio/compiler-bridge";
@@ -27,11 +35,19 @@ export interface StudioServerOptions {
 interface StoredProject {
   id: string;
   name: string;
+  workspaceDir: string;
   theme: ThemePreset;
   files: Record<string, string>;
   astNodes: AstNodeSpan[];
+  messages: ChatTurnRecord[];
   checkpoints: Checkpoint[];
   activeCheckpointId: string | null;
+  updatedAt: string;
+}
+
+interface PersistedState {
+  settings: StudioSettings;
+  projects: StoredProject[];
 }
 
 function sendJSON(res: http.ServerResponse, status: number, payload: unknown): void {
@@ -39,7 +55,7 @@ function sendJSON(res: http.ServerResponse, status: number, payload: unknown): v
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+    "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type",
     "Cache-Control": "no-store",
   });
@@ -66,6 +82,74 @@ const MIME_TYPES: Record<string, string> = {
   ".ico": "image/x-icon",
 };
 
+const IGNORED_DIRS = new Set([
+  "node_modules",
+  ".git",
+  ".bazic",
+  ".studio-build",
+  ".studio-data",
+  "dist",
+  ".bin",
+]);
+
+async function buildFileTree(rootDir: string, currentDir = rootDir, depth = 0): Promise<FileTreeEntry[]> {
+  if (depth > 4 || !existsSync(currentDir)) return [];
+  let entries;
+  try {
+    entries = await fs.readdir(currentDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const result: FileTreeEntry[] = [];
+  const sorted = entries.sort((a, b) => {
+    if (a.isDirectory() && !b.isDirectory()) return -1;
+    if (!a.isDirectory() && b.isDirectory()) return 1;
+    return a.name.localeCompare(b.name);
+  });
+
+  for (const ent of sorted) {
+    if (IGNORED_DIRS.has(ent.name)) continue;
+    const full = path.join(currentDir, ent.name);
+    const rel = path.relative(rootDir, full).replace(/\\/g, "/");
+    if (ent.isDirectory()) {
+      const children = await buildFileTree(rootDir, full, depth + 1);
+      result.push({ name: ent.name, path: full, relativePath: rel, type: "dir", children });
+    } else if (ent.isFile()) {
+      let size = 0;
+      try {
+        size = (await fs.stat(full)).size;
+      } catch {
+        // ignore
+      }
+      result.push({ name: ent.name, path: full, relativePath: rel, type: "file", size });
+    }
+  }
+  return result;
+}
+
+async function loadBazicFilesFromDir(dir: string): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  if (!existsSync(dir)) return out;
+  try {
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (ent.isFile() && ent.name.endsWith(".bz")) {
+        const content = await fs.readFile(path.join(dir, ent.name), "utf8");
+        out[ent.name] = content;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return out;
+}
+
+function maskKey(k: string): string {
+  if (!k) return "";
+  if (k.length <= 8) return "••••";
+  return `${k.slice(0, 4)}••••${k.slice(-4)}`;
+}
+
 export interface StudioServerInstance {
   server: http.Server;
   compiler: BazicCompilerService;
@@ -77,9 +161,13 @@ export interface StudioServerInstance {
 export function createStudioServer(opts: StudioServerOptions): StudioServerInstance {
   const repoRoot = path.resolve(opts.repoRoot);
   const projectsRoot = path.resolve(opts.projectsRoot ?? path.join(repoRoot, "studio", ".projects"));
+  const stateFile = path.join(projectsRoot, ".studio-state.json");
   const webDistDir = opts.webDistDir ?? path.join(repoRoot, "studio", "apps", "web", "dist");
   const host = opts.host ?? "127.0.0.1";
   const requestedPort = opts.port ?? 4170;
+  const defaultDocsDir = existsSync(path.join(os.homedir(), "Documents"))
+    ? path.join(os.homedir(), "Documents")
+    : os.homedir();
 
   const compiler = new BazicCompilerService({
     repoRoot,
@@ -91,41 +179,135 @@ export function createStudioServer(opts: StudioServerOptions): StudioServerInsta
   const llm = new StudioLLMClient();
   const agent = new DualTrackAgentLoop(compiler, sandbox, llm);
 
+  let settings: StudioSettings = {
+    provider: llm.activeProvider,
+    apiKey: "",
+    baseUrl:
+      llm.activeProvider === "gemini"
+        ? "https://generativelanguage.googleapis.com/v1beta"
+        : "https://api.openai.com/v1",
+    model: llm.activeProvider === "gemini" ? "gemini-2.5-flash" : "gpt-4o-mini",
+    defaultWorkspaceRoot: defaultDocsDir,
+  };
+
   const projects = new Map<string, StoredProject>();
 
-  function getProjectDir(id: string): string {
+  function getDefaultProjectDir(id: string): string {
     const safe = id.replace(/[^a-zA-Z0-9_-]/g, "_");
     return path.join(projectsRoot, safe);
   }
 
-  function getOrCreateProject(id: string): StoredProject {
+  function loadPersistedState(): void {
+    if (!existsSync(stateFile)) return;
+    try {
+      const raw = JSON.parse(readFileSync(stateFile, "utf8")) as Partial<PersistedState>;
+      if (raw.settings) {
+        settings = { ...settings, ...raw.settings };
+        llm.updateConfig({
+          provider: settings.provider,
+          apiKey: settings.apiKey,
+          baseUrl: settings.baseUrl,
+          model: settings.model,
+        });
+      }
+      if (Array.isArray(raw.projects)) {
+        for (const p of raw.projects) {
+          if (p && p.id) {
+            projects.set(p.id, {
+              ...p,
+              workspaceDir: p.workspaceDir || getDefaultProjectDir(p.id),
+              messages: Array.isArray(p.messages) ? p.messages : [],
+              checkpoints: Array.isArray(p.checkpoints) ? p.checkpoints : [],
+              astNodes: Array.isArray(p.astNodes) ? p.astNodes : [],
+              files: p.files || {},
+              updatedAt: p.updatedAt || new Date().toISOString(),
+            });
+          }
+        }
+      }
+    } catch {
+      // ignore corrupted state file
+    }
+  }
+
+  function savePersistedState(): void {
+    try {
+      mkdirSync(path.dirname(stateFile), { recursive: true });
+      const payload: PersistedState = {
+        settings,
+        projects: Array.from(projects.values()),
+      };
+      writeFileSync(stateFile, JSON.stringify(payload, null, 2), "utf8");
+    } catch {
+      // best effort
+    }
+  }
+
+  loadPersistedState();
+
+  function getOrCreateProject(id: string, workspaceDir?: string, name?: string, theme?: ThemePreset): StoredProject {
     let p = projects.get(id);
     if (!p) {
+      const dir = workspaceDir ? path.resolve(workspaceDir) : getDefaultProjectDir(id);
       p = {
         id,
-        name: id === "default" ? "My Bazic App" : id,
-        theme: "bazic-orange",
+        name: name || (id === "default" ? "New Bazic App" : id),
+        workspaceDir: dir,
+        theme: theme || "bazic-orange",
         files: {},
         astNodes: [],
+        messages: [],
         checkpoints: [],
         activeCheckpointId: null,
+        updatedAt: new Date().toISOString(),
       };
       projects.set(id, p);
+      savePersistedState();
     }
     return p;
   }
 
-  function toProjectState(p: StoredProject): ProjectState {
+  function toPublicSettings(): PublicStudioSettings {
+    return {
+      provider: settings.provider,
+      hasApiKey: Boolean(settings.apiKey || llm.mode === "live"),
+      apiKeyPreview: maskKey(settings.apiKey),
+      baseUrl: settings.baseUrl,
+      model: settings.model,
+      defaultWorkspaceRoot: settings.defaultWorkspaceRoot,
+      llmMode: llm.mode,
+    };
+  }
+
+  function toConversationSummary(p: StoredProject): ConversationSummary {
+    return {
+      id: p.id,
+      title: p.name,
+      workspaceDir: p.workspaceDir,
+      theme: p.theme,
+      updatedAt: p.updatedAt,
+      messageCount: p.messages.length,
+      checkpointCount: p.checkpoints.length,
+    };
+  }
+
+  async function toProjectState(p: StoredProject): Promise<ProjectState> {
+    const diskFiles = await loadBazicFilesFromDir(p.workspaceDir);
+    const mergedFiles = Object.keys(diskFiles).length > 0 ? { ...p.files, ...diskFiles } : p.files;
+    p.files = mergedFiles;
     return {
       id: p.id,
       name: p.name,
+      workspaceDir: p.workspaceDir,
       theme: p.theme,
-      files: p.files,
+      files: mergedFiles,
       astNodes: p.astNodes,
+      messages: p.messages,
       checkpoints: p.checkpoints,
       activeCheckpointId: p.activeCheckpointId,
       sandbox: sandbox.getStatus(p.id),
       llmMode: llm.mode,
+      llmProvider: llm.activeProvider,
     };
   }
 
@@ -137,7 +319,7 @@ export function createStudioServer(opts: StudioServerOptions): StudioServerInsta
       if (req.method === "OPTIONS") {
         res.writeHead(204, {
           "Access-Control-Allow-Origin": "*",
-          "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+          "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
           "Access-Control-Allow-Headers": "Content-Type",
         });
         res.end();
@@ -145,8 +327,139 @@ export function createStudioServer(opts: StudioServerOptions): StudioServerInsta
       }
 
       if (pathname === "/api/health") {
-        sendJSON(res, 200, { ok: true, llmMode: llm.mode });
+        sendJSON(res, 200, { ok: true, llmMode: llm.mode, llmProvider: llm.activeProvider });
         return;
+      }
+
+      // Settings API
+      if (pathname === "/api/settings") {
+        if (req.method === "GET") {
+          sendJSON(res, 200, toPublicSettings());
+          return;
+        }
+        if (req.method === "POST") {
+          const body = await readJSONBody<Partial<StudioSettings>>(req);
+          settings = {
+            ...settings,
+            provider: body.provider ?? settings.provider,
+            apiKey: body.apiKey !== undefined ? body.apiKey : settings.apiKey,
+            baseUrl: body.baseUrl !== undefined ? body.baseUrl : settings.baseUrl,
+            model: body.model !== undefined ? body.model : settings.model,
+            defaultWorkspaceRoot: body.defaultWorkspaceRoot ?? settings.defaultWorkspaceRoot,
+          };
+          llm.updateConfig({
+            provider: settings.provider,
+            apiKey: settings.apiKey,
+            baseUrl: settings.baseUrl,
+            model: settings.model,
+          });
+          savePersistedState();
+          sendJSON(res, 200, toPublicSettings());
+          return;
+        }
+      }
+
+      // Filesystem & Directory Access APIs
+      if (pathname === "/api/fs/browse" && req.method === "GET") {
+        const reqDir = url.searchParams.get("dir") || settings.defaultWorkspaceRoot || defaultDocsDir;
+        const resolved = path.resolve(reqDir);
+        const parent = path.dirname(resolved);
+        const directories: Array<{ name: string; path: string }> = [];
+        try {
+          const entries = await fs.readdir(resolved, { withFileTypes: true });
+          for (const ent of entries) {
+            if (ent.isDirectory() && !ent.name.startsWith(".")) {
+              directories.push({ name: ent.name, path: path.join(resolved, ent.name) });
+            }
+          }
+          directories.sort((a, b) => a.name.localeCompare(b.name));
+        } catch {
+          // ignore unreadable dir
+        }
+        const out: FolderBrowseResult = {
+          currentDir: resolved,
+          parentDir: parent !== resolved ? parent : null,
+          directories,
+        };
+        sendJSON(res, 200, out);
+        return;
+      }
+
+      if (pathname === "/api/fs/tree" && req.method === "GET") {
+        const dir = url.searchParams.get("dir");
+        if (!dir) {
+          sendJSON(res, 400, { error: "dir query parameter is required" });
+          return;
+        }
+        const resolved = path.resolve(dir);
+        await fs.mkdir(resolved, { recursive: true });
+        const tree = await buildFileTree(resolved);
+        sendJSON(res, 200, { dir: resolved, entries: tree });
+        return;
+      }
+
+      if (pathname === "/api/fs/read" && req.method === "GET") {
+        const filePath = url.searchParams.get("path");
+        if (!filePath) {
+          sendJSON(res, 400, { error: "path query parameter is required" });
+          return;
+        }
+        const resolved = path.resolve(filePath);
+        const st = await fs.stat(resolved);
+        if (st.size > 512 * 1024) {
+          sendJSON(res, 413, { error: "File too large to open in editor (>512 KB)" });
+          return;
+        }
+        const content = await fs.readFile(resolved, "utf8");
+        sendJSON(res, 200, { path: resolved, content });
+        return;
+      }
+
+      if (pathname === "/api/fs/write" && req.method === "POST") {
+        const body = await readJSONBody<{ path: string; content: string }>(req);
+        if (!body.path || typeof body.content !== "string") {
+          sendJSON(res, 400, { error: "path and content are required" });
+          return;
+        }
+        const resolved = path.resolve(body.path);
+        await fs.mkdir(path.dirname(resolved), { recursive: true });
+        await fs.writeFile(resolved, body.content, "utf8");
+        sendJSON(res, 200, { ok: true, path: resolved, bytes: Buffer.byteLength(body.content, "utf8") });
+        return;
+      }
+
+      if (pathname === "/api/fs/mkdir" && req.method === "POST") {
+        const body = await readJSONBody<{ path: string }>(req);
+        if (!body.path) {
+          sendJSON(res, 400, { error: "path is required" });
+          return;
+        }
+        const resolved = path.resolve(body.path);
+        await fs.mkdir(resolved, { recursive: true });
+        sendJSON(res, 200, { ok: true, path: resolved });
+        return;
+      }
+
+      // Conversations Collection API
+      if (pathname === "/api/conversations") {
+        if (req.method === "GET") {
+          if (projects.size === 0) {
+            getOrCreateProject("default");
+          }
+          const list = Array.from(projects.values())
+            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+            .map(toConversationSummary);
+          sendJSON(res, 200, { conversations: list });
+          return;
+        }
+        if (req.method === "POST") {
+          const body = await readJSONBody<{ name?: string; workspaceDir?: string; theme?: ThemePreset }>(req);
+          const id = `chat_${Date.now().toString(36)}_${crypto.randomBytes(2).toString("hex")}`;
+          const created = getOrCreateProject(id, body.workspaceDir, body.name || "New Bazic App", body.theme || "bazic-orange");
+          await fs.mkdir(created.workspaceDir, { recursive: true });
+          sendJSON(res, 201, await toProjectState(created));
+          return;
+        }
       }
 
       // Live Preview Reverse-Proxy: /preview/:id/*
@@ -158,16 +471,39 @@ export function createStudioServer(opts: StudioServerOptions): StudioServerInsta
         return;
       }
 
-      // Project API routes
-      const projMatch = pathname.match(/^\/api\/projects\/([^/]+)(?:\/(.*))?$/);
+      // Conversation & Project API routes (`/api/conversations/:id/*` and `/api/projects/:id/*`)
+      const projMatch = pathname.match(/^\/api\/(?:projects|conversations)\/([^/]+)(?:\/(.*))?$/);
       if (projMatch) {
         const projectId = decodeURIComponent(projMatch[1]);
         const sub = projMatch[2] || "";
+
+        if (req.method === "DELETE" && sub === "") {
+          await sandbox.stop(projectId);
+          projects.delete(projectId);
+          savePersistedState();
+          sendJSON(res, 200, { ok: true });
+          return;
+        }
+
         const project = getOrCreateProject(projectId);
-        const projectDir = getProjectDir(projectId);
 
         if (req.method === "GET" && sub === "") {
-          sendJSON(res, 200, toProjectState(project));
+          sendJSON(res, 200, await toProjectState(project));
+          return;
+        }
+
+        if (req.method === "PATCH" && sub === "") {
+          const body = await readJSONBody<{ name?: string; workspaceDir?: string; theme?: ThemePreset }>(req);
+          if (body.name && body.name.trim()) project.name = body.name.trim();
+          if (body.theme) project.theme = body.theme;
+          if (body.workspaceDir && body.workspaceDir.trim()) {
+            project.workspaceDir = path.resolve(body.workspaceDir.trim());
+            await fs.mkdir(project.workspaceDir, { recursive: true });
+            project.files = await loadBazicFilesFromDir(project.workspaceDir);
+          }
+          project.updatedAt = new Date().toISOString();
+          savePersistedState();
+          sendJSON(res, 200, await toProjectState(project));
           return;
         }
 
@@ -181,13 +517,49 @@ export function createStudioServer(opts: StudioServerOptions): StudioServerInsta
           return;
         }
 
-        // POST /api/projects/:id/generate (Dual-Track SSE stream)
+        // POST /api/conversations/:id/build — compile & launch current workspace main.bz directly
+        if (req.method === "POST" && sub === "build") {
+          const entryPath = path.join(project.workspaceDir, "main.bz");
+          if (!existsSync(entryPath)) {
+            sendJSON(res, 400, { error: "No main.bz found in this workspace directory." });
+            return;
+          }
+          const buildRes = await compiler.build(project.workspaceDir, "main.bz", undefined, { inspect: true });
+          if (!buildRes.ok || !buildRes.out) {
+            sendJSON(res, 422, { ok: false, diagnostics: buildRes.diagnostics });
+            return;
+          }
+          const started = await sandbox.start(projectId, buildRes.out, project.workspaceDir, buildRes.duration_ms);
+          const mapRes = await compiler.astMap(project.workspaceDir, "main.bz");
+          project.astNodes = mapRes.ok ? mapRes.nodes : [];
+          project.files = await loadBazicFilesFromDir(project.workspaceDir);
+          project.updatedAt = new Date().toISOString();
+          savePersistedState();
+          sendJSON(res, 200, {
+            ok: true,
+            buildMs: buildRes.duration_ms,
+            previewUrl: started.previewUrl,
+            project: await toProjectState(project),
+          });
+          return;
+        }
+
+        // POST /api/conversations/:id/generate (Dual-Track SSE stream)
         if (req.method === "POST" && sub === "generate") {
           const body = await readJSONBody<GenerateRequest>(req);
           if (!body.prompt || !body.prompt.trim()) {
             sendJSON(res, 400, { error: "prompt is required" });
             return;
           }
+
+          const promptText = body.prompt.trim();
+          const diskFiles = await loadBazicFilesFromDir(project.workspaceDir);
+          const currentFiles =
+            Object.keys(diskFiles).length > 0
+              ? { ...project.files, ...diskFiles }
+              : Object.keys(project.files).length > 0
+                ? project.files
+                : undefined;
 
           res.writeHead(200, {
             "Content-Type": "text/event-stream; charset=utf-8",
@@ -196,16 +568,67 @@ export function createStudioServer(opts: StudioServerOptions): StudioServerInsta
             "Access-Control-Allow-Origin": "*",
           });
 
+          const turn: ChatTurnRecord = {
+            runId: crypto.randomUUID(),
+            prompt: promptText,
+            theme: body.theme || project.theme,
+            createdAt: new Date().toISOString(),
+            selectedElement: body.selectedElement,
+            status: "running",
+            healNotes: [],
+            executionLogs: [],
+            healedCount: 0,
+          };
+
           const writeSSE = (event: DualTrackEvent) => {
+            turn.runId = event.runId;
+            if (event.track === "narration") {
+              if (event.type === "plan_announced") {
+                turn.planHeadline = event.headline;
+                turn.planSummary = event.summary;
+              } else if (event.type === "healing_explained") {
+                turn.healNotes.push(event.message);
+              } else if (event.type === "design_rationale") {
+                turn.rationale = {
+                  headline: event.headline,
+                  whatWasBuilt: event.whatWasBuilt,
+                  whyStructuredThisWay: event.whyStructuredThisWay,
+                  nextSuggestions: event.nextSuggestions,
+                };
+              }
+            } else {
+              if (event.type === "file_written") {
+                turn.executionLogs.push(`Wrote ${event.file} (${event.bytes} bytes, attempt ${event.attempt})`);
+              } else if (event.type === "compile_started") {
+                turn.executionLogs.push(`bazic ${event.stage} --json (attempt ${event.attempt}/${event.maxAttempts})`);
+              } else if (event.type === "compile_result") {
+                turn.executionLogs.push(
+                  `bazic ${event.stage}: ${event.ok ? "PASSED" : `FAILED (${event.diagnosticCount} diagnostic)`} in ${event.durationMs}ms`
+                );
+                if (event.stage === "build" && event.ok) turn.buildMs = event.durationMs;
+              } else if (event.type === "self_heal_attempt") {
+                turn.healedCount += 1;
+                turn.executionLogs.push(`Self-heal retry ${event.attempt}/${event.maxAttempts}: ${event.summary}`);
+              } else if (event.type === "sandbox_ready") {
+                turn.executionLogs.push(`Native binary live on port ${event.port} (${event.startupMs}ms)`);
+              } else if (event.type === "ast_map_updated") {
+                turn.executionLogs.push(`Indexed ${event.nodeCount} AST nodes for click-to-edit`);
+              } else if (event.type === "run_completed") {
+                turn.status = "done";
+              } else if (event.type === "run_failed") {
+                turn.status = "failed";
+                turn.executionLogs.push(`Failed: ${event.reason}`);
+              }
+            }
             res.write(`data: ${JSON.stringify(event)}\n\n`);
           };
 
           const result = await agent.run({
             projectId,
-            projectDir,
-            prompt: body.prompt.trim(),
+            projectDir: project.workspaceDir,
+            prompt: promptText,
             theme: body.theme,
-            currentFiles: Object.keys(project.files).length > 0 ? project.files : undefined,
+            currentFiles,
             selectedElement: body.selectedElement,
             seedSource: body.seedSource,
             emit: writeSSE,
@@ -217,14 +640,20 @@ export function createStudioServer(opts: StudioServerOptions): StudioServerInsta
             project.astNodes = result.astNodes;
             project.checkpoints.unshift(result.checkpoint);
             project.activeCheckpointId = result.checkpoint.id;
+            if (project.messages.length === 0 && result.checkpoint.narrationHeadline) {
+              project.name = result.checkpoint.narrationHeadline;
+            }
           }
+          project.messages.push(turn);
+          project.updatedAt = new Date().toISOString();
+          savePersistedState();
 
-          res.write(`event: done\ndata: ${JSON.stringify({ ok: result.ok, project: toProjectState(project) })}\n\n`);
+          res.write(`event: done\ndata: ${JSON.stringify({ ok: result.ok, project: await toProjectState(project) })}\n\n`);
           res.end();
           return;
         }
 
-        // POST /api/projects/:id/checkpoints/:cpId/restore
+        // POST /api/conversations/:id/checkpoints/:cpId/restore
         const restoreMatch = sub.match(/^checkpoints\/([^/]+)\/restore$/);
         if (req.method === "POST" && restoreMatch) {
           const cpId = decodeURIComponent(restoreMatch[1]);
@@ -234,43 +663,46 @@ export function createStudioServer(opts: StudioServerOptions): StudioServerInsta
             return;
           }
 
-          await compiler.ensureProjectWorkspace(projectDir);
+          await compiler.ensureProjectWorkspace(project.workspaceDir);
           for (const [relPath, content] of Object.entries(cp.files)) {
-            const abs = path.join(projectDir, relPath);
+            const abs = path.join(project.workspaceDir, relPath);
             await fs.mkdir(path.dirname(abs), { recursive: true });
             await fs.writeFile(abs, content, "utf8");
           }
 
-          const buildRes = await compiler.build(projectDir, "main.bz", undefined, { inspect: true });
+          const buildRes = await compiler.build(project.workspaceDir, "main.bz", undefined, { inspect: true });
           if (!buildRes.ok || !buildRes.out) {
             sendJSON(res, 500, { error: "Failed to recompile checkpoint", diagnostics: buildRes.diagnostics });
             return;
           }
-          await sandbox.start(projectId, buildRes.out, projectDir, buildRes.duration_ms);
-          const mapRes = await compiler.astMap(projectDir, "main.bz");
+          await sandbox.start(projectId, buildRes.out, project.workspaceDir, buildRes.duration_ms);
+          const mapRes = await compiler.astMap(project.workspaceDir, "main.bz");
 
           project.files = { ...cp.files };
           project.theme = cp.theme;
           project.astNodes = mapRes.ok ? mapRes.nodes : [];
           project.activeCheckpointId = cp.id;
+          project.updatedAt = new Date().toISOString();
+          savePersistedState();
 
           const response: RestoreCheckpointResponse = {
             ok: true,
             checkpoint: cp,
-            project: toProjectState(project),
+            project: await toProjectState(project),
           };
           sendJSON(res, 200, response);
           return;
         }
       }
 
-      // Serve built Web IDE assets if available
+      // Serve built Web IDE assets
       if (existsSync(webDistDir)) {
         const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
         const candidate = path.join(webDistDir, rel);
-        const safePath = candidate.startsWith(webDistDir) && existsSync(candidate)
-          ? candidate
-          : path.join(webDistDir, "index.html");
+        const safePath =
+          candidate.startsWith(webDistDir) && existsSync(candidate)
+            ? candidate
+            : path.join(webDistDir, "index.html");
         if (existsSync(safePath)) {
           const ext = path.extname(safePath).toLowerCase();
           const data = await fs.readFile(safePath);

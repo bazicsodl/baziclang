@@ -1,5 +1,5 @@
 /**
- * Shared TypeScript & API contracts for Bazic Studio.
+ * Shared TypeScript & API contracts for Bazic Studio (Antigravity for Bazic).
  * Connects the Web IDE, Platform API Server, Dual-Track AI Agent,
  * and the real local Bazic-Lang Compiler & Sandbox Bridge.
  */
@@ -25,7 +25,7 @@ export const STUDIO_THEMES: ThemePresetMeta[] = [
   {
     id: "bazic-orange",
     label: "Bazic Orange",
-    tagline: "Signature obsidian black canvas, razor charcoal cards, blazing Bazic orange accent",
+    tagline: "Signature obsidian black canvas, charcoal cards, blazing Bazic orange accent",
     swatchBg: "#09090b",
     swatchAccent: "#f97316",
     swatchText: "#fafafa",
@@ -41,9 +41,9 @@ export const STUDIO_THEMES: ThemePresetMeta[] = [
   {
     id: "swiss-minimal",
     label: "Swiss Minimal",
-    tagline: "Pure gallery white, razor hairline borders, royal blue focus",
+    tagline: "Pure gallery white, razor hairline borders, minimal focus",
     swatchBg: "#ffffff",
-    swatchAccent: "#1d4ed8",
+    swatchAccent: "#18181b",
     swatchText: "#0a0a0a",
   },
   {
@@ -110,7 +110,6 @@ export type AstNodeKind =
   | "global";
 
 export interface AstNodeSpan {
-  /** Stable identifier emitted as data-bz-ast, e.g. "main.bz:42:12:bz_hero" */
   id: string;
   kind: AstNodeKind | string;
   name: string;
@@ -147,8 +146,6 @@ export interface ElementSelection {
 
 // ============================================================================
 // 3. Dual-Track Agent Event Stream (SSE)
-//    Track A ("execution") = live compiler/file/sandbox telemetry
-//    Track B ("narration") = plain-English architect explanations (zero jargon)
 // ============================================================================
 
 export interface BaseStreamEvent {
@@ -262,12 +259,28 @@ export type NarrationEvent =
 export type DualTrackEvent = ExecutionEvent | NarrationEvent;
 
 // ============================================================================
-// 4. Project, Checkpoint & REST API Contracts
+// 4. Conversations, Chat History, Filesystem & Settings
 // ============================================================================
 
-export interface ProjectFile {
-  path: string;
-  content: string;
+export interface ChatTurnRecord {
+  runId: string;
+  prompt: string;
+  theme: ThemePreset;
+  createdAt: string;
+  selectedElement?: ElementSelection;
+  status: "running" | "done" | "failed";
+  planHeadline?: string;
+  planSummary?: string;
+  healNotes: string[];
+  rationale?: {
+    headline: string;
+    whatWasBuilt: string;
+    whyStructuredThisWay: string;
+    nextSuggestions: string[];
+  };
+  executionLogs: string[];
+  healedCount: number;
+  buildMs?: number;
 }
 
 export interface Checkpoint {
@@ -289,15 +302,63 @@ export interface SandboxStatus {
   lastBuildMs: number | null;
 }
 
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  workspaceDir: string;
+  theme: ThemePreset;
+  updatedAt: string;
+  messageCount: number;
+  checkpointCount: number;
+}
+
 export interface ProjectState {
   id: string;
   name: string;
+  workspaceDir: string;
   theme: ThemePreset;
   files: Record<string, string>;
   astNodes: AstNodeSpan[];
+  messages: ChatTurnRecord[];
   checkpoints: Checkpoint[];
   activeCheckpointId: string | null;
   sandbox: SandboxStatus;
+  llmMode: "live" | "local-architect";
+  llmProvider: LLMProvider;
+}
+
+export interface FileTreeEntry {
+  name: string;
+  path: string;
+  relativePath: string;
+  type: "file" | "dir";
+  size?: number;
+  children?: FileTreeEntry[];
+}
+
+export interface FolderBrowseResult {
+  currentDir: string;
+  parentDir: string | null;
+  directories: Array<{ name: string; path: string }>;
+}
+
+export type LLMProvider = "local-architect" | "gemini" | "openai" | "custom";
+
+export interface StudioSettings {
+  provider: LLMProvider;
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  defaultWorkspaceRoot: string;
+}
+
+export interface PublicStudioSettings {
+  provider: LLMProvider;
+  hasApiKey: boolean;
+  apiKeyPreview: string;
+  baseUrl: string;
+  model: string;
+  defaultWorkspaceRoot: string;
   llmMode: "live" | "local-architect";
 }
 
@@ -305,7 +366,6 @@ export interface GenerateRequest {
   prompt: string;
   theme?: ThemePreset;
   selectedElement?: ElementSelection;
-  /** Optional raw source override for compiler self-healing tests */
   seedSource?: string;
 }
 
