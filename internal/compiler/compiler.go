@@ -995,6 +995,9 @@ func loadFileRecursive(root, file string, merged *ast.Program, visited map[strin
 	if err != nil {
 		return fmt.Errorf("parse %s: %w", clean, err)
 	}
+	if isEntry {
+		instrumentStudioInspectAST(prog, clean)
+	}
 	filePackage, err := validateProgramPackage(prog, isEntry, expectedPackage)
 	if err != nil {
 		return err

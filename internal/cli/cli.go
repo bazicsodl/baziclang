@@ -125,6 +125,8 @@ func Run(args []string, opts Options) int {
 		return uiCmd(name, args[2:])
 	case "bindgen":
 		return bindgenCmd(name, args[2:])
+	case "ast-map":
+		return astMapCmd(name, args[2:])
 	case "version":
 		fmt.Printf("%s %s\n", name, version)
 		return 0
@@ -162,6 +164,7 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 		"-g":               false,
 		"--debug":          false,
 		"--check-overflow": false,
+		"--json":           false,
 	})
 	fs := flag.NewFlagSet("build", flag.ExitOnError)
 	out := fs.String("o", "", "output binary path")
@@ -172,6 +175,7 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 	debugShort := fs.Bool("g", false, "emit debug information (DWARF for LLVM)")
 	debugLong := fs.Bool("debug", false, "emit debug information (DWARF for LLVM)")
 	checkOverflow := fs.Bool("check-overflow", false, "trap on signed 64-bit integer overflow (LLVM)")
+	asJSON := fs.Bool("json", false, "emit structured JSON diagnostics")
 	_ = fs.Parse(args)
 	debugInfo := *debugShort || *debugLong
 	input, err := defaultInputIfMissing(fs.NArg(), fs.Arg(0))
@@ -214,8 +218,27 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 			output = defaultOutputPath(input, *target)
 		}
 	}
+	t0 := time.Now()
 	if err := compiler.Build(compiler.BuildOptions{Input: input, Out: output, Target: *target, KeepGoSrc: *keepGo, Backend: *backend, Debug: debugInfo, CheckOverflow: *checkOverflow, Emit: *emit}); err != nil {
+		if *asJSON {
+			writeJSONStdout(CheckBuildJSONResult{
+				OK:          false,
+				DurationMs:  time.Since(t0).Milliseconds(),
+				Out:         output,
+				Diagnostics: buildDiagnosticsJSON(err, input),
+			})
+			return 1
+		}
 		return die(err.Error())
+	}
+	if *asJSON {
+		writeJSONStdout(CheckBuildJSONResult{
+			OK:          true,
+			DurationMs:  time.Since(t0).Milliseconds(),
+			Out:         output,
+			Diagnostics: []DiagnosticJSON{},
+		})
+		return 0
 	}
 	fmt.Printf("Built %s\n", output)
 	return 0
@@ -579,24 +602,51 @@ func pkgCmd(binaryName string, args []string) int {
 }
 
 func checkCmd(binaryName string, args []string) int {
+	args = normalizeArgs(args, map[string]bool{"--compat": true, "--json": false})
 	fs := flag.NewFlagSet("check", flag.ExitOnError)
 	compat := fs.String("compat", "", "compatibility target (e.g. v1.0)")
+	asJSON := fs.Bool("json", false, "emit structured JSON diagnostics")
 	_ = fs.Parse(args)
 	input, err := defaultInputIfMissing(fs.NArg(), fs.Arg(0))
 	if err != nil {
-		return die(fmt.Sprintf("usage: %s check <file.bz|dir>", binaryName))
+		return die(fmt.Sprintf("usage: %s check [--json] <file.bz|dir>", binaryName))
 	}
 	target := strings.TrimSpace(*compat)
 	if target == "" {
 		target = strings.TrimSpace(os.Getenv("BAZIC_COMPAT_TARGET"))
 	}
+	t0 := time.Now()
 	if target != "" {
 		if err := compatCheck(target); err != nil {
+			if *asJSON {
+				writeJSONStdout(CheckBuildJSONResult{
+					OK:          false,
+					DurationMs:  time.Since(t0).Milliseconds(),
+					Diagnostics: buildDiagnosticsJSON(err, input),
+				})
+				return 1
+			}
 			return die(err.Error())
 		}
 	}
 	if err := compiler.CheckEntry(input); err != nil {
+		if *asJSON {
+			writeJSONStdout(CheckBuildJSONResult{
+				OK:          false,
+				DurationMs:  time.Since(t0).Milliseconds(),
+				Diagnostics: buildDiagnosticsJSON(err, input),
+			})
+			return 1
+		}
 		return die(err.Error())
+	}
+	if *asJSON {
+		writeJSONStdout(CheckBuildJSONResult{
+			OK:          true,
+			DurationMs:  time.Since(t0).Milliseconds(),
+			Diagnostics: []DiagnosticJSON{},
+		})
+		return 0
 	}
 	fmt.Println("Check passed")
 	return 0

@@ -60,7 +60,7 @@ func RenderWithSource(err error, src, sourceName string) error {
 			underline = "^" + strings.Repeat("~", width-1)
 		}
 	}
-	return fmt.Errorf("%s\n --> %s:%d:%d\n  |\n%3d | %s\n  | %s%s", derr.Error(), sourceName, line, col, line, text, spaces, underline)
+	return fmt.Errorf("%w\n --> %s:%d:%d\n  |\n%3d | %s\n  | %s%s", derr, sourceName, line, col, line, text, spaces, underline)
 }
 
 func max(a, b int) int {
