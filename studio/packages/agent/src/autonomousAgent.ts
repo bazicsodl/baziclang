@@ -270,21 +270,28 @@ export class AutonomousBazicAgent {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
 
-      const resp = await fetch(`${baseUrl}/chat/completions`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          model,
-          temperature: 0.25,
-          messages,
-          tools: AGENT_TOOLS,
-          tool_choice: "auto",
-        }),
-      });
+      let resp: Response | null = null;
+      for (let retry = 0; retry < 3; retry++) {
+        resp = await fetch(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            model,
+            temperature: 0.25,
+            messages,
+            tools: AGENT_TOOLS,
+            tool_choice: "auto",
+          }),
+        });
+        if (resp.status !== 429) break;
+        const retryAfter = Number(resp.headers.get("retry-after") || "0");
+        const waitMs = Math.min(8000, Math.max(2500, (retryAfter || 3) * 1000));
+        await new Promise((r) => setTimeout(r, waitMs));
+      }
 
-      if (!resp.ok) {
-        const errText = await resp.text().catch(() => resp.statusText);
-        finalReply = `I hit an AI provider error (${resp.status}). Check your AI settings or try again.`;
+      if (!resp || !resp.ok) {
+        const errText = resp ? await resp.text().catch(() => resp!.statusText) : "Network error";
+        finalReply = `I hit an AI provider rate limit (${resp?.status ?? "err"}). Wait a few seconds and try again.`;
         send({
           track: "narration",
           type: "architect_note",
