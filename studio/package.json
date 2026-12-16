@@ -1,0 +1,25 @@
+{
+  "name": "bazic-studio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Bazic Studio — AI-native full-stack web builder platform wired directly to the local Bazic-Lang compiler",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:packages": "npm run build -w @bazic-studio/contracts && npm run build -w @bazic-studio/compiler-bridge && npm run build -w @bazic-studio/agent && npm run build -w @bazic-studio/server",
+    "build:web": "npm run build -w @bazic-studio/web",
+    "build": "npm run build:packages && npm run build:web",
+    "dev:server": "npm run dev -w @bazic-studio/server",
+    "dev:web": "npm run dev -w @bazic-studio/web",
+    "test": "npm run test -w @bazic-studio/server"
+  },
+  "overrides": {
+    "@types/estree": "1.0.8"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "@types/node": "^22.10.0"
+  }
+}
