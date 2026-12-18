@@ -355,18 +355,29 @@ export class AutonomousBazicAgent {
       if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
 
       let resp: Response | null = null;
+      let useTools = true;
       for (let retry = 0; retry < 3; retry++) {
+        const bodyPayload: Record<string, unknown> = {
+          model,
+          temperature: 0.25,
+          messages,
+        };
+        if (useTools) {
+          bodyPayload.tools = AGENT_TOOLS;
+          bodyPayload.tool_choice = "auto";
+        }
         resp = await fetch(`${baseUrl}/chat/completions`, {
           method: "POST",
           headers,
-          body: JSON.stringify({
-            model,
-            temperature: 0.25,
-            messages,
-            tools: AGENT_TOOLS,
-            tool_choice: "auto",
-          }),
+          body: JSON.stringify(bodyPayload),
         });
+        if (resp.status === 400 && useTools) {
+          const probe = await resp.clone().text().catch(() => "");
+          if (/tool|function/i.test(probe)) {
+            useTools = false;
+            continue;
+          }
+        }
         if (resp.status !== 429) break;
         const retryAfter = Number(resp.headers.get("retry-after") || "0");
         const waitMs = Math.min(8000, Math.max(2500, (retryAfter || 3) * 1000));
@@ -375,7 +386,15 @@ export class AutonomousBazicAgent {
 
       if (!resp || !resp.ok) {
         const errText = resp ? await resp.text().catch(() => resp!.statusText) : "Network error";
-        finalReply = `I hit an AI provider rate limit (${resp?.status ?? "err"}). Wait a few seconds and try again.`;
+        const status = resp?.status;
+        if (status === 429) {
+          finalReply = "I hit an AI provider rate limit (429). Wait a few seconds and try again.";
+        } else if (status === 403) {
+          finalReply =
+            "The AI server rejected the request (403 Forbidden). If you are using Ollama behind Cloudflare Tunnel, pass `--http-host-header=localhost:11434` to cloudflared.";
+        } else {
+          finalReply = `AI provider error (${status ?? "network"}): ${errText.slice(0, 180)}`;
+        }
         send({
           track: "narration",
           type: "architect_note",
