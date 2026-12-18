@@ -274,6 +274,44 @@ export interface AutonomousRunResult {
 
 const KNOWN_TOOL_NAMES = new Set(AGENT_TOOLS.map((t) => t.function.name));
 
+function extractBalancedJsonObjects(text: string): string[] {
+  const results: string[] = [];
+  let inStr = false;
+  let esc = false;
+  let depth = 0;
+  let start = -1;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) {
+        esc = false;
+      } else if (ch === "\\") {
+        esc = true;
+      } else if (ch === "\"") {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === "\"") {
+      inStr = true;
+      continue;
+    }
+    if (ch === "{") {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === "}") {
+      if (depth > 0) {
+        depth--;
+        if (depth === 0 && start >= 0) {
+          results.push(text.slice(start, i + 1));
+          start = -1;
+        }
+      }
+    }
+  }
+  return results;
+}
+
 function extractFallbackToolCalls(
   content: string | null | undefined
 ): Array<{ id: string; type: "function"; function: { name: string; arguments: string } }> {
@@ -281,19 +319,19 @@ function extractFallbackToolCalls(
   const trimmed = content.trim();
   const candidates: string[] = [];
 
-  // Match <tool_call>...</tool_call> blocks (Qwen / Hermes format)
+  // 1. Match <tool_call>...</tool_call> blocks (Qwen / Hermes format)
   const tagRe = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
   let m: RegExpExecArray | null;
   while ((m = tagRe.exec(trimmed)) !== null) {
     candidates.push(m[1].trim());
   }
 
-  // Match fenced ```json ... ``` blocks or raw JSON object/array
+  // 2. Scan all balanced JSON objects anywhere in prose or fenced blocks
   if (candidates.length === 0) {
-    const fence = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-    const raw = fence ? fence[1].trim() : trimmed;
-    if ((raw.startsWith("{") && raw.endsWith("}")) || (raw.startsWith("[") && raw.endsWith("]"))) {
-      candidates.push(raw);
+    for (const objStr of extractBalancedJsonObjects(trimmed)) {
+      if (objStr.includes("\"name\"")) {
+        candidates.push(objStr);
+      }
     }
   }
 
@@ -316,7 +354,7 @@ function extractFallbackToolCalls(
         });
       }
     } catch {
-      // Not a JSON tool call — treat as normal assistant prose
+      // Not a valid JSON tool call — ignore
     }
   }
   return calls;
