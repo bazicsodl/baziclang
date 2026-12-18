@@ -272,6 +272,56 @@ export interface AutonomousRunResult {
   built: boolean;
 }
 
+const KNOWN_TOOL_NAMES = new Set(AGENT_TOOLS.map((t) => t.function.name));
+
+function extractFallbackToolCalls(
+  content: string | null | undefined
+): Array<{ id: string; type: "function"; function: { name: string; arguments: string } }> {
+  if (!content) return [];
+  const trimmed = content.trim();
+  const candidates: string[] = [];
+
+  // Match <tool_call>...</tool_call> blocks (Qwen / Hermes format)
+  const tagRe = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = tagRe.exec(trimmed)) !== null) {
+    candidates.push(m[1].trim());
+  }
+
+  // Match fenced ```json ... ``` blocks or raw JSON object/array
+  if (candidates.length === 0) {
+    const fence = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    const raw = fence ? fence[1].trim() : trimmed;
+    if ((raw.startsWith("{") && raw.endsWith("}")) || (raw.startsWith("[") && raw.endsWith("]"))) {
+      candidates.push(raw);
+    }
+  }
+
+  const calls: Array<{ id: string; type: "function"; function: { name: string; arguments: string } }> = [];
+  for (const cand of candidates) {
+    try {
+      const parsed = JSON.parse(cand) as unknown;
+      const list = Array.isArray(parsed) ? parsed : [parsed];
+      for (const item of list) {
+        if (!item || typeof item !== "object") continue;
+        const obj = item as Record<string, unknown>;
+        const name = typeof obj.name === "string" ? obj.name : "";
+        if (!KNOWN_TOOL_NAMES.has(name)) continue;
+        const rawArgs = obj.arguments ?? obj.parameters ?? {};
+        const argStr = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs);
+        calls.push({
+          id: `call_${crypto.randomUUID().slice(0, 8)}`,
+          type: "function",
+          function: { name, arguments: argStr },
+        });
+      }
+    } catch {
+      // Not a JSON tool call — treat as normal assistant prose
+    }
+  }
+  return calls;
+}
+
 function safeResolve(workspaceDir: string, relPath = ""): string {
   const cleaned = relPath.replace(/^[/\\]+/, "");
   const resolved = path.resolve(workspaceDir, cleaned);
@@ -422,20 +472,25 @@ export class AutonomousBazicAgent {
       const msg = data.choices?.[0]?.message;
       if (!msg) break;
 
+      const activeToolCalls =
+        msg.tool_calls && msg.tool_calls.length > 0
+          ? msg.tool_calls
+          : extractFallbackToolCalls(msg.content);
+
       // If no tool calls, this is the agent's final natural response!
-      if (!msg.tool_calls || msg.tool_calls.length === 0) {
+      if (activeToolCalls.length === 0) {
         finalReply = (msg.content || "").trim() || "Done!";
         break;
       }
 
       messages.push({
         role: "assistant",
-        content: msg.content ?? null,
-        tool_calls: msg.tool_calls,
+        content: msg.tool_calls && msg.tool_calls.length > 0 ? (msg.content ?? null) : null,
+        tool_calls: activeToolCalls,
       });
 
       // Execute each requested tool call in order
-      for (const tc of msg.tool_calls) {
+      for (const tc of activeToolCalls) {
         const toolName = tc.function.name;
         let args: Record<string, unknown> = {};
         try {
