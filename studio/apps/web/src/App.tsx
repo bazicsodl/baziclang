@@ -276,12 +276,19 @@ export function App() {
   };
 
   const handleSaveEditor = async (alsoBuild: boolean) => {
-    if (!openFilePath) return;
-    await fetch("/api/fs/write", {
+    const targetPath =
+      openFilePath || (project?.workspaceDir ? `${project.workspaceDir}\\main.bz` : "");
+    if (!targetPath) return;
+    if (!openFilePath) setOpenFilePath(targetPath);
+    const wr = await fetch("/api/fs/write", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: openFilePath, content: editorContent }),
+      body: JSON.stringify({ path: targetPath, content: editorContent }),
     });
+    if (!wr.ok) {
+      setEditorStatus("Save failed");
+      return;
+    }
     setEditorDirty(false);
     setEditorStatus("Saved");
     if (project) await refreshFileTree(project.workspaceDir);
@@ -804,19 +811,25 @@ export function App() {
         {tab === "code" && (
           <div className="editor-wrap">
             <div className="editor-head">
-              <span>{openFilePath ? openFilePath.split(/[\\/]/).pop() : "No file open"}</span>
+              <span>
+                {openFilePath
+                  ? openFilePath.split(/[\\/]/).pop()
+                  : project?.workspaceDir
+                    ? "main.bz (new)"
+                    : "No file open"}
+              </span>
               <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                 {editorStatus && <span style={{ color: "var(--accent)" }}>{editorStatus}</span>}
                 <button
                   className="btn"
-                  disabled={!openFilePath || !editorDirty}
+                  disabled={(!openFilePath && !project?.workspaceDir) || !editorDirty}
                   onClick={() => handleSaveEditor(false)}
                 >
                   Save
                 </button>
                 <button
                   className="btn accent"
-                  disabled={!openFilePath || isRunning}
+                  disabled={(!openFilePath && !project?.workspaceDir) || isRunning}
                   onClick={() => handleSaveEditor(true)}
                 >
                   Save & Run
@@ -837,7 +850,7 @@ export function App() {
                   handleSaveEditor(false);
                 }
               }}
-              placeholder="Pick a file from the left sidebar to edit."
+              placeholder="Paste or write Bazic code here (saves to main.bz) and click Save & Run..."
             />
           </div>
         )}
