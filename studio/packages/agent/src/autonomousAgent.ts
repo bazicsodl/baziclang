@@ -1,7 +1,11 @@
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
 import type {
   AgentStepItem,
   AstNodeSpan,
@@ -48,11 +52,29 @@ Bazic is NOT Go, Rust, or TypeScript. Follow these exact rules:
 5. **Structs & Result**:
    - \`struct Task { title: string, done: bool }\` -> \`Task{ title: "Ship", done: false }\`
    - \`Result[T, Error]\` has fields \`.is_ok\` (bool), \`.value\` (T), \`.err\` (Error with \`.message\`).
-6. **Web Apps (\`std/webapp.bz\` + \`std/ui_kit.bz\`)**:
-   - **Default Theme**: Always use \`"bazic-orange"\` (Bazic Orange & Black) unless the user asks for another theme (\`"warm-editorial"\`, \`"swiss-minimal"\`, \`"midnight-saas"\`, \`"luxe-dark"\`, \`"soft-studio"\`).
-   - Use ASCII punctuation (\`-\`, \`|\`) in HTML strings (avoid \`·\` or \`—\`) so HTTP Content-Length matches byte length.
-   - Return JSON from API routes with \`web_resp_json(200, json_str)\`.
-   - If you ever need an exact stdlib function signature (DB, HTTP, JSON, GUI, UI components, crypto, fs), call \`lookup_bazic_docs(query)\` first!
+6. **Web Apps (\`std/webapp.bz\` + \`std/ui_kit.bz\` — EXACT VERIFIED SIGNATURES)**:
+   - **Default Theme**: Always use \`"bazic-orange"\` (signature Bazic Orange & Black) unless the user asks for another theme (\`"warm-editorial"\`, \`"swiss-minimal"\`, \`"midnight-saas"\`, \`"luxe-dark"\`, \`"soft-studio"\`).
+   - **App Setup**:
+     - \`webapp_new(title: string): WebApp\`
+     - \`webapp_theme(app: WebApp, theme: string): WebApp\`
+     - \`webapp_css(app: WebApp, css: string): WebApp\` (inject custom editorial CSS!)
+     - \`webapp_layout(app: WebApp, layout_fn: fn(WebCtx, VNode): VNode): WebApp\`
+     - \`webapp_page(app: WebApp, pattern: string, render_fn: fn(WebCtx): VNode): WebApp\`
+     - \`webapp_action(app: WebApp, prefix: string, handler_fn: fn(WebCtx): void): WebApp\` (interactive clicks/forms!)
+     - \`webapp_api(app: WebApp, method: string, pattern: string, handler_fn: fn(WebCtx): WebResp): WebApp\`
+     - \`webapp_static(app: WebApp, url_prefix: string, fs_dir: string): WebApp\`
+     - \`webapp_listen(app: WebApp, addr: string): Result[bool, Error]\` — ALWAYS bind \`"127.0.0.1:" + get_port()\`!
+   - **WebCtx fields**: \`ctx.path\`, \`ctx.method\`, \`ctx.query\`, \`ctx.params\`, \`ctx.form\`, \`ctx.body\`, \`ctx.headers\`, \`ctx.cookies\`, \`ctx.action\`.
+   - **WebResp helpers**: \`web_resp_json(200, json_str)\`, \`web_resp_html(200, html)\`, \`web_resp_text(200, txt)\`, \`web_resp_redirect("/", 302)\`.
+   - **UI Kit (\`std/ui_kit.bz\`) — NEVER guess arguments**:
+     - Layout: \`bz_app_shell(navbar, sidebar, main_content: []VNode, footer)\`, \`bz_navbar(brand, links: []VNode, right: []VNode)\`, \`bz_nav_link(label, href, active: bool)\`, \`bz_container(children: []VNode)\`, \`bz_section(title, subtitle, children)\`, \`bz_grid(cols: int, children)\`, \`bz_vstack(children)\`, \`bz_hstack(children)\`, \`bz_box(class_name, children)\`, \`bz_divider()\`, \`bz_footer(text)\`, \`bz_empty()\`, \`bz_no_children(): []VNode\`.
+     - Hero & Cards: \`bz_hero(eyebrow, title, subtitle, actions: []VNode)\`, \`bz_card(title, children: []VNode)\`, \`bz_stat_card(label, value, delta, tone)\`, \`bz_badge(text, tone)\`, \`bz_alert(title, message, tone)\`, \`bz_progress(percent: int, label)\`.
+     - Typography & Media: \`bz_h1(t)\`, \`bz_h2(t)\`, \`bz_h3(t)\`, \`bz_p(t)\`, \`bz_muted(t)\`, \`bz_text(t)\`, \`bz_link(label, href)\`, \`bz_image(src, alt, class_name)\`, \`bz_raw(html)\` (for custom SVG art, countdown timers, rich editorial layouts, or client-side JS!).
+     - Lists & Tables: \`bz_list(items: []VNode)\` (**MUST pass \`[]VNode\` via \`bz_text(...)\`, NEVER \`[]string\`!**), \`bz_table(headers: []string, rows: [][]string)\`, \`bz_tabs(labels, ids, active_id, action_prefix)\`.
+     - Forms & Actions: \`bz_form(submit_action, children: []VNode)\`, \`bz_form_field(label, control, hint)\`, \`bz_input(name, placeholder, value, input_action)\`, \`bz_textarea(name, placeholder, value, rows, input_action)\`, \`bz_select(name, selected, options: []string, change_action)\`, \`bz_button(label, variant, click_action)\`, \`bz_submit_button(label, variant)\` (variants: \`"primary"\`, \`"secondary"\`, \`"ghost"\`, \`"danger"\`; tones: \`"info"\`, \`"success"\`, \`"warning"\`, \`"danger"\`).
+   - **Design Craft Standard (CRITICAL)**: Build polished, studio-grade interfaces — rich copy, real interactive state/forms/actions, visual hierarchy, custom CSS/SVG accents via \`webapp_css\` + \`bz_raw\` where helpful, and zero placeholder "Lorem ipsum" or bare skeleton pages.
+   - **NEVER stop half-way**: Execute every step in your plan, edit/write real files, run \`bazic_check\` (fix all diagnostics until 0 errors), and call \`bazic_build_and_run\` so the live preview works before writing your final reply!
+   - Use \`edit_file\` for targeted edits instead of rewriting large files, \`search_files\` to find code, \`run_command\` for \`bazic test\` / \`axiom-pm\` / shell commands, and \`lookup_bazic_docs(query)\` whenever you need any other stdlib signature (DB, HTTP, JSON, crypto, fs, GUI).
 
 ### Minimal Compiling Bazic Full-Stack Web App Example
 \`\`\`bazic
@@ -193,6 +215,51 @@ const AGENT_TOOLS = [
           content: { type: "string", description: "Full file contents to write" },
         },
         required: ["path", "content"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "edit_file",
+      description: "Make a surgical exact text replacement inside an existing file in the workspace.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Relative file path inside workspace, e.g. 'main.bz'" },
+          target: { type: "string", description: "Exact existing text to replace" },
+          replacement: { type: "string", description: "New replacement text" },
+        },
+        required: ["path", "target", "replacement"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "search_files",
+      description: "Search for a text pattern across files inside the active workspace.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Text or symbol to search for (case-insensitive)" },
+          dir: { type: "string", description: "Optional relative subdirectory to search" },
+        },
+        required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "run_command",
+      description: "Run a shell command (PowerShell) inside the active workspace directory (e.g. `bazic test`, `axiom-pm`, `git status`).",
+      parameters: {
+        type: "object",
+        properties: {
+          command: { type: "string", description: "Command line to execute inside the workspace" },
+        },
+        required: ["command"],
       },
     },
   },
@@ -524,7 +591,8 @@ export class AutonomousBazicAgent {
 
     const { baseUrl, apiKey, model } = this.llm.getConnectionInfo();
     let finalReply = "";
-    const MAX_TURNS = 12;
+    let nudgedToVerify = false;
+    const MAX_TURNS = 25;
 
     for (let turn = 0; turn < MAX_TURNS; turn++) {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -590,8 +658,19 @@ export class AutonomousBazicAgent {
           ? msg.tool_calls
           : extractFallbackToolCalls(msg.content);
 
-      // If no tool calls, this is the agent's final natural response!
+      // If no tool calls, verify we didn't leave uncompiled Bazic code before finishing!
       if (activeToolCalls.length === 0) {
+        const wroteBz = Object.keys(writtenFiles).some((f) => f.endsWith(".bz"));
+        if (wroteBz && !built && !nudgedToVerify && turn < MAX_TURNS - 2) {
+          nudgedToVerify = true;
+          messages.push({ role: "assistant", content: msg.content ?? "" });
+          messages.push({
+            role: "user",
+            content:
+              "You wrote Bazic code but haven't compiled and launched it yet. Call `bazic_check` and `bazic_build_and_run` now, fix any compiler errors, mark all plan steps done, and then reply.",
+          });
+          continue;
+        }
         finalReply = (msg.content || "").trim() || "Done!";
         break;
       }
@@ -673,6 +752,90 @@ export class AutonomousBazicAgent {
               attempt: turn + 1,
             });
             toolOutput = JSON.stringify({ ok: true, path: rel, bytes: Buffer.byteLength(content, "utf8") });
+          } else if (toolName === "edit_file") {
+            const rel = String(args.path || "main.bz");
+            const targetText = String(args.target ?? "");
+            const replacement = String(args.replacement ?? "");
+            emitTool("running", `Editing ${rel}...`);
+            const target = safeResolve(params.projectDir, rel);
+            const existing = await fs.readFile(target, "utf8");
+            if (!targetText || !existing.includes(targetText)) {
+              emitTool("error", `Target text not found in ${rel}`);
+              toolOutput = JSON.stringify({ ok: false, error: `Target text not found in ${rel}. Call read_file first.` });
+            } else {
+              const updated = existing.replace(targetText, replacement);
+              await fs.writeFile(target, updated, "utf8");
+              writtenFiles[rel.replace(/\\/g, "/")] = updated;
+              emitTool("done", `Edited ${rel}`);
+              send({
+                track: "execution",
+                type: "file_written",
+                file: rel,
+                bytes: Buffer.byteLength(updated, "utf8"),
+                attempt: turn + 1,
+              });
+              toolOutput = JSON.stringify({ ok: true, path: rel, bytes: Buffer.byteLength(updated, "utf8") });
+            }
+          } else if (toolName === "search_files") {
+            const q = String(args.query || "").trim().toLowerCase();
+            const rel = String(args.dir || "");
+            emitTool("running", `Searching "${q}"...`);
+            const root = safeResolve(params.projectDir, rel);
+            const hits: string[] = [];
+            const walk = async (dir: string) => {
+              if (hits.length >= 40 || !existsSync(dir)) return;
+              const entries = await fs.readdir(dir, { withFileTypes: true });
+              for (const e of entries) {
+                if (hits.length >= 40) break;
+                if (e.name.startsWith(".") || e.name === "node_modules" || e.name === "dist") continue;
+                const full = path.join(dir, e.name);
+                if (e.isDirectory()) {
+                  await walk(full);
+                } else {
+                  const txt = await fs.readFile(full, "utf8").catch(() => "");
+                  const lines = txt.split(/\r?\n/);
+                  for (let idx = 0; idx < lines.length; idx++) {
+                    if (lines[idx].toLowerCase().includes(q)) {
+                      const rp = path.relative(params.projectDir, full).replace(/\\/g, "/");
+                      hits.push(`${rp}:${idx + 1}: ${lines[idx].trim().slice(0, 140)}`);
+                      if (hits.length >= 40) break;
+                    }
+                  }
+                }
+              }
+            };
+            await walk(root);
+            emitTool("done", `Found ${hits.length} match(es) for "${q}"`);
+            toolOutput = hits.length > 0 ? hits.join("\n") : `No matches found for "${q}".`;
+          } else if (toolName === "run_command") {
+            const cmd = String(args.command || "").trim();
+            emitTool("running", `Running: ${cmd.slice(0, 60)}`);
+            if (!cmd) {
+              emitTool("error", "Empty command");
+              toolOutput = JSON.stringify({ ok: false, error: "Command cannot be empty" });
+            } else {
+              const studioBinDir = path.join(process.cwd(), ".bin");
+              const repoRootDir = path.dirname(this.compiler.stdDir);
+              const env = {
+                ...process.env,
+                PATH: `${studioBinDir}${path.delimiter}${repoRootDir}${path.delimiter}${process.env.PATH || ""}`,
+              };
+              try {
+                const { stdout, stderr } = await execFileAsync(
+                  "powershell.exe",
+                  ["-NoProfile", "-Command", cmd],
+                  { cwd: params.projectDir, env, timeout: 30000, maxBuffer: 512 * 1024 }
+                );
+                const out = `${stdout}${stderr ? `\nSTDERR:\n${stderr}` : ""}`.trim().slice(0, 8000);
+                emitTool("done", `Command finished: ${cmd.slice(0, 48)}`);
+                toolOutput = out || "(no output)";
+              } catch (err: unknown) {
+                const e = err as { stdout?: string; stderr?: string; message?: string; code?: number };
+                const out = `${e.stdout || ""}\n${e.stderr || ""}\n${e.message || ""}`.trim().slice(0, 8000);
+                emitTool("error", `Command exited with error`);
+                toolOutput = `EXIT_ERROR (${e.code ?? 1}):\n${out}`;
+              }
+            }
           } else if (toolName === "lookup_bazic_docs") {
             const q = String(args.query || "").trim().toLowerCase();
             emitTool("running", `Looking up Bazic stdlib "${q}"...`);
