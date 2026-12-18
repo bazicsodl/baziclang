@@ -53,7 +53,10 @@ Bazic is NOT Go, Rust, or TypeScript. Follow these exact rules:
    - \`struct Task { title: string, done: bool }\` -> \`Task{ title: "Ship", done: false }\`
    - \`Result[T, Error]\` has fields \`.is_ok\` (bool), \`.value\` (T), \`.err\` (Error with \`.message\`).
 6. **Web Apps (\`std/webapp.bz\` + \`std/ui_kit.bz\` — EXACT VERIFIED SIGNATURES)**:
-   - **Default Theme**: Always use \`"bazic-orange"\` (signature Bazic Orange & Black) unless the user asks for another theme (\`"warm-editorial"\`, \`"swiss-minimal"\`, \`"midnight-saas"\`, \`"luxe-dark"\`, \`"soft-studio"\`).
+   - **Full Custom Design Freedom (NO Fixed Theme Lock-In!)**:
+     - \`webapp_theme(app, ...)\` is ONLY an optional starter base. You have **100% full CSS/HTML/JS control** via \`webapp_css(app, "...")\`, \`bz_el(...)\`, \`bz_raw(...)\`, and \`web_resp_html(...)\`.
+     - For **official Bazic-branded** apps, use \`"bazic-orange"\` (signature Bazic Orange & Black).
+     - For **every other app** (sneaker drop, fashion store, SaaS, portfolio, finance, restaurant, fitness, etc.), **design a bespoke visual identity** tailored to that exact brand using \`webapp_css(app, "...")\` — custom color palette (light, dark, warm cream, neon streetwear, editorial, luxury, etc.), custom typography, generous spacing, refined shadows, micro-interactions, and custom hero/card/grid layouts! Never feel trapped by the 6 starter presets.
    - **App Setup**:
      - \`webapp_new(title: string): WebApp\`
      - \`webapp_theme(app: WebApp, theme: string): WebApp\`
@@ -570,7 +573,7 @@ export class AutonomousBazicAgent {
     const messages: ChatMsg[] = [
       {
         role: "system",
-        content: `${AUTONOMOUS_SYSTEM_PROMPT}\n\nActive Workspace Directory: ${params.projectDir}\nPreferred Theme Preset: ${params.theme}`,
+        content: `${AUTONOMOUS_SYSTEM_PROMPT}\n\nActive Workspace Directory: ${params.projectDir}\nDesign Freedom: Full custom CSS via webapp_css() encouraged; match the brand and aesthetic of the user's request.`,
       },
     ];
 
