@@ -322,6 +322,94 @@ function extractFallbackToolCalls(
   return calls;
 }
 
+interface ParsedAssistantMessage {
+  role?: string;
+  content?: string | null;
+  tool_calls?: Array<{
+    id: string;
+    type: "function";
+    function: { name: string; arguments: string };
+  }>;
+}
+
+async function readChatCompletionMessage(resp: Response): Promise<ParsedAssistantMessage | null> {
+  const ctype = (resp.headers.get("content-type") || "").toLowerCase();
+  if (!ctype.includes("text/event-stream") || !resp.body) {
+    const data = (await resp.json()) as {
+      choices?: Array<{ message?: ParsedAssistantMessage }>;
+    };
+    return data.choices?.[0]?.message ?? null;
+  }
+
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let content = "";
+  const toolMap = new Map<number, { id: string; type: "function"; function: { name: string; arguments: string } }>();
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let nl = buffer.indexOf("\n");
+    while (nl >= 0) {
+      const line = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      nl = buffer.indexOf("\n");
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === "[DONE]") continue;
+      try {
+        const chunk = JSON.parse(payload) as {
+          choices?: Array<{
+            delta?: {
+              content?: string | null;
+              tool_calls?: Array<{
+                index?: number;
+                id?: string;
+                function?: { name?: string; arguments?: string };
+              }>;
+            };
+          }>;
+        };
+        const delta = chunk.choices?.[0]?.delta;
+        if (!delta) continue;
+        if (typeof delta.content === "string") content += delta.content;
+        if (Array.isArray(delta.tool_calls)) {
+          for (const tc of delta.tool_calls) {
+            const idx = typeof tc.index === "number" ? tc.index : 0;
+            let entry = toolMap.get(idx);
+            if (!entry) {
+              entry = {
+                id: tc.id || `call_${crypto.randomUUID().slice(0, 8)}`,
+                type: "function",
+                function: { name: "", arguments: "" },
+              };
+              toolMap.set(idx, entry);
+            }
+            if (tc.id) entry.id = tc.id;
+            if (tc.function?.name) entry.function.name += tc.function.name;
+            if (tc.function?.arguments) entry.function.arguments += tc.function.arguments;
+          }
+        }
+      } catch {
+        // ignore partial/keepalive frames
+      }
+    }
+  }
+
+  const toolCalls = Array.from(toolMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([, v]) => v)
+    .filter((v) => v.function.name);
+
+  return {
+    role: "assistant",
+    content: content || null,
+    tool_calls: toolCalls.length > 0 ? toolCalls : undefined,
+  };
+}
+
 function safeResolve(workspaceDir: string, relPath = ""): string {
   const cleaned = relPath.replace(/^[/\\]+/, "");
   const resolved = path.resolve(workspaceDir, cleaned);
@@ -410,6 +498,7 @@ export class AutonomousBazicAgent {
         const bodyPayload: Record<string, unknown> = {
           model,
           temperature: 0.25,
+          stream: true,
           messages,
         };
         if (useTools) {
@@ -455,21 +544,7 @@ export class AutonomousBazicAgent {
         return { ok: false, reply: finalReply, files: writtenFiles, theme: params.theme, astNodes, steps, toolCalls, built };
       }
 
-      const data = (await resp.json()) as {
-        choices?: Array<{
-          message?: {
-            role?: string;
-            content?: string | null;
-            tool_calls?: Array<{
-              id: string;
-              type: "function";
-              function: { name: string; arguments: string };
-            }>;
-          };
-        }>;
-      };
-
-      const msg = data.choices?.[0]?.message;
+      const msg = await readChatCompletionMessage(resp);
       if (!msg) break;
 
       const activeToolCalls =
