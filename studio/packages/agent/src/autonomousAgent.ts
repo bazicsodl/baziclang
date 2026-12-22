@@ -65,6 +65,7 @@ Bazic is NOT Go, Rust, or TypeScript. Follow these exact rules:
        - \`webapp_listen(app: WebApp, addr: string): Result[bool, Error]\` — ALWAYS bind \`"127.0.0.1:" + port\` where \`port\` comes from \`os_getenv("BAZIC_PORT")\` (fallback \`"8080"\`).
      - \`WebCtx\` fields: \`ctx.path\`, \`ctx.method\`, \`ctx.query\`, \`ctx.params\`, \`ctx.form\`, \`ctx.body\`, \`ctx.headers\`, \`ctx.cookies\`, \`ctx.action\`.
      - *(Optional)* Bazic also includes \`std/ui_kit.bz\` (\`bz_*\`) and \`webapp_page\` / \`webapp_action\` / \`webapp_css\` if you want pure server-rendered VNode views — call \`lookup_bazic_docs("bz_")\` if you ever want those signatures, but NEVER let stock UI-kit cards make your designs look generic.
+   - **Batch independent tool calls in parallel** whenever possible (e.g., write \`public/index.html\`, \`public/styles.css\`, and \`main.bz\` in one turn instead of 3 separate turns) to build faster and stay well within API rate limits.
    - **NEVER stop half-way**: Execute every step in your plan, write complete real code (zero placeholders or "Lorem ipsum"), run \`bazic_check\` (fix every diagnostic until 0 errors), and call \`bazic_build_and_run\` so the live preview works before replying!
    - Use \`edit_file\` for targeted edits, \`search_files\` to find code, \`run_command\` for \`bazic test\` / \`axiom-pm\` / PowerShell commands (up to 120s), \`search_web\` / \`fetch_url\` to research live web docs or APIs, \`download_file\` to save real production images/fonts/assets into \`public/\`, and \`lookup_bazic_docs(query)\` whenever you need any Bazic stdlib signature (DB, HTTP, JSON, crypto, fs, GUI).`;
 
@@ -595,7 +596,7 @@ export class AutonomousBazicAgent {
 
       let resp: Response | null = null;
       let useTools = true;
-      for (let retry = 0; retry < 3; retry++) {
+      for (let retry = 0; retry < 5; retry++) {
         const bodyPayload: Record<string, unknown> = {
           model,
           temperature: 0.25,
@@ -606,11 +607,19 @@ export class AutonomousBazicAgent {
           bodyPayload.tools = AGENT_TOOLS;
           bodyPayload.tool_choice = "auto";
         }
-        resp = await fetch(`${baseUrl}/chat/completions`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify(bodyPayload),
-        });
+        try {
+          resp = await fetch(`${baseUrl}/chat/completions`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify(bodyPayload),
+          });
+        } catch (netErr) {
+          if (retry < 4) {
+            await new Promise((r) => setTimeout(r, 3000 * (retry + 1)));
+            continue;
+          }
+          throw netErr;
+        }
         if (resp.status === 400 && useTools) {
           const probe = await resp.clone().text().catch(() => "");
           if (/tool|function/i.test(probe)) {
@@ -619,9 +628,23 @@ export class AutonomousBazicAgent {
           }
         }
         if (resp.status !== 429) break;
-        const retryAfter = Number(resp.headers.get("retry-after") || "0");
-        const waitMs = Math.min(8000, Math.max(2500, (retryAfter || 3) * 1000));
-        await new Promise((r) => setTimeout(r, waitMs));
+        const retryHdr = Number(resp.headers.get("retry-after") || "0");
+        const errBody = await resp.clone().text().catch(() => "");
+        const secMatch = errBody.match(/retry in\s+([0-9.]+)s/i);
+        const parsedSec = secMatch ? Math.ceil(Number(secMatch[1])) : 0;
+        const waitSec = Math.min(35, Math.max(8, retryHdr || parsedSec || (retry + 1) * 10));
+        const waitId = `rate_wait_${turn}_${retry}`;
+        send({
+          track: "execution",
+          type: "tool_call",
+          toolCall: { id: waitId, tool: "rate_limit", label: `Rate limit — resuming in ${waitSec}s...`, status: "running" },
+        });
+        await new Promise((r) => setTimeout(r, waitSec * 1000));
+        send({
+          track: "execution",
+          type: "tool_call",
+          toolCall: { id: waitId, tool: "rate_limit", label: `Resumed after ${waitSec}s`, status: "done" },
+        });
       }
 
       if (!resp || !resp.ok) {
