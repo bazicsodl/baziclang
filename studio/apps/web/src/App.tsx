@@ -24,12 +24,6 @@ interface SpeechRecognitionLike {
   stop: () => void;
 }
 
-const QUICK_IDEAS = [
-  "Build a booking site for a design studio",
-  "Build a SaaS dashboard with team invites",
-  "Build a sneaker drop waitlist page",
-];
-
 export function App() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [activeId, setActiveId] = useState<string>("default");
@@ -600,18 +594,7 @@ export function App() {
                 {runs.length === 0 && (
                   <div className="empty-hero">
                     <h1>What do you want to build?</h1>
-                    <p>Chat naturally, hold the mic to talk, or describe an app in Bazic.</p>
-                    <div className="quick-chips">
-                      {QUICK_IDEAS.map((idea) => (
-                        <button
-                          key={idea}
-                          className="quick-chip"
-                          onClick={() => runPrompt(idea)}
-                        >
-                          {idea}
-                        </button>
-                      ))}
-                    </div>
+                    <p>Describe any app, site, API, or tool — Bazic Studio designs and builds it from scratch.</p>
                   </div>
                 )}
 

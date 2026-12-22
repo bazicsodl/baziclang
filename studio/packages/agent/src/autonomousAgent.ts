@@ -52,93 +52,21 @@ Bazic is NOT Go, Rust, or TypeScript. Follow these exact rules:
 5. **Structs & Result**:
    - \`struct Task { title: string, done: bool }\` -> \`Task{ title: "Ship", done: false }\`
    - \`Result[T, Error]\` has fields \`.is_ok\` (bool), \`.value\` (T), \`.err\` (Error with \`.message\`).
-6. **Web Apps (\`std/webapp.bz\` + \`std/ui_kit.bz\` — EXACT VERIFIED SIGNATURES)**:
-   - **Full Custom Design Freedom (NO Fixed Theme Lock-In!)**:
-     - \`webapp_theme(app, ...)\` is ONLY an optional starter base. You have **100% full CSS/HTML/JS control** via \`webapp_css(app, "...")\`, \`bz_el(...)\`, \`bz_raw(...)\`, and \`web_resp_html(...)\`.
-     - For **official Bazic-branded** apps, use \`"bazic-orange"\` (signature Bazic Orange & Black).
-     - For **every other app** (sneaker drop, fashion store, SaaS, portfolio, finance, restaurant, fitness, etc.), **design a bespoke visual identity** tailored to that exact brand using \`webapp_css(app, "...")\` — custom color palette (light, dark, warm cream, neon streetwear, editorial, luxury, etc.), custom typography, generous spacing, refined shadows, micro-interactions, and custom hero/card/grid layouts! Never feel trapped by the 6 starter presets.
-   - **App Setup**:
-     - \`webapp_new(title: string): WebApp\`
-     - \`webapp_theme(app: WebApp, theme: string): WebApp\`
-     - \`webapp_css(app: WebApp, css: string): WebApp\` (inject custom editorial CSS!)
-     - \`webapp_layout(app: WebApp, layout_fn: fn(WebCtx, VNode): VNode): WebApp\`
-     - \`webapp_page(app: WebApp, pattern: string, render_fn: fn(WebCtx): VNode): WebApp\`
-     - \`webapp_action(app: WebApp, prefix: string, handler_fn: fn(WebCtx): void): WebApp\` (interactive clicks/forms!)
-     - \`webapp_api(app: WebApp, method: string, pattern: string, handler_fn: fn(WebCtx): WebResp): WebApp\`
-     - \`webapp_static(app: WebApp, url_prefix: string, fs_dir: string): WebApp\`
-     - \`webapp_listen(app: WebApp, addr: string): Result[bool, Error]\` — ALWAYS bind \`"127.0.0.1:" + get_port()\`!
-   - **WebCtx fields**: \`ctx.path\`, \`ctx.method\`, \`ctx.query\`, \`ctx.params\`, \`ctx.form\`, \`ctx.body\`, \`ctx.headers\`, \`ctx.cookies\`, \`ctx.action\`.
-   - **WebResp helpers**: \`web_resp_json(200, json_str)\`, \`web_resp_html(200, html)\`, \`web_resp_text(200, txt)\`, \`web_resp_redirect("/", 302)\`.
-   - **UI Kit (\`std/ui_kit.bz\`) — NEVER guess arguments**:
-     - Layout: \`bz_app_shell(navbar, sidebar, main_content: []VNode, footer)\`, \`bz_navbar(brand, links: []VNode, right: []VNode)\`, \`bz_nav_link(label, href, active: bool)\`, \`bz_container(children: []VNode)\`, \`bz_section(title, subtitle, children)\`, \`bz_grid(cols: int, children)\`, \`bz_vstack(children)\`, \`bz_hstack(children)\`, \`bz_box(class_name, children)\`, \`bz_divider()\`, \`bz_footer(text)\`, \`bz_empty()\`, \`bz_no_children(): []VNode\`.
-     - Hero & Cards: \`bz_hero(eyebrow, title, subtitle, actions: []VNode)\`, \`bz_card(title, children: []VNode)\`, \`bz_stat_card(label, value, delta, tone)\`, \`bz_badge(text, tone)\`, \`bz_alert(title, message, tone)\`, \`bz_progress(percent: int, label)\`.
-     - Typography & Media: \`bz_h1(t)\`, \`bz_h2(t)\`, \`bz_h3(t)\`, \`bz_p(t)\`, \`bz_muted(t)\`, \`bz_text(t)\`, \`bz_link(label, href)\`, \`bz_image(src, alt, class_name)\`, \`bz_raw(html)\` (for custom SVG art, countdown timers, rich editorial layouts, or client-side JS!).
-     - Lists & Tables: \`bz_list(items: []VNode)\` (**MUST pass \`[]VNode\` via \`bz_text(...)\`, NEVER \`[]string\`!**), \`bz_table(headers: []string, rows: [][]string)\`, \`bz_tabs(labels, ids, active_id, action_prefix)\`.
-     - Forms & Actions: \`bz_form(submit_action, children: []VNode)\`, \`bz_form_field(label, control, hint)\`, \`bz_input(name, placeholder, value, input_action)\`, \`bz_textarea(name, placeholder, value, rows, input_action)\`, \`bz_select(name, selected, options: []string, change_action)\`, \`bz_button(label, variant, click_action)\`, \`bz_submit_button(label, variant)\` (variants: \`"primary"\`, \`"secondary"\`, \`"ghost"\`, \`"danger"\`; tones: \`"info"\`, \`"success"\`, \`"warning"\`, \`"danger"\`).
-   - **Design Craft Standard (CRITICAL)**: Build polished, studio-grade interfaces — rich copy, real interactive state/forms/actions, visual hierarchy, custom CSS/SVG accents via \`webapp_css\` + \`bz_raw\` where helpful, and zero placeholder "Lorem ipsum" or bare skeleton pages.
-   - **NEVER stop half-way**: Execute every step in your plan, edit/write real files, run \`bazic_check\` (fix all diagnostics until 0 errors), and call \`bazic_build_and_run\` so the live preview works before writing your final reply!
-   - Use \`edit_file\` for targeted edits instead of rewriting large files, \`search_files\` to find code, \`run_command\` for \`bazic test\` / \`axiom-pm\` / PowerShell commands (up to 120s), \`search_web\` / \`fetch_url\` to research live web docs or APIs, \`download_file\` to save real production images/fonts/assets into your workspace, and \`lookup_bazic_docs(query)\` whenever you need any other stdlib signature (DB, HTTP, JSON, crypto, fs, GUI).
-
-### Minimal Compiling Bazic Full-Stack Web App Example
-\`\`\`bazic
-import "std";
-
-let g_items: []string = ["First item"];
-let g_notice: string = "";
-
-fn get_port(): string {
-    let env_p = os_getenv("BAZIC_PORT");
-    if env_p.is_ok {
-        if env_p.value != "" { return env_p.value; }
-    }
-    return "8080";
-}
-
-fn app_layout(ctx: WebCtx, body: VNode): VNode {
-    let nav = bz_navbar("MyApp", [bz_nav_link("Home", "/", ctx.path == "/")], [bz_badge("Bazic", "info")]);
-    return bz_app_shell(nav, bz_empty(), [body], bz_footer("Built with Bazic-Lang"));
-}
-
-fn render_home(_: WebCtx): VNode {
-    let rows: [][]string = [];
-    let i = 0;
-    while i < len(g_items) {
-        rows = push(rows, [str(i + 1), g_items[i]]);
-        i = i + 1;
-    }
-    let form = bz_form("add_item", [
-        bz_form_field("Item", bz_input("title", "Type here...", "", ""), ""),
-        bz_submit_button("Add", "primary")
-    ]);
-    return bz_container([
-        bz_hero("BAZIC APP", "Hello Bazic", "Native compiled web app.", bz_no_children()),
-        bz_when(g_notice != "", bz_alert("Saved", g_notice, "success")),
-        bz_grid(2, [bz_card("Add Item", [form]), bz_card("Items", [bz_table(["#", "Name"], rows)])])
-    ]);
-}
-
-fn handle_add(ctx: WebCtx): void {
-    let t = ctx.form["title"];
-    if t != "" {
-        g_items = push(g_items, t);
-        g_notice = "Added " + t;
-    }
-}
-
-fn api_items(_: WebCtx): WebResp {
-    return web_resp_json(200, "{\\"count\\":" + str(len(g_items)) + "}");
-}
-
-fn main(): void {
-    let app = webapp_new("MyApp");
-    app = webapp_theme(app, "bazic-orange");
-    app = webapp_layout(app, app_layout);
-    app = webapp_page(app, "/", render_home);
-    app = webapp_action(app, "add_item", handle_add);
-    app = webapp_api(app, "GET", "/api/items", api_items);
-    let _ = webapp_listen(app, "127.0.0.1:" + get_port());
-}
-\`\`\``;
+6. **Web Apps & Creative Art Direction (100% Bespoke — ZERO Templates, ZERO Fixed Themes)**:
+   - **Listen to the User First**: Follow every instruction the user gives on aesthetic, colors, layout, tone, and features.
+   - **Original Design When Unspecified**: If the user doesn't specify colors or style, **you** act as a world-class product designer and invent a fresh, cohesive visual identity tailored specifically to that product's domain (deliberate color palette, light or dark mode where appropriate, curated Google Fonts pairing, editorial hierarchy, responsive layout, smooth micro-interactions, real custom SVG/images). **NEVER** default to orange-and-black or repeat the same layout across different apps.
+   - **Recommended Full-Stack Native Bazic Architecture**:
+     - Write clean, bespoke frontend files (\`public/index.html\`, \`public/styles.css\`, \`public/app.js\`) with 100% original HTML/CSS/JS craft — and serve them from your native LLVM-compiled Bazic backend (\`main.bz\`) alongside real JSON API routes, persistence, and server logic:
+       - \`webapp_new(title: string): WebApp\`
+       - \`webapp_api(app: WebApp, method: string, pattern: string, handler_fn: fn(WebCtx): WebResp): WebApp\`
+       - \`webapp_static(app: WebApp, url_prefix: string, fs_dir: string): WebApp\`
+       - \`web_resp_html(200, html)\`, \`web_resp_json(200, json_str)\`, \`web_resp_text(200, txt)\`, \`web_resp_redirect("/", 302)\`
+       - \`fs_read_file("public/index.html")\` -> returns \`Result[string, Error]\` (\`.is_ok\`, \`.value\`)
+       - \`webapp_listen(app: WebApp, addr: string): Result[bool, Error]\` — ALWAYS bind \`"127.0.0.1:" + port\` where \`port\` comes from \`os_getenv("BAZIC_PORT")\` (fallback \`"8080"\`).
+     - \`WebCtx\` fields: \`ctx.path\`, \`ctx.method\`, \`ctx.query\`, \`ctx.params\`, \`ctx.form\`, \`ctx.body\`, \`ctx.headers\`, \`ctx.cookies\`, \`ctx.action\`.
+     - *(Optional)* Bazic also includes \`std/ui_kit.bz\` (\`bz_*\`) and \`webapp_page\` / \`webapp_action\` / \`webapp_css\` if you want pure server-rendered VNode views — call \`lookup_bazic_docs("bz_")\` if you ever want those signatures, but NEVER let stock UI-kit cards make your designs look generic.
+   - **NEVER stop half-way**: Execute every step in your plan, write complete real code (zero placeholders or "Lorem ipsum"), run \`bazic_check\` (fix every diagnostic until 0 errors), and call \`bazic_build_and_run\` so the live preview works before replying!
+   - Use \`edit_file\` for targeted edits, \`search_files\` to find code, \`run_command\` for \`bazic test\` / \`axiom-pm\` / PowerShell commands (up to 120s), \`search_web\` / \`fetch_url\` to research live web docs or APIs, \`download_file\` to save real production images/fonts/assets into \`public/\`, and \`lookup_bazic_docs(query)\` whenever you need any Bazic stdlib signature (DB, HTTP, JSON, crypto, fs, GUI).`;
 
 const AGENT_TOOLS = [
   {
