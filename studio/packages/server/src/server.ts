@@ -636,10 +636,7 @@ export function createStudioServer(opts: StudioServerOptions): StudioServerInsta
           };
 
           let runOk = false;
-          const useAutonomous =
-            !body.seedSource &&
-            llm.mode === "live" &&
-            llm.activeProvider !== "gemini";
+          const useAutonomous = !body.seedSource && llm.mode === "live";
 
           if (useAutonomous) {
             const autoRes = await autonomousAgent.run({

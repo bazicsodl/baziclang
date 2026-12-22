@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  STUDIO_THEMES,
   type ChatTurnRecord,
   type ConversationSummary,
   type DualTrackEvent,
@@ -745,18 +744,7 @@ export function App() {
                 />
 
                 <div className="composer-bar">
-                  <select
-                    className="theme-select"
-                    value={theme}
-                    onChange={(e) => setTheme(e.target.value as ThemePreset)}
-                    title="App Theme"
-                  >
-                    {STUDIO_THEMES.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
+                  <span />
 
                   <div className="composer-btns">
                     {voiceSupported && (
