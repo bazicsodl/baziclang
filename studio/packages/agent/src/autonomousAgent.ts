@@ -592,7 +592,16 @@ export class AutonomousBazicAgent {
       : params.prompt;
     messages.push({ role: "user", content: userContent });
 
-    const { baseUrl, apiKey, model } = this.llm.getConnectionInfo();
+    const conn = this.llm.getConnectionInfo();
+    const { apiKey, model } = conn;
+    let baseUrl = conn.baseUrl.replace(/\/+$/, "");
+    // Google Gemini OpenAI-compatible endpoint requires /openai suffix
+    if (
+      (conn.provider === "gemini" || baseUrl.includes("generativelanguage.googleapis.com")) &&
+      !baseUrl.endsWith("/openai")
+    ) {
+      baseUrl = `${baseUrl}/openai`;
+    }
     let finalReply = "";
     let nudgedToVerify = false;
     const MAX_TURNS = 25;
