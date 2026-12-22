@@ -77,7 +77,7 @@ Bazic is NOT Go, Rust, or TypeScript. Follow these exact rules:
      - Forms & Actions: \`bz_form(submit_action, children: []VNode)\`, \`bz_form_field(label, control, hint)\`, \`bz_input(name, placeholder, value, input_action)\`, \`bz_textarea(name, placeholder, value, rows, input_action)\`, \`bz_select(name, selected, options: []string, change_action)\`, \`bz_button(label, variant, click_action)\`, \`bz_submit_button(label, variant)\` (variants: \`"primary"\`, \`"secondary"\`, \`"ghost"\`, \`"danger"\`; tones: \`"info"\`, \`"success"\`, \`"warning"\`, \`"danger"\`).
    - **Design Craft Standard (CRITICAL)**: Build polished, studio-grade interfaces — rich copy, real interactive state/forms/actions, visual hierarchy, custom CSS/SVG accents via \`webapp_css\` + \`bz_raw\` where helpful, and zero placeholder "Lorem ipsum" or bare skeleton pages.
    - **NEVER stop half-way**: Execute every step in your plan, edit/write real files, run \`bazic_check\` (fix all diagnostics until 0 errors), and call \`bazic_build_and_run\` so the live preview works before writing your final reply!
-   - Use \`edit_file\` for targeted edits instead of rewriting large files, \`search_files\` to find code, \`run_command\` for \`bazic test\` / \`axiom-pm\` / shell commands, and \`lookup_bazic_docs(query)\` whenever you need any other stdlib signature (DB, HTTP, JSON, crypto, fs, GUI).
+   - Use \`edit_file\` for targeted edits instead of rewriting large files, \`search_files\` to find code, \`run_command\` for \`bazic test\` / \`axiom-pm\` / PowerShell commands (up to 120s), \`search_web\` / \`fetch_url\` to research live web docs or APIs, \`download_file\` to save real production images/fonts/assets into your workspace, and \`lookup_bazic_docs(query)\` whenever you need any other stdlib signature (DB, HTTP, JSON, crypto, fs, GUI).
 
 ### Minimal Compiling Bazic Full-Stack Web App Example
 \`\`\`bazic
@@ -256,13 +256,56 @@ const AGENT_TOOLS = [
     type: "function",
     function: {
       name: "run_command",
-      description: "Run a shell command (PowerShell) inside the active workspace directory (e.g. `bazic test`, `axiom-pm`, `git status`).",
+      description: "Run a shell command (PowerShell) inside the active workspace directory (e.g. `bazic test`, `axiom-pm`, `git status`, installing tools). Timeout: 120s.",
       parameters: {
         type: "object",
         properties: {
           command: { type: "string", description: "Command line to execute inside the workspace" },
         },
         required: ["command"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "search_web",
+      description: "Search the live web for documentation, APIs, design inspiration, or troubleshooting answers. Returns top titles, URLs, and snippets.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "Search query string" },
+        },
+        required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "fetch_url",
+      description: "Fetch a webpage, API endpoint, or documentation URL and return its readable text or JSON content.",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "Full http:// or https:// URL to fetch" },
+        },
+        required: ["url"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "download_file",
+      description: "Download a binary or text file (image, SVG, font, icon, dataset, or asset) from an HTTP/HTTPS URL directly into the active workspace.",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "Full http:// or https:// URL of the file to download" },
+          path: { type: "string", description: "Relative destination path inside the workspace, e.g. 'assets/hero.jpg'" },
+        },
+        required: ["url", "path"],
       },
     },
   },
@@ -836,7 +879,7 @@ export class AutonomousBazicAgent {
                 const { stdout, stderr } = await execFileAsync(
                   "powershell.exe",
                   ["-NoProfile", "-Command", cmd],
-                  { cwd: params.projectDir, env, timeout: 30000, maxBuffer: 512 * 1024 }
+                  { cwd: params.projectDir, env, timeout: 120000, maxBuffer: 2 * 1024 * 1024 }
                 );
                 const out = `${stdout}${stderr ? `\nSTDERR:\n${stderr}` : ""}`.trim().slice(0, 8000);
                 emitTool("done", `Command finished: ${cmd.slice(0, 48)}`);
@@ -846,6 +889,103 @@ export class AutonomousBazicAgent {
                 const out = `${e.stdout || ""}\n${e.stderr || ""}\n${e.message || ""}`.trim().slice(0, 8000);
                 emitTool("error", `Command exited with error`);
                 toolOutput = `EXIT_ERROR (${e.code ?? 1}):\n${out}`;
+              }
+            }
+          } else if (toolName === "search_web") {
+            const q = String(args.query || "").trim();
+            emitTool("running", `Searching web: "${q.slice(0, 50)}"`);
+            if (!q) {
+              emitTool("error", "Empty search query");
+              toolOutput = JSON.stringify({ ok: false, error: "Query cannot be empty" });
+            } else {
+              const r = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`, {
+                headers: {
+                  "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+                  "Accept-Language": "en-US,en;q=0.9",
+                },
+                signal: AbortSignal.timeout(20000),
+              });
+              const html = await r.text();
+              const decode = (s: string) =>
+                s
+                  .replace(/<[^>]+>/g, "")
+                  .replace(/&amp;/g, "&")
+                  .replace(/&lt;/g, "<")
+                  .replace(/&gt;/g, ">")
+                  .replace(/&quot;/g, "\"")
+                  .replace(/&#39;/g, "'")
+                  .replace(/\s+/g, " ")
+                  .trim();
+              const results: Array<{ title: string; url: string; snippet: string }> = [];
+              const blockRe = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?(?:<a[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/a>|<div[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/div>)?/gi;
+              let m: RegExpExecArray | null;
+              while ((m = blockRe.exec(html)) !== null && results.length < 8) {
+                let href = m[1];
+                const uddg = href.match(/[?&]uddg=([^&]+)/);
+                if (uddg) href = decodeURIComponent(uddg[1]);
+                results.push({
+                  title: decode(m[2]),
+                  url: href,
+                  snippet: decode(m[3] || m[4] || ""),
+                });
+              }
+              emitTool("done", `Found ${results.length} web result(s)`);
+              toolOutput =
+                results.length > 0
+                  ? results.map((x, i) => `${i + 1}. ${x.title}\n   URL: ${x.url}\n   ${x.snippet}`).join("\n\n")
+                  : `No web results extracted (HTTP ${r.status}). Try fetch_url directly or refine query.`;
+            }
+          } else if (toolName === "fetch_url") {
+            const urlStr = String(args.url || "").trim();
+            emitTool("running", `Fetching ${urlStr.slice(0, 60)}`);
+            if (!/^https?:\/\//i.test(urlStr)) {
+              emitTool("error", "URL must start with http:// or https://");
+              toolOutput = JSON.stringify({ ok: false, error: "URL must start with http:// or https://" });
+            } else {
+              const r = await fetch(urlStr, {
+                headers: { "User-Agent": "BazicStudio/1.0" },
+                signal: AbortSignal.timeout(30000),
+              });
+              const ctype = r.headers.get("content-type") || "";
+              let text = await r.text();
+              if (ctype.toLowerCase().includes("html")) {
+                text = text
+                  .replace(/<script[\s\S]*?<\/script>/gi, " ")
+                  .replace(/<style[\s\S]*?<\/style>/gi, " ")
+                  .replace(/<[^>]+>/g, " ")
+                  .replace(/\s+/g, " ")
+                  .trim();
+              }
+              emitTool("done", `Fetched ${urlStr.slice(0, 48)} (${r.status})`);
+              toolOutput = `HTTP ${r.status} (${ctype})\n\n${text.slice(0, 12000)}`;
+            }
+          } else if (toolName === "download_file") {
+            const urlStr = String(args.url || "").trim();
+            const rel = String(args.path || "").trim();
+            emitTool("running", `Downloading ${rel || urlStr.slice(0, 40)}...`);
+            if (!/^https?:\/\//i.test(urlStr) || !rel) {
+              emitTool("error", "Valid http(s) url and relative path required");
+              toolOutput = JSON.stringify({ ok: false, error: "Provide a valid http(s) url and relative destination path." });
+            } else {
+              const target = safeResolve(params.projectDir, rel);
+              const r = await fetch(urlStr, {
+                headers: { "User-Agent": "BazicStudio/1.0" },
+                signal: AbortSignal.timeout(120000),
+              });
+              if (!r.ok) {
+                emitTool("error", `Download failed (HTTP ${r.status})`);
+                toolOutput = JSON.stringify({ ok: false, status: r.status, error: r.statusText });
+              } else {
+                const buf = Buffer.from(await r.arrayBuffer());
+                await fs.mkdir(path.dirname(target), { recursive: true });
+                await fs.writeFile(target, buf);
+                emitTool("done", `Downloaded ${rel} (${buf.length} bytes)`);
+                toolOutput = JSON.stringify({
+                  ok: true,
+                  path: rel.replace(/\\/g, "/"),
+                  bytes: buf.length,
+                  contentType: r.headers.get("content-type") || "application/octet-stream",
+                });
               }
             }
           } else if (toolName === "lookup_bazic_docs") {
