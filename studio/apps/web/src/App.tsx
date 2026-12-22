@@ -980,7 +980,7 @@ export function App() {
                   setCfgProvider(p);
                   if (p === "gemini") {
                     setCfgBaseUrl("https://generativelanguage.googleapis.com/v1beta");
-                    setCfgModel("gemini-2.5-flash");
+                    setCfgModel("gemini-3-flash-preview");
                   } else if (p === "openai") {
                     setCfgBaseUrl("https://api.openai.com/v1");
                     setCfgModel("gpt-4o-mini");

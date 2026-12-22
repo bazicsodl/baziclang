@@ -288,6 +288,7 @@ interface ChatMsg {
     id: string;
     type: "function";
     function: { name: string; arguments: string };
+    extra_content?: unknown;
   }>;
 }
 
@@ -408,6 +409,7 @@ interface ParsedAssistantMessage {
     id: string;
     type: "function";
     function: { name: string; arguments: string };
+    extra_content?: unknown;
   }>;
 }
 
@@ -424,7 +426,10 @@ async function readChatCompletionMessage(resp: Response): Promise<ParsedAssistan
   const decoder = new TextDecoder();
   let buffer = "";
   let content = "";
-  const toolMap = new Map<number, { id: string; type: "function"; function: { name: string; arguments: string } }>();
+  const toolMap = new Map<
+    number,
+    { id: string; type: "function"; function: { name: string; arguments: string }; extra_content?: unknown }
+  >();
 
   while (true) {
     const { done, value } = await reader.read();
@@ -447,6 +452,7 @@ async function readChatCompletionMessage(resp: Response): Promise<ParsedAssistan
                 index?: number;
                 id?: string;
                 function?: { name?: string; arguments?: string };
+                extra_content?: unknown;
               }>;
             };
           }>;
@@ -456,7 +462,12 @@ async function readChatCompletionMessage(resp: Response): Promise<ParsedAssistan
         if (typeof delta.content === "string") content += delta.content;
         if (Array.isArray(delta.tool_calls)) {
           for (const tc of delta.tool_calls) {
-            const idx = typeof tc.index === "number" ? tc.index : 0;
+            const idx =
+              typeof tc.index === "number"
+                ? tc.index
+                : tc.id
+                  ? toolMap.size
+                  : Math.max(0, toolMap.size - 1);
             let entry = toolMap.get(idx);
             if (!entry) {
               entry = {
@@ -469,6 +480,7 @@ async function readChatCompletionMessage(resp: Response): Promise<ParsedAssistan
             if (tc.id) entry.id = tc.id;
             if (tc.function?.name) entry.function.name += tc.function.name;
             if (tc.function?.arguments) entry.function.arguments += tc.function.arguments;
+            if (tc.extra_content !== undefined) entry.extra_content = tc.extra_content;
           }
         }
       } catch {
