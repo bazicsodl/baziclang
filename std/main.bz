@@ -95,3 +95,18 @@ import "./gui_layout.bz"
 
 
 import "./pg.bz"
+
+
+import "./mem.bz"
+
+
+import "./plugin.bz"
+
+
+import "./gfx.bz"
+
+
+import "./audio.bz"
+
+
+import "./hardware.bz"

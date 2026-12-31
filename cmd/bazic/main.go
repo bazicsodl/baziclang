@@ -10,6 +10,6 @@ func main() {
 	os.Exit(cli.Run(os.Args, cli.Options{
 		BinaryName:     "bazic",
 		DefaultBackend: "go",
-		Version:        "v1.0.0",
+		Version:        "v1.1.0",
 	}))
 }

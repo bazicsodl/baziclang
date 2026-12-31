@@ -1314,5 +1314,282 @@ func __std_tcp_write_gzip_http(id int64, headerPrefix string, plainBody string) 
 	}
 	return Result[int64, Error]{Is_ok: true, Value: int64(n), Err: Error{Message: ""}}
 }
+
+// ===== Systems Memory & Fixed-Width C-ABI Packing (std/mem) =====
+var __std_mem_mu sync.Mutex
+var __std_mem_next int64 = 0x100000
+var __std_mem_bufs = map[int64][]byte{}
+
+func __std_mem_alloc(size int64) int64 {
+	if size <= 0 {
+		return 0
+	}
+	__std_mem_mu.Lock()
+	defer __std_mem_mu.Unlock()
+	id := __std_mem_next
+	__std_mem_next += ((size + 15) &^ 15) + 16
+	__std_mem_bufs[id] = make([]byte, size)
+	return id
+}
+
+func __std_mem_realloc(ptr, newSize int64) int64 {
+	if ptr == 0 {
+		return __std_mem_alloc(newSize)
+	}
+	if newSize <= 0 {
+		__std_mem_free(ptr)
+		return 0
+	}
+	__std_mem_mu.Lock()
+	defer __std_mem_mu.Unlock()
+	old := __std_mem_bufs[ptr]
+	nb := make([]byte, newSize)
+	copy(nb, old)
+	__std_mem_bufs[ptr] = nb
+	return ptr
+}
+
+func __std_mem_free(ptr int64) {
+	__std_mem_mu.Lock()
+	delete(__std_mem_bufs, ptr)
+	__std_mem_mu.Unlock()
+}
+
+func __std_mem_copy(dst, src, size int64) {
+	if size <= 0 {
+		return
+	}
+	__std_mem_mu.Lock()
+	defer __std_mem_mu.Unlock()
+	d, ok1 := __std_mem_bufs[dst]
+	s, ok2 := __std_mem_bufs[src]
+	if ok1 && ok2 {
+		n := int(size)
+		if n > len(d) { n = len(d) }
+		if n > len(s) { n = len(s) }
+		copy(d[:n], s[:n])
+	}
+}
+
+func __std_mem_zero(ptr, size int64) {
+	if size <= 0 {
+		return
+	}
+	__std_mem_mu.Lock()
+	defer __std_mem_mu.Unlock()
+	if b, ok := __std_mem_bufs[ptr]; ok {
+		n := int(size)
+		if n > len(b) { n = len(b) }
+		for i := 0; i < n; i++ { b[i] = 0 }
+	}
+}
+
+func __std_mem_read_u8(ptr, off int64) int64 {
+	__std_mem_mu.Lock(); defer __std_mem_mu.Unlock()
+	b := __std_mem_bufs[ptr]
+	if off < 0 || int(off) >= len(b) { return 0 }
+	return int64(b[off])
+}
+
+func __std_mem_write_u8(ptr, off, val int64) {
+	__std_mem_mu.Lock(); defer __std_mem_mu.Unlock()
+	b := __std_mem_bufs[ptr]
+	if off >= 0 && int(off) < len(b) { b[off] = byte(val) }
+}
+
+func __std_mem_read_u16(ptr, off int64) int64 {
+	__std_mem_mu.Lock(); defer __std_mem_mu.Unlock()
+	b := __std_mem_bufs[ptr]
+	if off < 0 || int(off)+2 > len(b) { return 0 }
+	return int64(uint16(b[off]) | uint16(b[off+1])<<8)
+}
+
+func __std_mem_write_u16(ptr, off, val int64) {
+	__std_mem_mu.Lock(); defer __std_mem_mu.Unlock()
+	b := __std_mem_bufs[ptr]
+	if off >= 0 && int(off)+2 <= len(b) {
+		b[off] = byte(val); b[off+1] = byte(val >> 8)
+	}
+}
+
+func __std_mem_read_u32(ptr, off int64) int64 {
+	__std_mem_mu.Lock(); defer __std_mem_mu.Unlock()
+	b := __std_mem_bufs[ptr]
+	if off < 0 || int(off)+4 > len(b) { return 0 }
+	return int64(uint32(b[off]) | uint32(b[off+1])<<8 | uint32(b[off+2])<<16 | uint32(b[off+3])<<24)
+}
+
+func __std_mem_write_u32(ptr, off, val int64) {
+	__std_mem_mu.Lock(); defer __std_mem_mu.Unlock()
+	b := __std_mem_bufs[ptr]
+	if off >= 0 && int(off)+4 <= len(b) {
+		u := uint32(val)
+		b[off] = byte(u); b[off+1] = byte(u >> 8); b[off+2] = byte(u >> 16); b[off+3] = byte(u >> 24)
+	}
+}
+
+func __std_mem_read_i32(ptr, off int64) int64 {
+	return int64(int32(__std_mem_read_u32(ptr, off)))
+}
+
+func __std_mem_write_i32(ptr, off, val int64) {
+	__std_mem_write_u32(ptr, off, val)
+}
+
+func __std_mem_read_i64(ptr, off int64) int64 {
+	__std_mem_mu.Lock(); defer __std_mem_mu.Unlock()
+	b := __std_mem_bufs[ptr]
+	if off < 0 || int(off)+8 > len(b) { return 0 }
+	var u uint64
+	for i := 0; i < 8; i++ { u |= uint64(b[int(off)+i]) << (8 * i) }
+	return int64(u)
+}
+
+func __std_mem_write_i64(ptr, off, val int64) {
+	__std_mem_mu.Lock(); defer __std_mem_mu.Unlock()
+	b := __std_mem_bufs[ptr]
+	if off >= 0 && int(off)+8 <= len(b) {
+		u := uint64(val)
+		for i := 0; i < 8; i++ { b[int(off)+i] = byte(u >> (8 * i)) }
+	}
+}
+
+func __std_mem_read_f32(ptr, off int64) float64 {
+	return float64(math.Float32frombits(uint32(__std_mem_read_u32(ptr, off))))
+}
+
+func __std_mem_write_f32(ptr, off int64, val float64) {
+	__std_mem_write_u32(ptr, off, int64(math.Float32bits(float32(val))))
+}
+
+func __std_mem_read_f64(ptr, off int64) float64 {
+	return math.Float64frombits(uint64(__std_mem_read_i64(ptr, off)))
+}
+
+func __std_mem_write_f64(ptr, off int64, val float64) {
+	__std_mem_write_i64(ptr, off, int64(math.Float64bits(val)))
+}
+
+func __std_mem_read_volatile_u32(addr int64) int64 {
+	return __std_mem_read_u32(addr, 0)
+}
+
+func __std_mem_write_volatile_u32(addr, val int64) {
+	__std_mem_write_u32(addr, 0, val)
+}
+
+func __std_mem_cstr_from_string(s string) int64 {
+	p := __std_mem_alloc(int64(len(s)) + 1)
+	__std_mem_mu.Lock()
+	if b, ok := __std_mem_bufs[p]; ok {
+		copy(b, s)
+		b[len(s)] = 0
+	}
+	__std_mem_mu.Unlock()
+	return p
+}
+
+func __std_mem_string_from_cstr(ptr int64) string {
+	__std_mem_mu.Lock(); defer __std_mem_mu.Unlock()
+	b := __std_mem_bufs[ptr]
+	if b == nil { return "" }
+	n := 0
+	for n < len(b) && b[n] != 0 { n++ }
+	return string(b[:n])
+}
+
+// ===== Dynamic Plugin Loader (Go backend stub; full native dlopen/LoadLibrary in LLVM backend) =====
+func __std_plugin_open(path string) int64 { _ = path; return 0 }
+func __std_plugin_sym(handle int64, sym string) int64 { _, _ = handle, sym; return 0 }
+func __std_plugin_close(handle int64) bool { _ = handle; return false }
+func __std_plugin_call_i64_0(fnPtr int64) int64 { _ = fnPtr; return 0 }
+func __std_plugin_call_i64_1(fnPtr, a int64) int64 { _, _ = fnPtr, a; return 0 }
+func __std_plugin_call_i64_2(fnPtr, a, b int64) int64 { _, _, _ = fnPtr, a, b; return 0 }
+func __std_plugin_call_i64_3(fnPtr, a, b, c int64) int64 { _, _, _, _ = fnPtr, a, b, c; return 0 }
+func __std_plugin_call_f64_1(fnPtr int64, a float64) float64 { _, _ = fnPtr, a; return 0 }
+func __std_plugin_call_str_1(fnPtr int64, s string) int64 { _, _ = fnPtr, s; return 0 }
+func __std_plugin_last_error() string { return "dynamic plugins require --backend llvm" }
+
+// ===== GPU Graphics, Audio & Hardware (Go backend headless/parity implementations) =====
+var __std_gfx_w, __std_gfx_h int64 = 800, 600
+var __std_gfx_closed bool
+var __std_gfx_frames int64
+
+func __std_gfx_init(title string, w, h, fps int64) int64 { _ = title; _ = fps; __std_gfx_w = w; __std_gfx_h = h; __std_gfx_closed = false; __std_gfx_frames = 0; return 1 }
+func __std_gfx_should_close() bool { return __std_gfx_closed }
+func __std_gfx_poll() bool { return !__std_gfx_closed }
+func __std_gfx_begin_frame() {}
+func __std_gfx_end_frame() { __std_gfx_frames++ }
+func __std_gfx_close() { __std_gfx_closed = true }
+func __std_gfx_delta_time() float64 { return 1.0 / 60.0 }
+func __std_gfx_fps() int64 { return 60 }
+func __std_gfx_time() float64 { return float64(__std_gfx_frames) / 60.0 }
+func __std_gfx_width() int64 { return __std_gfx_w }
+func __std_gfx_height() int64 { return __std_gfx_h }
+func __std_gfx_clear(r, g, b int64) { _, _, _ = r, g, b }
+func __std_gfx_rect(x, y, w, h float64, r, g, b, a int64) { _, _, _, _, _, _, _, _ = x, y, w, h, r, g, b, a }
+func __std_gfx_rect_outline(x, y, w, h, th float64, r, g, b, a int64) { _, _, _, _, _, _, _, _, _ = x, y, w, h, th, r, g, b, a }
+func __std_gfx_circle(cx, cy, rad float64, r, g, b, a int64) { _, _, _, _, _, _, _ = cx, cy, rad, r, g, b, a }
+func __std_gfx_line(x1, y1, x2, y2, th float64, r, g, b, a int64) { _, _, _, _, _, _, _, _, _ = x1, y1, x2, y2, th, r, g, b, a }
+func __std_gfx_triangle(x1, y1, x2, y2, x3, y3 float64, r, g, b, a int64) { _, _, _, _, _, _, _, _, _, _ = x1, y1, x2, y2, x3, y3, r, g, b, a }
+func __std_gfx_text(x, y float64, text string, scale float64, r, g, b int64) { _, _, _, _, _, _, _ = x, y, text, scale, r, g, b }
+func __std_gfx_texture_create(w, h, ptr int64) int64 { _, _, _ = w, h, ptr; return 1 }
+func __std_gfx_texture_draw(tex int64, x, y, w, h float64) { _, _, _, _, _ = tex, x, y, w, h }
+func __std_gfx_begin_3d(fov, cx, cy, cz, tx, ty, tz float64) { _, _, _, _, _, _, _ = fov, cx, cy, cz, tx, ty, tz }
+func __std_gfx_end_3d() {}
+func __std_gfx_cube_3d(x, y, z, sx, sy, sz, ry float64, r, g, b int64) { _, _, _, _, _, _, _, _, _, _ = x, y, z, sx, sy, sz, ry, r, g, b }
+func __std_gfx_grid_3d(slices int64, spacing float64) { _, _ = slices, spacing }
+func __std_gfx_key_down(k int64) bool { _ = k; return false }
+func __std_gfx_key_pressed(k int64) bool { _ = k; return false }
+func __std_gfx_mouse_x() float64 { return 0 }
+func __std_gfx_mouse_y() float64 { return 0 }
+func __std_gfx_mouse_down(b int64) bool { _ = b; return false }
+func __std_gfx_gamepad_connected(i int64) bool { _ = i; return false }
+func __std_gfx_gamepad_axis(i, a int64) float64 { _, _ = i, a; return 0 }
+func __std_gfx_gamepad_button(i, m int64) bool { _, _ = i, m; return false }
+
+func __std_audio_init(sr int64) bool { _ = sr; return true }
+func __std_audio_close() {}
+func __std_audio_play_tone(freq float64, dur int64, vol float64, wave int64) bool { _, _, _, _ = freq, dur, vol, wave; return true }
+func __std_audio_play_wav(path string, vol float64) bool { _, _ = path, vol; return true }
+func __std_audio_play_pcm(ptr, n, sr int64) bool { _, _, _ = ptr, n, sr; return true }
+
+func __std_serial_open(port string, baud int64) int64 { _, _ = port, baud; return -1 }
+func __std_serial_write(h int64, data string) int64 { _, _ = h, data; return -1 }
+func __std_serial_read(h, maxBytes int64) string { _, _ = h, maxBytes; return "" }
+func __std_serial_close(h int64) bool { _ = h; return false }
+
+func __std_hw_bit_set(reg, bit int64) int64 {
+	if bit < 0 || bit >= 64 { return reg }
+	return reg | (int64(1) << uint(bit))
+}
+func __std_hw_bit_clear(reg, bit int64) int64 {
+	if bit < 0 || bit >= 64 { return reg }
+	return reg &^ (int64(1) << uint(bit))
+}
+func __std_hw_bit_get(reg, bit int64) bool {
+	if bit < 0 || bit >= 64 { return false }
+	return (reg & (int64(1) << uint(bit))) != 0
+}
+func __std_hw_crc16(data string) int64 {
+	var crc uint16 = 0xFFFF
+	for i := 0; i < len(data); i++ {
+		crc ^= uint16(data[i]) << 8
+		for j := 0; j < 8; j++ {
+			if (crc & 0x8000) != 0 { crc = (crc << 1) ^ 0x1021 } else { crc <<= 1 }
+		}
+	}
+	return int64(crc)
+}
+func __std_hw_crc32(data string) int64 {
+	var crc uint32 = 0xFFFFFFFF
+	for i := 0; i < len(data); i++ {
+		crc ^= uint32(data[i])
+		for j := 0; j < 8; j++ {
+			if (crc & 1) != 0 { crc = (crc >> 1) ^ 0xEDB88320 } else { crc >>= 1 }
+		}
+	}
+	return int64(^crc)
+}
 `
 }

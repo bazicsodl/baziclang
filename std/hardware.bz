@@ -1,0 +1,39 @@
+// Bazic-Lang v1.1 Hardware, Serial/UART, Robotics & Register Utilities
+
+// Native OS Serial / UART Port I/O (Windows COMx / Linux /dev/ttyUSBx)
+fn serial_open(port: string, baud: int): int {
+    return __std_serial_open(port, baud);
+}
+
+fn serial_write(handle: int, data: string): int {
+    return __std_serial_write(handle, data);
+}
+
+fn serial_read(handle: int, max_bytes: int): string {
+    return __std_serial_read(handle, max_bytes);
+}
+
+fn serial_close(handle: int): bool {
+    return __std_serial_close(handle);
+}
+
+// Bitwise Register Helpers (for embedded/MMIO/protocol bit-banging)
+fn hw_bit_set(reg: int, bit: int): int {
+    return __std_hw_bit_set(reg, bit);
+}
+
+fn hw_bit_clear(reg: int, bit: int): int {
+    return __std_hw_bit_clear(reg, bit);
+}
+
+fn hw_bit_get(reg: int, bit: int): bool {
+    return __std_hw_bit_get(reg, bit);
+}
+
+fn hw_crc16(data: string): int {
+    return __std_hw_crc16(data);
+}
+
+fn hw_crc32(data: string): int {
+    return __std_hw_crc32(data);
+}

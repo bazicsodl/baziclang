@@ -72,7 +72,7 @@ func Run(args []string, opts Options) int {
 	defaultBackend := resolveDefaultBackend(opts.DefaultBackend)
 	version := strings.TrimSpace(opts.Version)
 	if version == "" {
-		version = "v1.0.0"
+		version = "v1.1.0"
 	}
 	if len(args) < 2 {
 		usage(name)
@@ -164,25 +164,27 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 		"-g":               false,
 		"--debug":          false,
 		"--check-overflow": false,
+		"--no-std":         false,
 		"--json":           false,
 	})
 	fs := flag.NewFlagSet("build", flag.ExitOnError)
 	out := fs.String("o", "", "output binary path")
-	target := fs.String("target", "native", "build target: native|wasm|wasm32")
+	target := fs.String("target", "native", "build target: native|wasm|wasm32|<llvm-triple>")
 	backend := fs.String("backend", defaultBackend, "backend: go|llvm")
-	emit := fs.String("emit", "exe", "output artifact: exe|staticlib|sharedlib")
+	emit := fs.String("emit", "exe", "output artifact: exe|staticlib|sharedlib|obj")
 	keepGo := fs.Bool("keep-go", false, "also write generated Go source")
 	debugShort := fs.Bool("g", false, "emit debug information (DWARF for LLVM)")
 	debugLong := fs.Bool("debug", false, "emit debug information (DWARF for LLVM)")
 	checkOverflow := fs.Bool("check-overflow", false, "trap on signed 64-bit integer overflow (LLVM)")
+	noStd := fs.Bool("no-std", false, "bare-metal mode: emit standalone object file without OS/ARC runtime")
 	asJSON := fs.Bool("json", false, "emit structured JSON diagnostics")
 	_ = fs.Parse(args)
 	debugInfo := *debugShort || *debugLong
 	input, err := defaultInputIfMissing(fs.NArg(), fs.Arg(0))
 	if err != nil {
-		return die(fmt.Sprintf("usage: %s build [--backend go|llvm] [--target native|wasm|wasm32] [--emit exe|staticlib|sharedlib] [-o output] [-g|--debug] [--check-overflow] [--keep-go] <file.bz|dir>", binaryName))
+		return die(fmt.Sprintf("usage: %s build [--backend go|llvm] [--target native|wasm|wasm32|<triple>] [--emit exe|staticlib|sharedlib|obj] [--no-std] [-o output] [-g|--debug] [--check-overflow] [--keep-go] <file.bz|dir>", binaryName))
 	}
-	if (strings.EqualFold(*emit, "staticlib") || strings.EqualFold(*emit, "sharedlib") || strings.EqualFold(*target, "wasm32")) && !backendProvided {
+	if (strings.EqualFold(*emit, "staticlib") || strings.EqualFold(*emit, "sharedlib") || strings.EqualFold(*emit, "obj") || *noStd || strings.EqualFold(*target, "wasm32")) && !backendProvided {
 		*backend = "llvm"
 	}
 	if *target == "wasm" && !backendProvided {
@@ -194,7 +196,9 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 	output := *out
 	if output == "" {
 		base := strings.TrimSuffix(filepath.Base(input), filepath.Ext(input))
-		if strings.EqualFold(*emit, "staticlib") {
+		if strings.EqualFold(*emit, "obj") || *noStd {
+			output = filepath.Join(filepath.Dir(input), base+".o")
+		} else if strings.EqualFold(*emit, "staticlib") {
 			output = filepath.Join(filepath.Dir(input), "lib"+base+".a")
 		} else if strings.EqualFold(*emit, "sharedlib") {
 			ext := ".so"
@@ -219,7 +223,7 @@ func buildCmd(binaryName string, defaultBackend string, args []string) int {
 		}
 	}
 	t0 := time.Now()
-	if err := compiler.Build(compiler.BuildOptions{Input: input, Out: output, Target: *target, KeepGoSrc: *keepGo, Backend: *backend, Debug: debugInfo, CheckOverflow: *checkOverflow, Emit: *emit}); err != nil {
+	if err := compiler.Build(compiler.BuildOptions{Input: input, Out: output, Target: *target, KeepGoSrc: *keepGo, Backend: *backend, Debug: debugInfo, CheckOverflow: *checkOverflow, Emit: *emit, NoStd: *noStd}); err != nil {
 		if *asJSON {
 			writeJSONStdout(CheckBuildJSONResult{
 				OK:          false,

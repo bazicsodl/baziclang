@@ -35,9 +35,16 @@
 #include <bcrypt.h>
 #include <direct.h>
 #include <io.h>
+#if !defined(BAZIC_RT_CORE_ONLY) && defined(BAZIC_GFX_AUDIO)
+#include <GL/gl.h>
+#include <mmsystem.h>
+#include <xinput.h>
+#endif
 #else
 #include <dirent.h>
 #include <fcntl.h>
+#include <dlfcn.h>
+#include <termios.h>
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <netdb.h>
@@ -10233,3 +10240,1086 @@ void __std_pg_close(int64_t id) {
 	}
 }
 #endif /* !BAZIC_RT_CORE_ONLY (PostgreSQL) */
+
+/* ============================================================================
+ * Bazic-Lang v1.1 Systems Memory, C-ABI Packing & Volatile MMIO (std/mem.bz)
+ * ============================================================================ */
+int64_t __std_mem_alloc(int64_t size) {
+	if (size <= 0) return 0;
+	void *p = calloc(1, (size_t)size);
+	return (int64_t)(uintptr_t)p;
+}
+
+int64_t __std_mem_realloc(int64_t ptr, int64_t new_size) {
+	if (new_size <= 0) {
+		if (ptr != 0) free((void *)(uintptr_t)ptr);
+		return 0;
+	}
+	void *p = realloc((void *)(uintptr_t)ptr, (size_t)new_size);
+	return (int64_t)(uintptr_t)p;
+}
+
+void __std_mem_free(int64_t ptr) {
+	if (ptr != 0) free((void *)(uintptr_t)ptr);
+}
+
+void __std_mem_copy(int64_t dst, int64_t src, int64_t size) {
+	if (dst == 0 || src == 0 || size <= 0) return;
+	memmove((void *)(uintptr_t)dst, (const void *)(uintptr_t)src, (size_t)size);
+}
+
+void __std_mem_zero(int64_t ptr, int64_t size) {
+	if (ptr == 0 || size <= 0) return;
+	memset((void *)(uintptr_t)ptr, 0, (size_t)size);
+}
+
+int64_t __std_mem_read_u8(int64_t ptr, int64_t offset) {
+	if (ptr == 0) return 0;
+	uint8_t v = 0;
+	memcpy(&v, (const uint8_t *)(uintptr_t)ptr + offset, 1);
+	return (int64_t)v;
+}
+
+void __std_mem_write_u8(int64_t ptr, int64_t offset, int64_t val) {
+	if (ptr == 0) return;
+	uint8_t v = (uint8_t)(val & 0xFF);
+	memcpy((uint8_t *)(uintptr_t)ptr + offset, &v, 1);
+}
+
+int64_t __std_mem_read_u16(int64_t ptr, int64_t offset) {
+	if (ptr == 0) return 0;
+	uint16_t v = 0;
+	memcpy(&v, (const uint8_t *)(uintptr_t)ptr + offset, 2);
+	return (int64_t)v;
+}
+
+void __std_mem_write_u16(int64_t ptr, int64_t offset, int64_t val) {
+	if (ptr == 0) return;
+	uint16_t v = (uint16_t)(val & 0xFFFF);
+	memcpy((uint8_t *)(uintptr_t)ptr + offset, &v, 2);
+}
+
+int64_t __std_mem_read_u32(int64_t ptr, int64_t offset) {
+	if (ptr == 0) return 0;
+	uint32_t v = 0;
+	memcpy(&v, (const uint8_t *)(uintptr_t)ptr + offset, 4);
+	return (int64_t)v;
+}
+
+void __std_mem_write_u32(int64_t ptr, int64_t offset, int64_t val) {
+	if (ptr == 0) return;
+	uint32_t v = (uint32_t)val;
+	memcpy((uint8_t *)(uintptr_t)ptr + offset, &v, 4);
+}
+
+int64_t __std_mem_read_i32(int64_t ptr, int64_t offset) {
+	if (ptr == 0) return 0;
+	int32_t v = 0;
+	memcpy(&v, (const uint8_t *)(uintptr_t)ptr + offset, 4);
+	return (int64_t)v;
+}
+
+void __std_mem_write_i32(int64_t ptr, int64_t offset, int64_t val) {
+	if (ptr == 0) return;
+	int32_t v = (int32_t)val;
+	memcpy((uint8_t *)(uintptr_t)ptr + offset, &v, 4);
+}
+
+int64_t __std_mem_read_i64(int64_t ptr, int64_t offset) {
+	if (ptr == 0) return 0;
+	int64_t v = 0;
+	memcpy(&v, (const uint8_t *)(uintptr_t)ptr + offset, 8);
+	return v;
+}
+
+void __std_mem_write_i64(int64_t ptr, int64_t offset, int64_t val) {
+	if (ptr == 0) return;
+	memcpy((uint8_t *)(uintptr_t)ptr + offset, &val, 8);
+}
+
+double __std_mem_read_f32(int64_t ptr, int64_t offset) {
+	if (ptr == 0) return 0.0;
+	float v = 0.0f;
+	memcpy(&v, (const uint8_t *)(uintptr_t)ptr + offset, 4);
+	return (double)v;
+}
+
+void __std_mem_write_f32(int64_t ptr, int64_t offset, double val) {
+	if (ptr == 0) return;
+	float v = (float)val;
+	memcpy((uint8_t *)(uintptr_t)ptr + offset, &v, 4);
+}
+
+double __std_mem_read_f64(int64_t ptr, int64_t offset) {
+	if (ptr == 0) return 0.0;
+	double v = 0.0;
+	memcpy(&v, (const uint8_t *)(uintptr_t)ptr + offset, 8);
+	return v;
+}
+
+void __std_mem_write_f64(int64_t ptr, int64_t offset, double val) {
+	if (ptr == 0) return;
+	memcpy((uint8_t *)(uintptr_t)ptr + offset, &val, 8);
+}
+
+int64_t __std_mem_read_volatile_u32(int64_t addr) {
+	if (addr == 0) return 0;
+	volatile uint32_t *p = (volatile uint32_t *)(uintptr_t)addr;
+	return (int64_t)(*p);
+}
+
+void __std_mem_write_volatile_u32(int64_t addr, int64_t val) {
+	if (addr == 0) return;
+	volatile uint32_t *p = (volatile uint32_t *)(uintptr_t)addr;
+	*p = (uint32_t)val;
+}
+
+int64_t __std_mem_cstr_from_string(char *s) {
+	if (!s) return 0;
+	size_t n = strlen(s);
+	char *buf = (char *)malloc(n + 1);
+	if (!buf) return 0;
+	memcpy(buf, s, n + 1);
+	return (int64_t)(uintptr_t)buf;
+}
+
+char *__std_mem_string_from_cstr(int64_t ptr) {
+	if (ptr == 0) return bazic_strdup("");
+	return bazic_strdup((const char *)(uintptr_t)ptr);
+}
+
+/* ============================================================================
+ * Bazic-Lang v1.1 Dynamic Plugin & Shared Library Loader (std/plugin.bz)
+ * ============================================================================ */
+#ifndef BAZIC_RT_CORE_ONLY
+static char g_bazic_plugin_err[512] = "";
+
+static void bazic_set_plugin_err(const char *msg) {
+	if (!msg) { g_bazic_plugin_err[0] = '\0'; return; }
+	strncpy(g_bazic_plugin_err, msg, sizeof(g_bazic_plugin_err) - 1);
+	g_bazic_plugin_err[sizeof(g_bazic_plugin_err) - 1] = '\0';
+}
+
+int64_t __std_plugin_open(char *path) {
+	if (!path || path[0] == '\0') {
+		bazic_set_plugin_err("plugin_open: empty path");
+		return 0;
+	}
+#ifdef _WIN32
+	HMODULE h = LoadLibraryA(path);
+	if (!h) {
+		DWORD e = GetLastError();
+		snprintf(g_bazic_plugin_err, sizeof(g_bazic_plugin_err), "LoadLibraryA failed (err=%lu)", (unsigned long)e);
+		return 0;
+	}
+	bazic_set_plugin_err("");
+	return (int64_t)(uintptr_t)h;
+#else
+	void *h = dlopen(path, RTLD_NOW);
+	if (!h) {
+		bazic_set_plugin_err(dlerror());
+		return 0;
+	}
+	bazic_set_plugin_err("");
+	return (int64_t)(uintptr_t)h;
+#endif
+}
+
+int64_t __std_plugin_sym(int64_t handle, char *symbol) {
+	if (handle == 0 || !symbol || symbol[0] == '\0') {
+		bazic_set_plugin_err("plugin_sym: invalid handle or symbol");
+		return 0;
+	}
+#ifdef _WIN32
+	FARPROC p = GetProcAddress((HMODULE)(uintptr_t)handle, symbol);
+	if (!p) {
+		DWORD e = GetLastError();
+		snprintf(g_bazic_plugin_err, sizeof(g_bazic_plugin_err), "GetProcAddress('%s') failed (err=%lu)", symbol, (unsigned long)e);
+		return 0;
+	}
+	bazic_set_plugin_err("");
+	return (int64_t)(uintptr_t)p;
+#else
+	void *p = dlsym((void *)(uintptr_t)handle, symbol);
+	if (!p) {
+		bazic_set_plugin_err(dlerror());
+		return 0;
+	}
+	bazic_set_plugin_err("");
+	return (int64_t)(uintptr_t)p;
+#endif
+}
+
+bool __std_plugin_close(int64_t handle) {
+	if (handle == 0) return false;
+#ifdef _WIN32
+	return FreeLibrary((HMODULE)(uintptr_t)handle) != 0;
+#else
+	return dlclose((void *)(uintptr_t)handle) == 0;
+#endif
+}
+
+int64_t __std_plugin_call_i64_0(int64_t fn_ptr) {
+	if (fn_ptr == 0) return 0;
+	typedef int64_t (*fn0_t)(void);
+	return ((fn0_t)(uintptr_t)fn_ptr)();
+}
+
+int64_t __std_plugin_call_i64_1(int64_t fn_ptr, int64_t a) {
+	if (fn_ptr == 0) return 0;
+	typedef int64_t (*fn1_t)(int64_t);
+	return ((fn1_t)(uintptr_t)fn_ptr)(a);
+}
+
+int64_t __std_plugin_call_i64_2(int64_t fn_ptr, int64_t a, int64_t b) {
+	if (fn_ptr == 0) return 0;
+	typedef int64_t (*fn2_t)(int64_t, int64_t);
+	return ((fn2_t)(uintptr_t)fn_ptr)(a, b);
+}
+
+int64_t __std_plugin_call_i64_3(int64_t fn_ptr, int64_t a, int64_t b, int64_t c) {
+	if (fn_ptr == 0) return 0;
+	typedef int64_t (*fn3_t)(int64_t, int64_t, int64_t);
+	return ((fn3_t)(uintptr_t)fn_ptr)(a, b, c);
+}
+
+double __std_plugin_call_f64_1(int64_t fn_ptr, double a) {
+	if (fn_ptr == 0) return 0.0;
+	typedef double (*fnf1_t)(double);
+	return ((fnf1_t)(uintptr_t)fn_ptr)(a);
+}
+
+int64_t __std_plugin_call_str_1(int64_t fn_ptr, char *s) {
+	if (fn_ptr == 0) return 0;
+	typedef int64_t (*fns1_t)(const char *);
+	return ((fns1_t)(uintptr_t)fn_ptr)(s ? s : "");
+}
+
+char *__std_plugin_last_error(void) {
+	return bazic_strdup(g_bazic_plugin_err);
+}
+#endif /* !BAZIC_RT_CORE_ONLY (Plugin) */
+
+/* ============================================================================
+ * Bazic-Lang v1.1 Hardware-Accelerated OpenGL 2D/3D Graphics Engine (std/gfx)
+ * ============================================================================ */
+#if !defined(BAZIC_RT_CORE_ONLY) && defined(BAZIC_GFX_AUDIO)
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+static bool g_gfx_initialized = false;
+static bool g_gfx_headless = false;
+static bool g_gfx_should_close = false;
+static int64_t g_gfx_w = 800;
+static int64_t g_gfx_h = 600;
+static int64_t g_gfx_target_fps = 60;
+static double g_gfx_dt = 1.0 / 60.0;
+static double g_gfx_elapsed = 0.0;
+static int64_t g_gfx_fps_val = 60;
+static bool g_gfx_keys[256];
+static bool g_gfx_keys_prev[256];
+static double g_gfx_mouse_x = 0.0;
+static double g_gfx_mouse_y = 0.0;
+static bool g_gfx_mouse_btns[5];
+static int64_t g_gfx_headless_tex_id = 1;
+
+#ifdef _WIN32
+static HWND g_gfx_hwnd = NULL;
+static HDC g_gfx_hdc = NULL;
+static HGLRC g_gfx_hglrc = NULL;
+static LARGE_INTEGER g_gfx_qpc_freq;
+static LARGE_INTEGER g_gfx_qpc_start;
+static LARGE_INTEGER g_gfx_qpc_last;
+
+static LRESULT CALLBACK bazic_gfx_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+	switch (msg) {
+		case WM_CLOSE:
+		case WM_DESTROY:
+			g_gfx_should_close = true;
+			return 0;
+		case WM_SIZE:
+			g_gfx_w = (int64_t)LOWORD(lp);
+			g_gfx_h = (int64_t)HIWORD(lp);
+			if (g_gfx_w < 1) g_gfx_w = 1;
+			if (g_gfx_h < 1) g_gfx_h = 1;
+			if (g_gfx_hglrc) glViewport(0, 0, (GLsizei)g_gfx_w, (GLsizei)g_gfx_h);
+			return 0;
+		case WM_KEYDOWN:
+			if (wp < 256) g_gfx_keys[wp] = true;
+			if (wp == VK_ESCAPE) g_gfx_should_close = true;
+			return 0;
+		case WM_KEYUP:
+			if (wp < 256) g_gfx_keys[wp] = false;
+			return 0;
+		case WM_MOUSEMOVE:
+			g_gfx_mouse_x = (double)(short)LOWORD(lp);
+			g_gfx_mouse_y = (double)(short)HIWORD(lp);
+			return 0;
+		case WM_LBUTTONDOWN: g_gfx_mouse_btns[0] = true; return 0;
+		case WM_LBUTTONUP:   g_gfx_mouse_btns[0] = false; return 0;
+		case WM_RBUTTONDOWN: g_gfx_mouse_btns[1] = true; return 0;
+		case WM_RBUTTONUP:   g_gfx_mouse_btns[1] = false; return 0;
+		case WM_MBUTTONDOWN: g_gfx_mouse_btns[2] = true; return 0;
+		case WM_MBUTTONUP:   g_gfx_mouse_btns[2] = false; return 0;
+	}
+	return DefWindowProcA(hwnd, msg, wp, lp);
+}
+#endif
+
+static void bazic_gfx_setup_2d(void) {
+#ifdef _WIN32
+	if (g_gfx_headless || !g_gfx_hglrc) return;
+	glDisable(GL_DEPTH_TEST);
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	glMatrixMode(GL_PROJECTION);
+	glLoadIdentity();
+	glOrtho(0.0, (double)g_gfx_w, (double)g_gfx_h, 0.0, -1.0, 1.0);
+	glMatrixMode(GL_MODELVIEW);
+	glLoadIdentity();
+#endif
+}
+
+int64_t __std_gfx_init(char *title, int64_t width, int64_t height, int64_t target_fps) {
+	g_gfx_w = width > 0 ? width : 800;
+	g_gfx_h = height > 0 ? height : 600;
+	g_gfx_target_fps = target_fps > 0 ? target_fps : 60;
+	g_gfx_should_close = false;
+	g_gfx_elapsed = 0.0;
+	g_gfx_dt = 1.0 / (double)g_gfx_target_fps;
+	g_gfx_fps_val = g_gfx_target_fps;
+	memset(g_gfx_keys, 0, sizeof(g_gfx_keys));
+	memset(g_gfx_keys_prev, 0, sizeof(g_gfx_keys_prev));
+	memset(g_gfx_mouse_btns, 0, sizeof(g_gfx_mouse_btns));
+
+	const char *hl = getenv("BAZIC_GFX_HEADLESS");
+	g_gfx_headless = (hl && hl[0] == '1');
+	g_gfx_initialized = true;
+
+#ifdef _WIN32
+	QueryPerformanceFrequency(&g_gfx_qpc_freq);
+	QueryPerformanceCounter(&g_gfx_qpc_start);
+	g_gfx_qpc_last = g_gfx_qpc_start;
+	if (g_gfx_headless) return 1;
+
+	WNDCLASSA wc;
+	memset(&wc, 0, sizeof(wc));
+	wc.style = CS_OWNDC | CS_HREDRAW | CS_VREDRAW;
+	wc.lpfnWndProc = bazic_gfx_wndproc;
+	wc.hInstance = GetModuleHandleA(NULL);
+	wc.hCursor = LoadCursorA(NULL, IDC_ARROW);
+	wc.lpszClassName = "BazicGfxOpenGLClass";
+	RegisterClassA(&wc);
+
+	RECT rc = { 0, 0, (LONG)g_gfx_w, (LONG)g_gfx_h };
+	DWORD style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+	AdjustWindowRect(&rc, style, FALSE);
+
+	g_gfx_hwnd = CreateWindowExA(
+		0, wc.lpszClassName, (title && title[0]) ? title : "Bazic GPU App",
+		style, CW_USEDEFAULT, CW_USEDEFAULT,
+		rc.right - rc.left, rc.bottom - rc.top,
+		NULL, NULL, wc.hInstance, NULL
+	);
+	if (!g_gfx_hwnd) {
+		g_gfx_headless = true;
+		return 1;
+	}
+	g_gfx_hdc = GetDC(g_gfx_hwnd);
+	PIXELFORMATDESCRIPTOR pfd;
+	memset(&pfd, 0, sizeof(pfd));
+	pfd.nSize = sizeof(pfd);
+	pfd.nVersion = 1;
+	pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+	pfd.iPixelType = PFD_TYPE_RGBA;
+	pfd.cColorBits = 32;
+	pfd.cDepthBits = 24;
+	pfd.iLayerType = PFD_MAIN_PLANE;
+	int pf = ChoosePixelFormat(g_gfx_hdc, &pfd);
+	SetPixelFormat(g_gfx_hdc, pf, &pfd);
+	g_gfx_hglrc = wglCreateContext(g_gfx_hdc);
+	wglMakeCurrent(g_gfx_hdc, g_gfx_hglrc);
+	glViewport(0, 0, (GLsizei)g_gfx_w, (GLsizei)g_gfx_h);
+	bazic_gfx_setup_2d();
+	return (int64_t)(uintptr_t)g_gfx_hwnd;
+#else
+	(void)title;
+	g_gfx_headless = true;
+	return 1;
+#endif
+}
+
+bool __std_gfx_should_close(void) { return g_gfx_should_close; }
+
+bool __std_gfx_poll(void) {
+	memcpy(g_gfx_keys_prev, g_gfx_keys, sizeof(g_gfx_keys));
+#ifdef _WIN32
+	if (!g_gfx_headless && g_gfx_hwnd) {
+		MSG msg;
+		while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) {
+			if (msg.message == WM_QUIT) g_gfx_should_close = true;
+			TranslateMessage(&msg);
+			DispatchMessageA(&msg);
+		}
+	}
+#endif
+	return !g_gfx_should_close;
+}
+
+void __std_gfx_begin_frame(void) {
+#ifdef _WIN32
+	if (!g_gfx_headless && g_gfx_hglrc) {
+		glViewport(0, 0, (GLsizei)g_gfx_w, (GLsizei)g_gfx_h);
+		bazic_gfx_setup_2d();
+	}
+#endif
+}
+
+void __std_gfx_end_frame(void) {
+#ifdef _WIN32
+	if (!g_gfx_headless && g_gfx_hdc) {
+		SwapBuffers(g_gfx_hdc);
+	}
+	LARGE_INTEGER now;
+	QueryPerformanceCounter(&now);
+	double raw_dt = (double)(now.QuadPart - g_gfx_qpc_last.QuadPart) / (double)g_gfx_qpc_freq.QuadPart;
+	double target_dt = 1.0 / (double)g_gfx_target_fps;
+	if (!g_gfx_headless && raw_dt < target_dt) {
+		DWORD sleep_ms = (DWORD)((target_dt - raw_dt) * 1000.0);
+		if (sleep_ms > 0) Sleep(sleep_ms);
+		QueryPerformanceCounter(&now);
+		raw_dt = (double)(now.QuadPart - g_gfx_qpc_last.QuadPart) / (double)g_gfx_qpc_freq.QuadPart;
+	}
+	g_gfx_qpc_last = now;
+	if (raw_dt <= 0.0001 || raw_dt > 0.25) raw_dt = target_dt;
+	g_gfx_dt = raw_dt;
+	g_gfx_elapsed = (double)(now.QuadPart - g_gfx_qpc_start.QuadPart) / (double)g_gfx_qpc_freq.QuadPart;
+	g_gfx_fps_val = (int64_t)(1.0 / g_gfx_dt + 0.5);
+#else
+	g_gfx_elapsed += g_gfx_dt;
+#endif
+}
+
+void __std_gfx_close(void) {
+	g_gfx_should_close = true;
+	g_gfx_initialized = false;
+#ifdef _WIN32
+	if (g_gfx_hglrc) {
+		wglMakeCurrent(NULL, NULL);
+		wglDeleteContext(g_gfx_hglrc);
+		g_gfx_hglrc = NULL;
+	}
+	if (g_gfx_hdc && g_gfx_hwnd) {
+		ReleaseDC(g_gfx_hwnd, g_gfx_hdc);
+		g_gfx_hdc = NULL;
+	}
+	if (g_gfx_hwnd) {
+		DestroyWindow(g_gfx_hwnd);
+		g_gfx_hwnd = NULL;
+	}
+#endif
+}
+
+double __std_gfx_delta_time(void) { return g_gfx_dt; }
+int64_t __std_gfx_fps(void) { return g_gfx_fps_val; }
+double __std_gfx_time(void) { return g_gfx_elapsed; }
+int64_t __std_gfx_width(void) { return g_gfx_w; }
+int64_t __std_gfx_height(void) { return g_gfx_h; }
+
+void __std_gfx_clear(int64_t r, int64_t g, int64_t b) {
+#ifdef _WIN32
+	if (g_gfx_headless || !g_gfx_hglrc) return;
+	glClearColor((float)r / 255.0f, (float)g / 255.0f, (float)b / 255.0f, 1.0f);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+#else
+	(void)r; (void)g; (void)b;
+#endif
+}
+
+void __std_gfx_rect(double x, double y, double w, double h, int64_t r, int64_t g, int64_t b, int64_t a) {
+#ifdef _WIN32
+	if (g_gfx_headless || !g_gfx_hglrc) return;
+	glColor4ub((GLubyte)r, (GLubyte)g, (GLubyte)b, (GLubyte)a);
+	glBegin(GL_QUADS);
+	glVertex2d(x, y);
+	glVertex2d(x + w, y);
+	glVertex2d(x + w, y + h);
+	glVertex2d(x, y + h);
+	glEnd();
+#else
+	(void)x; (void)y; (void)w; (void)h; (void)r; (void)g; (void)b; (void)a;
+#endif
+}
+
+void __std_gfx_rect_outline(double x, double y, double w, double h, double thickness, int64_t r, int64_t g, int64_t b, int64_t a) {
+#ifdef _WIN32
+	if (g_gfx_headless || !g_gfx_hglrc) return;
+	glLineWidth((GLfloat)(thickness > 0.5 ? thickness : 1.0));
+	glColor4ub((GLubyte)r, (GLubyte)g, (GLubyte)b, (GLubyte)a);
+	glBegin(GL_LINE_LOOP);
+	glVertex2d(x, y);
+	glVertex2d(x + w, y);
+	glVertex2d(x + w, y + h);
+	glVertex2d(x, y + h);
+	glEnd();
+#else
+	(void)x; (void)y; (void)w; (void)h; (void)thickness; (void)r; (void)g; (void)b; (void)a;
+#endif
+}
+
+void __std_gfx_circle(double cx, double cy, double radius, int64_t r, int64_t g, int64_t b, int64_t a) {
+#ifdef _WIN32
+	if (g_gfx_headless || !g_gfx_hglrc) return;
+	const int segs = 32;
+	glColor4ub((GLubyte)r, (GLubyte)g, (GLubyte)b, (GLubyte)a);
+	glBegin(GL_TRIANGLE_FAN);
+	glVertex2d(cx, cy);
+	for (int i = 0; i <= segs; i++) {
+		double ang = (2.0 * M_PI * (double)i) / (double)segs;
+		glVertex2d(cx + cos(ang) * radius, cy + sin(ang) * radius);
+	}
+	glEnd();
+#else
+	(void)cx; (void)cy; (void)radius; (void)r; (void)g; (void)b; (void)a;
+#endif
+}
+
+void __std_gfx_line(double x1, double y1, double x2, double y2, double thickness, int64_t r, int64_t g, int64_t b, int64_t a) {
+#ifdef _WIN32
+	if (g_gfx_headless || !g_gfx_hglrc) return;
+	glLineWidth((GLfloat)(thickness > 0.5 ? thickness : 1.0));
+	glColor4ub((GLubyte)r, (GLubyte)g, (GLubyte)b, (GLubyte)a);
+	glBegin(GL_LINES);
+	glVertex2d(x1, y1);
+	glVertex2d(x2, y2);
+	glEnd();
+#else
+	(void)x1; (void)y1; (void)x2; (void)y2; (void)thickness; (void)r; (void)g; (void)b; (void)a;
+#endif
+}
+
+void __std_gfx_triangle(double x1, double y1, double x2, double y2, double x3, double y3, int64_t r, int64_t g, int64_t b, int64_t a) {
+#ifdef _WIN32
+	if (g_gfx_headless || !g_gfx_hglrc) return;
+	glColor4ub((GLubyte)r, (GLubyte)g, (GLubyte)b, (GLubyte)a);
+	glBegin(GL_TRIANGLES);
+	glVertex2d(x1, y1);
+	glVertex2d(x2, y2);
+	glVertex2d(x3, y3);
+	glEnd();
+#else
+	(void)x1; (void)y1; (void)x2; (void)y2; (void)x3; (void)y3; (void)r; (void)g; (void)b; (void)a;
+#endif
+}
+
+/* Crisp built-in 5x7 uppercase/digits pixel font for zero-dependency GPU HUD text */
+static const uint8_t *bazic_gfx_glyph5x7(char c) {
+	static const uint8_t g_space[7] = {0,0,0,0,0,0,0};
+	static const uint8_t g_digits[10][7] = {
+		{14,17,19,21,25,17,14},{4,12,4,4,4,4,14},{14,17,1,6,8,16,31},{30,1,1,14,1,1,30},{2,6,10,18,31,2,2},
+		{31,16,30,1,1,17,14},{14,16,30,17,17,17,14},{31,1,2,4,8,8,8},{14,17,17,14,17,17,14},{14,17,17,15,1,1,14}
+	};
+	static const uint8_t g_alpha[26][7] = {
+		{14,17,17,31,17,17,17},{30,17,17,30,17,17,30},{14,17,16,16,16,17,14},{28,18,17,17,17,18,28},
+		{31,16,16,30,16,16,31},{31,16,16,30,16,16,16},{14,17,16,23,17,17,15},{17,17,17,31,17,17,17},
+		{14,4,4,4,4,4,14},{7,2,2,2,2,18,12},{17,18,20,24,20,18,17},{16,16,16,16,16,16,31},
+		{17,27,21,21,17,17,17},{17,25,21,19,17,17,17},{14,17,17,17,17,17,14},{30,17,17,30,16,16,16},
+		{14,17,17,17,21,18,13},{30,17,17,30,20,18,17},{15,16,16,14,1,1,30},{31,4,4,4,4,4,4},
+		{17,17,17,17,17,17,14},{17,17,17,17,17,10,4},{17,17,17,21,21,27,17},{17,17,10,4,10,17,17},
+		{17,17,10,4,4,4,4},{31,1,2,4,8,16,31}
+	};
+	static const uint8_t g_colon[7] = {0,4,4,0,4,4,0};
+	static const uint8_t g_dash[7]  = {0,0,0,31,0,0,0};
+	static const uint8_t g_dot[7]   = {0,0,0,0,0,12,12};
+	static const uint8_t g_excl[7]  = {4,4,4,4,4,0,4};
+	static const uint8_t g_slash[7] = {1,2,2,4,8,8,16};
+	if (c >= '0' && c <= '9') return g_digits[c - '0'];
+	if (c >= 'A' && c <= 'Z') return g_alpha[c - 'A'];
+	if (c >= 'a' && c <= 'z') return g_alpha[c - 'a'];
+	if (c == ':') return g_colon;
+	if (c == '-') return g_dash;
+	if (c == '.') return g_dot;
+	if (c == '!') return g_excl;
+	if (c == '/') return g_slash;
+	return g_space;
+}
+
+void __std_gfx_text(double x, double y, char *text, double scale, int64_t r, int64_t g, int64_t b) {
+	if (!text) return;
+#ifdef _WIN32
+	if (g_gfx_headless || !g_gfx_hglrc) return;
+	double px = scale > 0.5 ? scale : 2.0;
+	double cur_x = x;
+	glColor4ub((GLubyte)r, (GLubyte)g, (GLubyte)b, 255);
+	glBegin(GL_QUADS);
+	for (const char *p = text; *p; p++) {
+		const uint8_t *rows = bazic_gfx_glyph5x7(*p);
+		for (int row = 0; row < 7; row++) {
+			uint8_t bits = rows[row];
+			for (int col = 0; col < 5; col++) {
+				if (bits & (1 << (4 - col))) {
+					double gx = cur_x + (double)col * px;
+					double gy = y + (double)row * px;
+					glVertex2d(gx, gy);
+					glVertex2d(gx + px, gy);
+					glVertex2d(gx + px, gy + px);
+					glVertex2d(gx, gy + px);
+				}
+			}
+		}
+		cur_x += 6.0 * px;
+	}
+	glEnd();
+#else
+	(void)x; (void)y; (void)scale; (void)r; (void)g; (void)b;
+#endif
+}
+
+int64_t __std_gfx_texture_create(int64_t width, int64_t height, int64_t rgba_ptr) {
+	if (width <= 0 || height <= 0 || rgba_ptr == 0) return 0;
+#ifdef _WIN32
+	if (g_gfx_headless || !g_gfx_hglrc) return g_gfx_headless_tex_id++;
+	GLuint tid = 0;
+	glGenTextures(1, &tid);
+	glBindTexture(GL_TEXTURE_2D, tid);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei)width, (GLsizei)height, 0, GL_RGBA, GL_UNSIGNED_BYTE, (const void *)(uintptr_t)rgba_ptr);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	return (int64_t)tid;
+#else
+	return g_gfx_headless_tex_id++;
+#endif
+}
+
+void __std_gfx_texture_draw(int64_t tex_id, double x, double y, double w, double h) {
+#ifdef _WIN32
+	if (g_gfx_headless || !g_gfx_hglrc || tex_id <= 0) return;
+	glEnable(GL_TEXTURE_2D);
+	glBindTexture(GL_TEXTURE_2D, (GLuint)tex_id);
+	glColor4ub(255, 255, 255, 255);
+	glBegin(GL_QUADS);
+	glTexCoord2f(0.0f, 0.0f); glVertex2d(x, y);
+	glTexCoord2f(1.0f, 0.0f); glVertex2d(x + w, y);
+	glTexCoord2f(1.0f, 1.0f); glVertex2d(x + w, y + h);
+	glTexCoord2f(0.0f, 1.0f); glVertex2d(x, y + h);
+	glEnd();
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glDisable(GL_TEXTURE_2D);
+#else
+	(void)tex_id; (void)x; (void)y; (void)w; (void)h;
+#endif
+}
+
+void __std_gfx_begin_3d(double fov, double cam_x, double cam_y, double cam_z, double tgt_x, double tgt_y, double tgt_z) {
+#ifdef _WIN32
+	if (g_gfx_headless || !g_gfx_hglrc) return;
+	glEnable(GL_DEPTH_TEST);
+	glMatrixMode(GL_PROJECTION);
+	glLoadIdentity();
+	double aspect = (double)g_gfx_w / (double)(g_gfx_h > 0 ? g_gfx_h : 1);
+	double znear = 0.1, zfar = 500.0;
+	double top = znear * tan((fov * 0.5) * M_PI / 180.0);
+	double right = top * aspect;
+	glFrustum(-right, right, -top, top, znear, zfar);
+
+	glMatrixMode(GL_MODELVIEW);
+	glLoadIdentity();
+	double fx = tgt_x - cam_x, fy = tgt_y - cam_y, fz = tgt_z - cam_z;
+	double flen = sqrt(fx*fx + fy*fy + fz*fz);
+	if (flen < 1e-6) flen = 1.0;
+	fx /= flen; fy /= flen; fz /= flen;
+	double ux = 0.0, uy = 1.0, uz = 0.0;
+	double sx = fy*uz - fz*uy, sy = fz*ux - fx*uz, sz = fx*uy - fy*ux;
+	double slen = sqrt(sx*sx + sy*sy + sz*sz);
+	if (slen < 1e-6) { sx = 1.0; sy = 0.0; sz = 0.0; slen = 1.0; }
+	sx /= slen; sy /= slen; sz /= slen;
+	double vx = sy*fz - sz*fy, vy = sz*fx - sx*fz, vz = sx*fy - sy*fx;
+	double m[16] = {
+		sx, vx, -fx, 0.0,
+		sy, vy, -fy, 0.0,
+		sz, vz, -fz, 0.0,
+		0.0, 0.0, 0.0, 1.0
+	};
+	glMultMatrixd(m);
+	glTranslated(-cam_x, -cam_y, -cam_z);
+#else
+	(void)fov; (void)cam_x; (void)cam_y; (void)cam_z; (void)tgt_x; (void)tgt_y; (void)tgt_z;
+#endif
+}
+
+void __std_gfx_end_3d(void) {
+	bazic_gfx_setup_2d();
+}
+
+void __std_gfx_cube_3d(double x, double y, double z, double sx, double sy, double sz, double rot_y, int64_t r, int64_t g, int64_t b) {
+#ifdef _WIN32
+	if (g_gfx_headless || !g_gfx_hglrc) return;
+	glPushMatrix();
+	glTranslated(x, y, z);
+	glRotated(rot_y, 0.0, 1.0, 0.0);
+	glScaled(sx * 0.5, sy * 0.5, sz * 0.5);
+	glBegin(GL_QUADS);
+	/* Front */
+	glColor3ub((GLubyte)r, (GLubyte)g, (GLubyte)b);
+	glVertex3f(-1,-1, 1); glVertex3f( 1,-1, 1); glVertex3f( 1, 1, 1); glVertex3f(-1, 1, 1);
+	/* Back */
+	glColor3ub((GLubyte)(r*3/4), (GLubyte)(g*3/4), (GLubyte)(b*3/4));
+	glVertex3f(-1,-1,-1); glVertex3f(-1, 1,-1); glVertex3f( 1, 1,-1); glVertex3f( 1,-1,-1);
+	/* Top */
+	glColor3ub((GLubyte)(r + (255-r)/4), (GLubyte)(g + (255-g)/4), (GLubyte)(b + (255-b)/4));
+	glVertex3f(-1, 1,-1); glVertex3f(-1, 1, 1); glVertex3f( 1, 1, 1); glVertex3f( 1, 1,-1);
+	/* Bottom */
+	glColor3ub((GLubyte)(r/2), (GLubyte)(g/2), (GLubyte)(b/2));
+	glVertex3f(-1,-1,-1); glVertex3f( 1,-1,-1); glVertex3f( 1,-1, 1); glVertex3f(-1,-1, 1);
+	/* Right */
+	glColor3ub((GLubyte)(r*5/6), (GLubyte)(g*5/6), (GLubyte)(b*5/6));
+	glVertex3f( 1,-1,-1); glVertex3f( 1, 1,-1); glVertex3f( 1, 1, 1); glVertex3f( 1,-1, 1);
+	/* Left */
+	glColor3ub((GLubyte)(r*2/3), (GLubyte)(g*2/3), (GLubyte)(b*2/3));
+	glVertex3f(-1,-1,-1); glVertex3f(-1,-1, 1); glVertex3f(-1, 1, 1); glVertex3f(-1, 1,-1);
+	glEnd();
+	glPopMatrix();
+#else
+	(void)x; (void)y; (void)z; (void)sx; (void)sy; (void)sz; (void)rot_y; (void)r; (void)g; (void)b;
+#endif
+}
+
+void __std_gfx_grid_3d(int64_t slices, double spacing) {
+#ifdef _WIN32
+	if (g_gfx_headless || !g_gfx_hglrc) return;
+	double half = (double)slices * spacing * 0.5;
+	glLineWidth(1.0f);
+	glColor4ub(90, 100, 125, 160);
+	glBegin(GL_LINES);
+	for (int64_t i = -slices / 2; i <= slices / 2; i++) {
+		double p = (double)i * spacing;
+		glVertex3d(p, 0.0, -half); glVertex3d(p, 0.0, half);
+		glVertex3d(-half, 0.0, p); glVertex3d(half, 0.0, p);
+	}
+	glEnd();
+#else
+	(void)slices; (void)spacing;
+#endif
+}
+
+bool __std_gfx_key_down(int64_t k) { return (k >= 0 && k < 256) ? g_gfx_keys[k] : false; }
+bool __std_gfx_key_pressed(int64_t k) { return (k >= 0 && k < 256) ? (g_gfx_keys[k] && !g_gfx_keys_prev[k]) : false; }
+double __std_gfx_mouse_x(void) { return g_gfx_mouse_x; }
+double __std_gfx_mouse_y(void) { return g_gfx_mouse_y; }
+bool __std_gfx_mouse_down(int64_t btn) { return (btn >= 0 && btn < 5) ? g_gfx_mouse_btns[btn] : false; }
+
+#ifdef _WIN32
+typedef DWORD (WINAPI *bazic_xinput_get_state_fn)(DWORD, XINPUT_STATE *);
+static bazic_xinput_get_state_fn bazic_load_xinput(void) {
+	static bool tried = false;
+	static bazic_xinput_get_state_fn fn = NULL;
+	if (!tried) {
+		tried = true;
+		HMODULE hm = LoadLibraryA("xinput1_4.dll");
+		if (!hm) hm = LoadLibraryA("xinput9_1_0.dll");
+		if (!hm) hm = LoadLibraryA("xinput1_3.dll");
+		if (hm) fn = (bazic_xinput_get_state_fn)GetProcAddress(hm, "XInputGetState");
+	}
+	return fn;
+}
+#endif
+
+bool __std_gfx_gamepad_connected(int64_t idx) {
+#ifdef _WIN32
+	if (g_gfx_headless || idx < 0 || idx > 3) return false;
+	bazic_xinput_get_state_fn xfn = bazic_load_xinput();
+	if (!xfn) return false;
+	XINPUT_STATE st;
+	return xfn((DWORD)idx, &st) == ERROR_SUCCESS;
+#else
+	(void)idx; return false;
+#endif
+}
+
+double __std_gfx_gamepad_axis(int64_t idx, int64_t axis) {
+#ifdef _WIN32
+	if (g_gfx_headless || idx < 0 || idx > 3) return 0.0;
+	bazic_xinput_get_state_fn xfn = bazic_load_xinput();
+	if (!xfn) return 0.0;
+	XINPUT_STATE st;
+	if (xfn((DWORD)idx, &st) != ERROR_SUCCESS) return 0.0;
+	double v = 0.0;
+	if (axis == 0) v = (double)st.Gamepad.sThumbLX / 32767.0;
+	else if (axis == 1) v = (double)st.Gamepad.sThumbLY / 32767.0;
+	else if (axis == 2) v = (double)st.Gamepad.sThumbRX / 32767.0;
+	else if (axis == 3) v = (double)st.Gamepad.sThumbRY / 32767.0;
+	if (fabs(v) < 0.15) return 0.0;
+	return v;
+#else
+	(void)idx; (void)axis; return 0.0;
+#endif
+}
+
+bool __std_gfx_gamepad_button(int64_t idx, int64_t mask) {
+#ifdef _WIN32
+	if (g_gfx_headless || idx < 0 || idx > 3) return false;
+	bazic_xinput_get_state_fn xfn = bazic_load_xinput();
+	if (!xfn) return false;
+	XINPUT_STATE st;
+	if (xfn((DWORD)idx, &st) != ERROR_SUCCESS) return false;
+	return (st.Gamepad.wButtons & (WORD)mask) != 0;
+#else
+	(void)idx; (void)mask; return false;
+#endif
+}
+
+/* ============================================================================
+ * Bazic-Lang v1.1 Real-Time Native Audio & Synth Engine (std/audio.bz)
+ * ============================================================================ */
+static int64_t g_audio_sr = 44100;
+static bool g_audio_ready = false;
+static bool g_audio_headless = false;
+
+bool __std_audio_init(int64_t sample_rate) {
+	g_audio_sr = sample_rate > 0 ? sample_rate : 44100;
+	const char *hl = getenv("BAZIC_GFX_HEADLESS");
+	const char *ahl = getenv("BAZIC_AUDIO_HEADLESS");
+	g_audio_headless = (hl && hl[0] == '1') || (ahl && ahl[0] == '1');
+	g_audio_ready = true;
+	return true;
+}
+
+void __std_audio_close(void) {
+	g_audio_ready = false;
+}
+
+#ifdef _WIN32
+typedef struct {
+	int16_t *samples;
+	int64_t count;
+	int64_t sr;
+} bazic_audio_job_t;
+
+static DWORD WINAPI bazic_audio_thread_proc(LPVOID arg) {
+	bazic_audio_job_t *job = (bazic_audio_job_t *)arg;
+	WAVEFORMATEX wf;
+	memset(&wf, 0, sizeof(wf));
+	wf.wFormatTag = WAVE_FORMAT_PCM;
+	wf.nChannels = 1;
+	wf.nSamplesPerSec = (DWORD)job->sr;
+	wf.wBitsPerSample = 16;
+	wf.nBlockAlign = 2;
+	wf.nAvgBytesPerSec = wf.nSamplesPerSec * wf.nBlockAlign;
+	HWAVEOUT hwo = NULL;
+	if (waveOutOpen(&hwo, WAVE_MAPPER, &wf, 0, 0, CALLBACK_NULL) == MMSYSERR_NOERROR) {
+		WAVEHDR hdr;
+		memset(&hdr, 0, sizeof(hdr));
+		hdr.lpData = (LPSTR)job->samples;
+		hdr.dwBufferLength = (DWORD)(job->count * sizeof(int16_t));
+		waveOutPrepareHeader(hwo, &hdr, sizeof(hdr));
+		waveOutWrite(hwo, &hdr, sizeof(hdr));
+		while (!(hdr.dwFlags & WHDR_DONE)) Sleep(5);
+		waveOutUnprepareHeader(hwo, &hdr, sizeof(hdr));
+		waveOutClose(hwo);
+	}
+	free(job->samples);
+	free(job);
+	return 0;
+}
+#endif
+
+bool __std_audio_play_pcm(int64_t ptr, int64_t num_samples, int64_t sample_rate) {
+	if (ptr == 0 || num_samples <= 0) return false;
+	if (!g_audio_ready) __std_audio_init(sample_rate > 0 ? sample_rate : 44100);
+	if (g_audio_headless) return true;
+#ifdef _WIN32
+	int16_t *copy = (int16_t *)malloc((size_t)num_samples * sizeof(int16_t));
+	if (!copy) return false;
+	memcpy(copy, (const void *)(uintptr_t)ptr, (size_t)num_samples * sizeof(int16_t));
+	bazic_audio_job_t *job = (bazic_audio_job_t *)malloc(sizeof(bazic_audio_job_t));
+	if (!job) { free(copy); return false; }
+	job->samples = copy;
+	job->count = num_samples;
+	job->sr = sample_rate > 0 ? sample_rate : g_audio_sr;
+	HANDLE th = CreateThread(NULL, 0, bazic_audio_thread_proc, job, 0, NULL);
+	if (th) CloseHandle(th);
+	else { free(copy); free(job); return false; }
+	return true;
+#else
+	return true;
+#endif
+}
+
+bool __std_audio_play_tone(double freq_hz, int64_t duration_ms, double volume, int64_t wave_type) {
+	if (duration_ms <= 0) return false;
+	if (!g_audio_ready) __std_audio_init(44100);
+	if (volume < 0.0) volume = 0.0;
+	if (volume > 1.0) volume = 1.0;
+	int64_t n = (g_audio_sr * duration_ms) / 1000;
+	if (n <= 0) n = 1;
+	int16_t *buf = (int16_t *)malloc((size_t)n * sizeof(int16_t));
+	if (!buf) return false;
+	uint32_t rng = 0x12345678u;
+	for (int64_t i = 0; i < n; i++) {
+		double t = (double)i / (double)g_audio_sr;
+		double phase = fmod(t * freq_hz, 1.0);
+		double env = 1.0;
+		double fade = (double)n * 0.12;
+		if (fade > 400.0) fade = 400.0;
+		if ((double)i < fade) env = (double)i / fade;
+		else if ((double)(n - i) < fade) env = (double)(n - i) / fade;
+		double s = 0.0;
+		if (wave_type == 1) s = phase < 0.5 ? 1.0 : -1.0;
+		else if (wave_type == 2) s = 4.0 * fabs(phase - 0.5) - 1.0;
+		else if (wave_type == 3) s = 2.0 * phase - 1.0;
+		else if (wave_type == 4) { rng = rng * 1664525u + 1013904223u; s = ((double)(rng >> 16) / 32768.0) - 1.0; }
+		else s = sin(2.0 * M_PI * phase);
+		buf[i] = (int16_t)(s * env * volume * 28000.0);
+	}
+	bool ok = __std_audio_play_pcm((int64_t)(uintptr_t)buf, n, g_audio_sr);
+	free(buf);
+	return ok;
+}
+
+bool __std_audio_play_wav(char *path, double volume) {
+	(void)volume;
+	if (!path || path[0] == '\0') return false;
+	if (!g_audio_ready) __std_audio_init(44100);
+	if (g_audio_headless) return true;
+#ifdef _WIN32
+	return PlaySoundA(path, NULL, SND_FILENAME | SND_ASYNC) != 0;
+#else
+	return false;
+#endif
+}
+
+#endif /* !BAZIC_RT_CORE_ONLY && BAZIC_GFX_AUDIO */
+
+/* ============================================================================
+ * Bazic-Lang v1.1 Hardware, Serial/UART & Bitwise Registers (std/hardware.bz)
+ * ============================================================================ */
+#ifndef BAZIC_RT_CORE_ONLY
+int64_t __std_serial_open(char *port, int64_t baud) {
+	if (!port || port[0] == '\0') return -1;
+#ifdef _WIN32
+	char full[128];
+	if (strncmp(port, "\\\\.\\", 4) == 0) snprintf(full, sizeof(full), "%s", port);
+	else snprintf(full, sizeof(full), "\\\\.\\%s", port);
+	HANDLE h = CreateFileA(full, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+	if (h == INVALID_HANDLE_VALUE) return -1;
+	DCB dcb;
+	memset(&dcb, 0, sizeof(dcb));
+	dcb.DCBlength = sizeof(dcb);
+	if (GetCommState(h, &dcb)) {
+		dcb.BaudRate = (DWORD)(baud > 0 ? baud : 115200);
+		dcb.ByteSize = 8;
+		dcb.StopBits = ONESTOPBIT;
+		dcb.Parity = NOPARITY;
+		SetCommState(h, &dcb);
+	}
+	COMMTIMEOUTS to;
+	memset(&to, 0, sizeof(to));
+	to.ReadIntervalTimeout = 20;
+	to.ReadTotalTimeoutConstant = 50;
+	SetCommTimeouts(h, &to);
+	return (int64_t)(uintptr_t)h;
+#else
+	int fd = open(port, O_RDWR | O_NOCTTY | O_NONBLOCK);
+	if (fd < 0) return -1;
+	struct termios tty;
+	if (tcgetattr(fd, &tty) == 0) {
+		speed_t sp = B115200;
+		if (baud == 9600) sp = B9600;
+		else if (baud == 19200) sp = B19200;
+		else if (baud == 38400) sp = B38400;
+		else if (baud == 57600) sp = B57600;
+		cfsetospeed(&tty, sp);
+		cfsetispeed(&tty, sp);
+		tty.c_cflag = (tty.c_cflag & ~CSIZE) | CS8;
+		tty.c_cflag |= (CLOCAL | CREAD);
+		tty.c_cflag &= ~(PARENB | CSTOPB);
+		tcsetattr(fd, TCSANOW, &tty);
+	}
+	return (int64_t)fd;
+#endif
+}
+
+int64_t __std_serial_write(int64_t handle, char *data) {
+	if (handle <= 0 || !data) return -1;
+	size_t n = strlen(data);
+#ifdef _WIN32
+	DWORD written = 0;
+	if (!WriteFile((HANDLE)(uintptr_t)handle, data, (DWORD)n, &written, NULL)) return -1;
+	return (int64_t)written;
+#else
+	ssize_t r = write((int)handle, data, n);
+	return (int64_t)r;
+#endif
+}
+
+char *__std_serial_read(int64_t handle, int64_t max_bytes) {
+	if (handle <= 0 || max_bytes <= 0) return bazic_strdup("");
+	if (max_bytes > 65536) max_bytes = 65536;
+	char *buf = (char *)malloc((size_t)max_bytes + 1);
+	if (!buf) return bazic_strdup("");
+#ifdef _WIN32
+	DWORD got = 0;
+	if (!ReadFile((HANDLE)(uintptr_t)handle, buf, (DWORD)max_bytes, &got, NULL)) got = 0;
+	buf[got] = '\0';
+#else
+	ssize_t got = read((int)handle, buf, (size_t)max_bytes);
+	if (got < 0) got = 0;
+	buf[got] = '\0';
+#endif
+	char *out = bazic_strdup(buf);
+	free(buf);
+	return out;
+}
+
+bool __std_serial_close(int64_t handle) {
+	if (handle <= 0) return false;
+#ifdef _WIN32
+	return CloseHandle((HANDLE)(uintptr_t)handle) != 0;
+#else
+	return close((int)handle) == 0;
+#endif
+}
+
+int64_t __std_hw_bit_set(int64_t reg, int64_t bit) {
+	if (bit < 0 || bit >= 64) return reg;
+	return (int64_t)((uint64_t)reg | ((uint64_t)1ULL << (unsigned)bit));
+}
+
+int64_t __std_hw_bit_clear(int64_t reg, int64_t bit) {
+	if (bit < 0 || bit >= 64) return reg;
+	return (int64_t)((uint64_t)reg & ~((uint64_t)1ULL << (unsigned)bit));
+}
+
+bool __std_hw_bit_get(int64_t reg, int64_t bit) {
+	if (bit < 0 || bit >= 64) return false;
+	return (((uint64_t)reg >> (unsigned)bit) & 1ULL) != 0;
+}
+
+int64_t __std_hw_crc16(char *data) {
+	if (!data) return 0;
+	uint16_t crc = 0xFFFF;
+	for (const uint8_t *p = (const uint8_t *)data; *p; p++) {
+		crc ^= (uint16_t)(*p) << 8;
+		for (int j = 0; j < 8; j++) {
+			if (crc & 0x8000) crc = (uint16_t)((crc << 1) ^ 0x1021);
+			else crc <<= 1;
+		}
+	}
+	return (int64_t)crc;
+}
+
+int64_t __std_hw_crc32(char *data) {
+	if (!data) return 0;
+	uint32_t crc = 0xFFFFFFFFu;
+	for (const uint8_t *p = (const uint8_t *)data; *p; p++) {
+		crc ^= (uint32_t)(*p);
+		for (int j = 0; j < 8; j++) {
+			if (crc & 1u) crc = (crc >> 1) ^ 0xEDB88320u;
+			else crc >>= 1;
+		}
+	}
+	return (int64_t)(~crc);
+}
+#endif /* !BAZIC_RT_CORE_ONLY (GFX / Audio / Hardware) */

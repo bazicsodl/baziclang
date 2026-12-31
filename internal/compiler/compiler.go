@@ -35,7 +35,8 @@ type BuildOptions struct {
 	Backend       string
 	Debug         bool
 	CheckOverflow bool
-	Emit          string // "" / "exe" | "staticlib" | "sharedlib"
+	Emit          string // "" / "exe" | "staticlib" | "sharedlib" | "obj"
+	NoStd         bool   // bare-metal mode: emit object without OS/ARC runtime
 }
 
 func CompileToGo(src string) (string, error) {
@@ -233,8 +234,9 @@ func buildLLVM(opts BuildOptions) error {
 	entryAbs, _ := filepath.Abs(opts.Input)
 	isStaticLib := strings.EqualFold(opts.Emit, "staticlib")
 	isSharedLib := strings.EqualFold(opts.Emit, "sharedlib")
+	isObj := strings.EqualFold(opts.Emit, "obj") || opts.NoStd
 	isWasm32 := strings.EqualFold(opts.Target, "wasm32") || strings.EqualFold(opts.Target, "wasm32-unknown-unknown")
-	allowNoMain := isStaticLib || isSharedLib || isWasm32
+	allowNoMain := isStaticLib || isSharedLib || isObj || isWasm32
 	ir, err := compileProgramToLLVMWithOptions(opts.Input, codegenllvm.Options{
 		Debug:         opts.Debug,
 		SourceFile:    entryAbs,
@@ -253,6 +255,8 @@ func buildLLVM(opts BuildOptions) error {
 	var triple string
 	if isWasm32 {
 		triple = "wasm32-unknown-unknown"
+	} else if opts.Target != "" && !strings.EqualFold(opts.Target, "native") && !strings.EqualFold(opts.Target, "wasm") {
+		triple = opts.Target
 	} else {
 		var err error
 		triple, err = probeClangToolchain(clangPath)
@@ -280,6 +284,24 @@ func buildLLVM(opts BuildOptions) error {
 	if v := strings.TrimSpace(os.Getenv("BAZIC_CLANG_FLAGS")); v != "" {
 		extraFlags = strings.Fields(v)
 	}
+	if isObj {
+		if err := os.MkdirAll(filepath.Dir(opts.Out), 0755); err != nil {
+			return err
+		}
+		oArgs := []string{optFlag, "-c", "-w", "-o", opts.Out}
+		if triple != "" {
+			oArgs = append([]string{"--target=" + triple}, oArgs...)
+		}
+		oArgs = append(oArgs, extraFlags...)
+		oArgs = append(oArgs, irFile)
+		cmd := exec.Command(clangPath, oArgs...)
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("clang bare-metal object build failed: %w", err)
+		}
+		return nil
+	}
 	if isWasm32 {
 		if err := os.MkdirAll(filepath.Dir(opts.Out), 0755); err != nil {
 			return err
@@ -300,7 +322,17 @@ func buildLLVM(opts BuildOptions) error {
 		return err
 	}
 	sqliteEnabled := strings.TrimSpace(os.Getenv("BAZIC_SQLITE")) != ""
-	coreOnly := !isStaticLib && !isSharedLib && !sqliteEnabled && !irNeedsFullRuntime(ir)
+	gfxAudioEnabled := false
+	for _, line := range strings.Split(ir, "\n") {
+		if strings.Contains(line, "call ") && (strings.Contains(line, "@__std_gfx_") || strings.Contains(line, "@__std_audio_")) {
+			gfxAudioEnabled = true
+			break
+		}
+	}
+	if gfxAudioEnabled {
+		extraFlags = append(append([]string(nil), extraFlags...), "-DBAZIC_GFX_AUDIO")
+	}
+	coreOnly := !isStaticLib && !isSharedLib && !sqliteEnabled && !gfxAudioEnabled && !irNeedsFullRuntime(ir)
 	runtimeInput := compileOrReuseRuntimeObject(clangPath, runtimeFile, optFlag, opts.Debug, extraFlags, sqliteEnabled, coreOnly)
 
 	nativeInputs, err := prepareNativeBuildInputs(opts.Input, clangPath, optFlag, opts.Debug, isSharedLib)
@@ -362,12 +394,15 @@ func buildLLVM(opts BuildOptions) error {
 	if runtime.GOOS == "windows" {
 		if !coreOnly {
 			args = append(args, "-lwinhttp", "-lws2_32", "-lbcrypt", "-luser32", "-lgdi32", "-lcomctl32")
+			if gfxAudioEnabled {
+				args = append(args, "-lopengl32", "-lwinmm")
+			}
 		}
 	} else {
 		if coreOnly {
 			args = append(args, "-lpthread", "-lm")
 		} else {
-			args = append(args, "-lcurl", "-lpthread", "-lm")
+			args = append(args, "-lcurl", "-lpthread", "-lm", "-ldl")
 		}
 	}
 	if sqliteEnabled {
@@ -663,7 +698,7 @@ func buildLLVMSharedLib(opts BuildOptions, clangPath, irFile, runtimeFile, runti
 	args = append(args, nativeInputs.ObjectFiles...)
 	args = append(args, nativeInputs.LinkFlags...)
 	if runtime.GOOS == "windows" {
-		args = append(args, "-static-libgcc", "-Wl,--export-all-symbols", "-lwinhttp", "-lws2_32", "-lbcrypt", "-luser32", "-lgdi32", "-lcomctl32")
+		args = append(args, "-static-libgcc", "-Wl,--export-all-symbols", "-lwinhttp", "-lws2_32", "-lbcrypt", "-luser32", "-lgdi32", "-lcomctl32", "-lopengl32", "-lwinmm")
 	} else {
 		args = append(args, "-lcurl", "-lpthread", "-lm")
 	}

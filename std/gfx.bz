@@ -1,0 +1,148 @@
+// Bazic-Lang v1.1 Hardware-Accelerated GPU 2D/3D Graphics & Game Engine (OpenGL / WGL)
+
+// Key constants (ASCII + special Win32 VK codes)
+let GFX_KEY_LEFT: int = 37;
+let GFX_KEY_UP: int = 38;
+let GFX_KEY_RIGHT: int = 39;
+let GFX_KEY_DOWN: int = 40;
+let GFX_KEY_SPACE: int = 32;
+let GFX_KEY_ENTER: int = 13;
+let GFX_KEY_ESC: int = 27;
+let GFX_KEY_W: int = 87;
+let GFX_KEY_A: int = 65;
+let GFX_KEY_S: int = 83;
+let GFX_KEY_D: int = 68;
+let GFX_KEY_R: int = 82;
+let GFX_KEY_P: int = 80;
+
+// Window & 60 FPS VSync Game Loop
+fn gfx_init(title: string, width: int, height: int, target_fps: int): int {
+    return __std_gfx_init(title, width, height, target_fps);
+}
+
+fn gfx_should_close(): bool {
+    return __std_gfx_should_close();
+}
+
+fn gfx_poll(): bool {
+    return __std_gfx_poll();
+}
+
+fn gfx_begin_frame(): void {
+    __std_gfx_begin_frame();
+}
+
+fn gfx_end_frame(): void {
+    __std_gfx_end_frame();
+}
+
+fn gfx_close(): void {
+    __std_gfx_close();
+}
+
+fn gfx_delta_time(): float {
+    return __std_gfx_delta_time();
+}
+
+fn gfx_fps(): int {
+    return __std_gfx_fps();
+}
+
+fn gfx_time(): float {
+    return __std_gfx_time();
+}
+
+fn gfx_width(): int {
+    return __std_gfx_width();
+}
+
+fn gfx_height(): int {
+    return __std_gfx_height();
+}
+
+// 2D Hardware-Accelerated OpenGL Primitives
+fn gfx_clear(r: int, g: int, b: int): void {
+    __std_gfx_clear(r, g, b);
+}
+
+fn gfx_rect(x: float, y: float, w: float, h: float, r: int, g: int, b: int, a: int): void {
+    __std_gfx_rect(x, y, w, h, r, g, b, a);
+}
+
+fn gfx_rect_outline(x: float, y: float, w: float, h: float, thickness: float, r: int, g: int, b: int, a: int): void {
+    __std_gfx_rect_outline(x, y, w, h, thickness, r, g, b, a);
+}
+
+fn gfx_circle(cx: float, cy: float, radius: float, r: int, g: int, b: int, a: int): void {
+    __std_gfx_circle(cx, cy, radius, r, g, b, a);
+}
+
+fn gfx_line(x1: float, y1: float, x2: float, y2: float, thickness: float, r: int, g: int, b: int, a: int): void {
+    __std_gfx_line(x1, y1, x2, y2, thickness, r, g, b, a);
+}
+
+fn gfx_triangle(x1: float, y1: float, x2: float, y2: float, x3: float, y3: float, r: int, g: int, b: int, a: int): void {
+    __std_gfx_triangle(x1, y1, x2, y2, x3, y3, r, g, b, a);
+}
+
+fn gfx_text(x: float, y: float, text: string, scale: float, r: int, g: int, b: int): void {
+    __std_gfx_text(x, y, text, scale, r, g, b);
+}
+
+fn gfx_texture_create(width: int, height: int, rgba_ptr: int): int {
+    return __std_gfx_texture_create(width, height, rgba_ptr);
+}
+
+fn gfx_texture_draw(tex_id: int, x: float, y: float, w: float, h: float): void {
+    __std_gfx_texture_draw(tex_id, x, y, w, h);
+}
+
+// 3D Hardware-Accelerated OpenGL Primitives
+fn gfx_begin_3d(fov: float, cam_x: float, cam_y: float, cam_z: float, tgt_x: float, tgt_y: float, tgt_z: float): void {
+    __std_gfx_begin_3d(fov, cam_x, cam_y, cam_z, tgt_x, tgt_y, tgt_z);
+}
+
+fn gfx_end_3d(): void {
+    __std_gfx_end_3d();
+}
+
+fn gfx_cube_3d(x: float, y: float, z: float, sx: float, sy: float, sz: float, rot_y: float, r: int, g: int, b: int): void {
+    __std_gfx_cube_3d(x, y, z, sx, sy, sz, rot_y, r, g, b);
+}
+
+fn gfx_grid_3d(slices: int, spacing: float): void {
+    __std_gfx_grid_3d(slices, spacing);
+}
+
+// Real-Time Keyboard, Mouse & XInput Gamepad Input
+fn gfx_key_down(keycode: int): bool {
+    return __std_gfx_key_down(keycode);
+}
+
+fn gfx_key_pressed(keycode: int): bool {
+    return __std_gfx_key_pressed(keycode);
+}
+
+fn gfx_mouse_x(): float {
+    return __std_gfx_mouse_x();
+}
+
+fn gfx_mouse_y(): float {
+    return __std_gfx_mouse_y();
+}
+
+fn gfx_mouse_down(button: int): bool {
+    return __std_gfx_mouse_down(button);
+}
+
+fn gfx_gamepad_connected(index: int): bool {
+    return __std_gfx_gamepad_connected(index);
+}
+
+fn gfx_gamepad_axis(index: int, axis: int): float {
+    return __std_gfx_gamepad_axis(index, axis);
+}
+
+fn gfx_gamepad_button(index: int, button_mask: int): bool {
+    return __std_gfx_gamepad_button(index, button_mask);
+}

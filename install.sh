@@ -22,8 +22,8 @@ else
     echo "Error: Go 1.22+ is required to build from source (or set BAZIC_RELEASE_URL)." >&2
     exit 1
   fi
-  echo "[1/3] Building bazic, bazlsp, and axiom-pm..."
-  (cd "$REPO_ROOT" && go build -o "$BIN_DIR/bazic" ./cmd/bazic && go build -o "$BIN_DIR/bazlsp" ./cmd/bazlsp && go build -o "$BIN_DIR/axiom-pm" ./cmd/axiom-pm)
+  echo "[1/3] Building bazic, bazlsp, axiom-pm, and axiom-registry..."
+  (cd "$REPO_ROOT" && go build -o "$BIN_DIR/bazic" ./cmd/bazic && go build -o "$BIN_DIR/bazlsp" ./cmd/bazlsp && go build -o "$BIN_DIR/axiom-pm" ./cmd/axiom-pm && go build -o "$BIN_DIR/axiom-registry" ./cmd/axiom-registry)
   echo "[2/3] Installing std/ and runtime/..."
   cp -R "$REPO_ROOT/std/"* "$INSTALL_DIR/std/"
   cp -R "$REPO_ROOT/runtime/"* "$INSTALL_DIR/runtime/"
@@ -33,7 +33,7 @@ echo "[3/3] Verifying installation..."
 "$BIN_DIR/bazic" version
 
 echo ""
-echo "Bazic-Lang v1.0.0 installed into $INSTALL_DIR!"
+echo "Bazic-Lang v1.1.0 installed into $INSTALL_DIR!"
 echo "Add to your shell profile (~/.bashrc or ~/.zshrc):"
 echo "  export BAZIC_HOME=\"$INSTALL_DIR\""
 echo "  export PATH=\"$BIN_DIR:\$PATH\""

@@ -1,0 +1,93 @@
+// Bazic-Lang v1.1 Systems Memory, Fixed-Width C-ABI Packing & Volatile MMIO
+
+fn mem_alloc(size: int): int {
+    return __std_mem_alloc(size);
+}
+
+fn mem_realloc(ptr: int, new_size: int): int {
+    return __std_mem_realloc(ptr, new_size);
+}
+
+fn mem_free(ptr: int): void {
+    __std_mem_free(ptr);
+}
+
+fn mem_copy(dst: int, src: int, size: int): void {
+    __std_mem_copy(dst, src, size);
+}
+
+fn mem_zero(ptr: int, size: int): void {
+    __std_mem_zero(ptr, size);
+}
+
+fn mem_read_u8(ptr: int, offset: int): int {
+    return __std_mem_read_u8(ptr, offset);
+}
+
+fn mem_write_u8(ptr: int, offset: int, val: int): void {
+    __std_mem_write_u8(ptr, offset, val);
+}
+
+fn mem_read_u16(ptr: int, offset: int): int {
+    return __std_mem_read_u16(ptr, offset);
+}
+
+fn mem_write_u16(ptr: int, offset: int, val: int): void {
+    __std_mem_write_u16(ptr, offset, val);
+}
+
+fn mem_read_u32(ptr: int, offset: int): int {
+    return __std_mem_read_u32(ptr, offset);
+}
+
+fn mem_write_u32(ptr: int, offset: int, val: int): void {
+    __std_mem_write_u32(ptr, offset, val);
+}
+
+fn mem_read_i32(ptr: int, offset: int): int {
+    return __std_mem_read_i32(ptr, offset);
+}
+
+fn mem_write_i32(ptr: int, offset: int, val: int): void {
+    __std_mem_write_i32(ptr, offset, val);
+}
+
+fn mem_read_i64(ptr: int, offset: int): int {
+    return __std_mem_read_i64(ptr, offset);
+}
+
+fn mem_write_i64(ptr: int, offset: int, val: int): void {
+    __std_mem_write_i64(ptr, offset, val);
+}
+
+fn mem_read_f32(ptr: int, offset: int): float {
+    return __std_mem_read_f32(ptr, offset);
+}
+
+fn mem_write_f32(ptr: int, offset: int, val: float): void {
+    __std_mem_write_f32(ptr, offset, val);
+}
+
+fn mem_read_f64(ptr: int, offset: int): float {
+    return __std_mem_read_f64(ptr, offset);
+}
+
+fn mem_write_f64(ptr: int, offset: int, val: float): void {
+    __std_mem_write_f64(ptr, offset, val);
+}
+
+fn mem_read_volatile_u32(addr: int): int {
+    return __std_mem_read_volatile_u32(addr);
+}
+
+fn mem_write_volatile_u32(addr: int, val: int): void {
+    __std_mem_write_volatile_u32(addr, val);
+}
+
+fn mem_cstr_from_string(s: string): int {
+    return __std_mem_cstr_from_string(s);
+}
+
+fn mem_string_from_cstr(ptr: int): string {
+    return __std_mem_string_from_cstr(ptr);
+}

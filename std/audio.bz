@@ -1,0 +1,27 @@
+// Bazic-Lang v1.1 Real-Time Native Audio & Synth Engine (WinMM waveOut)
+
+let AUDIO_WAVE_SINE: int = 0;
+let AUDIO_WAVE_SQUARE: int = 1;
+let AUDIO_WAVE_TRIANGLE: int = 2;
+let AUDIO_WAVE_SAW: int = 3;
+let AUDIO_WAVE_NOISE: int = 4;
+
+fn audio_init(sample_rate: int): bool {
+    return __std_audio_init(sample_rate);
+}
+
+fn audio_close(): void {
+    __std_audio_close();
+}
+
+fn audio_play_tone(freq_hz: float, duration_ms: int, volume: float, wave_type: int): bool {
+    return __std_audio_play_tone(freq_hz, duration_ms, volume, wave_type);
+}
+
+fn audio_play_wav(path: string, volume: float): bool {
+    return __std_audio_play_wav(path, volume);
+}
+
+fn audio_play_pcm(ptr: int, num_samples: int, sample_rate: int): bool {
+    return __std_audio_play_pcm(ptr, num_samples, sample_rate);
+}

@@ -24,7 +24,7 @@ if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
 
 New-Item -ItemType Directory -Force -Path $BinDir, $StdDst, $RtDst | Out-Null
 
-Write-Host "[1/4] Building bazic.exe, bazlsp.exe, and axiom-pm.exe..." -ForegroundColor Yellow
+Write-Host "[1/4] Building bazic.exe, bazlsp.exe, axiom-pm.exe, and axiom-registry.exe..." -ForegroundColor Yellow
 Push-Location $RepoRoot
 try {
     & go build -o (Join-Path $BinDir "bazic.exe") ./cmd/bazic
@@ -33,6 +33,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "go build ./cmd/bazlsp failed" }
     & go build -o (Join-Path $BinDir "axiom-pm.exe") ./cmd/axiom-pm
     if ($LASTEXITCODE -ne 0) { throw "go build ./cmd/axiom-pm failed" }
+    & go build -o (Join-Path $BinDir "axiom-registry.exe") ./cmd/axiom-registry
+    if ($LASTEXITCODE -ne 0) { throw "go build ./cmd/axiom-registry failed" }
 } finally {
     Pop-Location
 }

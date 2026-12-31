@@ -1,0 +1,41 @@
+// Bazic-Lang v1.1 Dynamic Plugin & Shared Library Loader (.dll / .so / .dylib)
+
+fn plugin_open(path: string): int {
+    return __std_plugin_open(path);
+}
+
+fn plugin_sym(handle: int, symbol: string): int {
+    return __std_plugin_sym(handle, symbol);
+}
+
+fn plugin_close(handle: int): bool {
+    return __std_plugin_close(handle);
+}
+
+fn plugin_call_i64_0(fn_ptr: int): int {
+    return __std_plugin_call_i64_0(fn_ptr);
+}
+
+fn plugin_call_i64_1(fn_ptr: int, a: int): int {
+    return __std_plugin_call_i64_1(fn_ptr, a);
+}
+
+fn plugin_call_i64_2(fn_ptr: int, a: int, b: int): int {
+    return __std_plugin_call_i64_2(fn_ptr, a, b);
+}
+
+fn plugin_call_i64_3(fn_ptr: int, a: int, b: int, c: int): int {
+    return __std_plugin_call_i64_3(fn_ptr, a, b, c);
+}
+
+fn plugin_call_f64_1(fn_ptr: int, a: float): float {
+    return __std_plugin_call_f64_1(fn_ptr, a);
+}
+
+fn plugin_call_str_1(fn_ptr: int, s: string): int {
+    return __std_plugin_call_str_1(fn_ptr, s);
+}
+
+fn plugin_last_error(): string {
+    return __std_plugin_last_error();
+}
