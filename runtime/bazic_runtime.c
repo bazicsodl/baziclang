@@ -9851,6 +9851,7 @@ bool __std_gui_close(int64_t id) {
 	}
 	return true;
 }
+bool __std_gui_set_text(int64_t id, char *text);
 bool __std_gui_set_title(int64_t id, char *title) { return __std_gui_set_text(id, title); }
 int64_t __std_gui_label(int64_t win, char *t, int64_t x, int64_t y, int64_t w, int64_t h) { (void)x;(void)y;(void)w;(void)h; BazicGuiSlot *s = bazic_gui_alloc_posix(2, win, t); return s ? s->id : 0; }
 int64_t __std_gui_button(int64_t win, char *l, int64_t x, int64_t y, int64_t w, int64_t h, BazicGuiClickFn fn, void *env) {
