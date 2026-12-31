@@ -28,9 +28,9 @@ def main() -> None:
     parser.add_argument("--quant", default="q4_k_m", help="GGUF quantization method (q4_k_m, q5_k_m, q8_0)")
     args = parser.parse_args()
 
+    from unsloth import FastLanguageModel
     from datasets import load_dataset
     from trl import SFTConfig, SFTTrainer
-    from unsloth import FastLanguageModel
 
     print(f"[load] Loading base model: {args.base_model}")
     model, tokenizer = FastLanguageModel.from_pretrained(
@@ -78,7 +78,7 @@ def main() -> None:
         args=SFTConfig(
             output_dir=str(out_dir),
             dataset_text_field="text",
-            max_seq_length=args.max_seq_len,
+            max_length=args.max_seq_len,
             per_device_train_batch_size=args.batch_size,
             gradient_accumulation_steps=args.grad_accum,
             num_train_epochs=args.epochs,
