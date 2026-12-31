@@ -156,7 +156,7 @@ int main(void) {
 	if runtime.GOOS == "windows" {
 		linkArgs = append(linkArgs, "-lwinhttp", "-lws2_32", "-lbcrypt", "-luser32", "-lgdi32", "-lcomctl32")
 	} else {
-		linkArgs = append(linkArgs, "-lcurl", "-lpthread")
+		linkArgs = append(linkArgs, "-lcurl", "-lpthread", "-lm")
 	}
 	if out, err := exec.Command(clangPath, linkArgs...).CombinedOutput(); err != nil {
 		t.Fatalf("link C host against Bazic staticlib failed: %v\n%s", err, string(out))
