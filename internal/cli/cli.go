@@ -127,6 +127,8 @@ func Run(args []string, opts Options) int {
 		return bindgenCmd(name, args[2:])
 	case "ast-map":
 		return astMapCmd(name, args[2:])
+	case "toolchain":
+		return toolchainCmd(name, args[2:])
 	case "version":
 		fmt.Printf("%s %s\n", name, version)
 		return 0
@@ -145,8 +147,10 @@ func resolveDefaultBackend(defaultBackend string) string {
 		defaultBackend = "go"
 	}
 	if strings.EqualFold(defaultBackend, "llvm") {
-		if _, err := exec.LookPath("clang"); err != nil {
-			return "go"
+		if strings.TrimSpace(os.Getenv("BAZIC_CLANG")) == "" && bundledClangPath() == "" {
+			if _, err := exec.LookPath("clang"); err != nil {
+				return "go"
+			}
 		}
 	}
 	return defaultBackend

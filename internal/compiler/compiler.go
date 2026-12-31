@@ -914,16 +914,24 @@ func findTool(name string, env string) (string, error) {
 		binName += ".exe"
 	}
 	// 1. Check bundled self-contained toolchain inside BAZIC_HOME or beside bazic.exe
+	binNames := []string{binName}
+	if runtime.GOOS == "windows" && strings.EqualFold(name, "clang") {
+		binNames = append(binNames, "clang.cmd")
+	}
 	var bundledCandidates []string
 	if home := strings.TrimSpace(os.Getenv("BAZIC_HOME")); home != "" {
-		bundledCandidates = append(bundledCandidates, filepath.Join(home, "toolchain", "bin", binName))
+		for _, bn := range binNames {
+			bundledCandidates = append(bundledCandidates, filepath.Join(home, "toolchain", "bin", bn))
+		}
 	}
 	if exe, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exe)
-		bundledCandidates = append(bundledCandidates,
-			filepath.Join(exeDir, "toolchain", "bin", binName),
-			filepath.Join(exeDir, "..", "toolchain", "bin", binName),
-		)
+		for _, bn := range binNames {
+			bundledCandidates = append(bundledCandidates,
+				filepath.Join(exeDir, "toolchain", "bin", bn),
+				filepath.Join(exeDir, "..", "toolchain", "bin", bn),
+			)
+		}
 	}
 	for _, cand := range bundledCandidates {
 		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {

@@ -91,6 +91,7 @@ if ($parts -notcontains $BinDir) {
 $clangFound = $null
 foreach ($c in @(
     (Join-Path $InstallDir "toolchain\bin\clang.exe"),
+    (Join-Path $InstallDir "toolchain\bin\clang.cmd"),
     "C:\msys64\ucrt64\bin\clang.exe",
     "C:\Program Files\LLVM\bin\clang.exe"
 )) {
@@ -100,18 +101,19 @@ if (-not $clangFound) {
     $cmdClang = Get-Command clang -ErrorAction SilentlyContinue
     if ($cmdClang) { $clangFound = $cmdClang.Source }
 }
-if (-not $clangFound -and (Get-Command winget -ErrorAction SilentlyContinue)) {
-    Write-Host "LLVM Clang not found - installing LLVM via winget for native compilation..." -ForegroundColor Yellow
-    & winget install --id LLVM.LLVM -e --silent --accept-package-agreements --accept-source-agreements
-    if (Test-Path "C:\Program Files\LLVM\bin\clang.exe") {
-        $clangFound = "C:\Program Files\LLVM\bin\clang.exe"
+if (-not $clangFound) {
+    Write-Host "No system Clang found - installing Bazic's self-contained portable toolchain (no admin/VS/Go required)..." -ForegroundColor Yellow
+    $env:BAZIC_HOME = $InstallDir
+    & (Join-Path $BinDir "bazic.exe") toolchain install
+    if (Test-Path (Join-Path $InstallDir "toolchain\bin\clang.cmd")) {
+        $clangFound = Join-Path $InstallDir "toolchain\bin\clang.cmd"
     }
 }
 if ($clangFound) {
     [Environment]::SetEnvironmentVariable("BAZIC_CLANG", $clangFound, "User")
     Write-Host "Configured BAZIC_CLANG = $clangFound" -ForegroundColor Green
 } else {
-    Write-Host "Note: Install LLVM/Clang (winget install LLVM.LLVM) to compile native binaries." -ForegroundColor Yellow
+    Write-Host "Note: Run 'bazic toolchain install' to set up the self-contained native compiler toolchain." -ForegroundColor Yellow
 }
 
 Write-Host "[4/4] Verifying installation..." -ForegroundColor Yellow

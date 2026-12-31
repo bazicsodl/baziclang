@@ -54,9 +54,8 @@ else
 fi
 
 if ! command -v clang >/dev/null 2>&1; then
-  echo "Note: clang not found on PATH. Install clang for native LLVM builds:"
-  echo "  Ubuntu/Debian: sudo apt-get install -y clang libcurl4-openssl-dev"
-  echo "  macOS:         xcode-select --install"
+  echo "No system clang found - installing Bazic's self-contained portable toolchain..."
+  BAZIC_HOME="$INSTALL_DIR" "$BIN_DIR/bazic" toolchain install || true
 fi
 
 echo "[3/3] Verifying installation..."
