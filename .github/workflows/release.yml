@@ -37,14 +37,18 @@ jobs:
 
       - name: Cross-Compile All Platform Release Bundles
         run: |
+          sudo apt-get install -y zip
           chmod +x ./tools/release/build.sh ./tools/release/package.sh
           ./tools/release/build.sh dist/release
           mkdir -p dist/archives
           for d in dist/release/*; do
             name=$(basename "$d")
+            if [[ "$name" == windows-* ]]; then
+              (cd dist/release && zip -rq "../archives/bazic-${name}.zip" "$name")
+            fi
             tar -czf "dist/archives/bazic-${name}.tar.gz" -C dist/release "$name"
           done
-          (cd dist/archives && sha256sum *.tar.gz > SHA256SUMS.txt)
+          (cd dist/archives && sha256sum *.tar.gz *.zip > SHA256SUMS.txt)
 
       - name: Upload Release Artifacts
         uses: actions/upload-artifact@v4

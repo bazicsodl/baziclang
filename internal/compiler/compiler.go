@@ -909,14 +909,46 @@ func findTool(name string, env string) (string, error) {
 			return v, nil
 		}
 	}
-	path, err := exec.LookPath(name)
-	if err != nil {
-		if env != "" {
-			return "", fmt.Errorf("%s not found; install LLVM/clang or set %s to the compiler path", name, env)
-		}
-		return "", fmt.Errorf("%s not found; install it and ensure it is on PATH", name)
+	binName := name
+	if runtime.GOOS == "windows" && !strings.HasSuffix(strings.ToLower(binName), ".exe") {
+		binName += ".exe"
 	}
-	return path, nil
+	// 1. Check bundled self-contained toolchain inside BAZIC_HOME or beside bazic.exe
+	var bundledCandidates []string
+	if home := strings.TrimSpace(os.Getenv("BAZIC_HOME")); home != "" {
+		bundledCandidates = append(bundledCandidates, filepath.Join(home, "toolchain", "bin", binName))
+	}
+	if exe, err := os.Executable(); err == nil {
+		exeDir := filepath.Dir(exe)
+		bundledCandidates = append(bundledCandidates,
+			filepath.Join(exeDir, "toolchain", "bin", binName),
+			filepath.Join(exeDir, "..", "toolchain", "bin", binName),
+		)
+	}
+	for _, cand := range bundledCandidates {
+		if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
+			return cand, nil
+		}
+	}
+	// 2. Check PATH
+	if p, err := exec.LookPath(name); err == nil {
+		return p, nil
+	}
+	// 3. Auto-detect standard Windows LLVM / MSYS2 clang locations even if not on PATH
+	if runtime.GOOS == "windows" && strings.EqualFold(name, "clang") {
+		for _, cand := range []string{
+			`C:\msys64\ucrt64\bin\clang.exe`,
+			`C:\Program Files\LLVM\bin\clang.exe`,
+		} {
+			if fi, err := os.Stat(cand); err == nil && !fi.IsDir() {
+				return cand, nil
+			}
+		}
+	}
+	if env != "" {
+		return "", fmt.Errorf("%s not found; install LLVM/clang (or place a bundled toolchain in $BAZIC_HOME/toolchain/bin) or set %s", name, env)
+	}
+	return "", fmt.Errorf("%s not found; install it and ensure it is on PATH", name)
 }
 
 func ensureClangVersion(path string) error {
