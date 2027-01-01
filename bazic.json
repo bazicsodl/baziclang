@@ -1,11 +1,11 @@
 {
   "version": "1.1.0",
   "description": "Bazic-Lang — Native compiled LLVM programming language with ARC, full-stack web, OpenGL GPU graphics, audio, hardware I/O, and Axiom-PM",
-  "homepage": "https://bazicsodl.github.io/baziclang-/",
+  "homepage": "https://bazicsodl.github.io/baziclang/",
   "license": "MIT",
   "architecture": {
     "64bit": {
-      "url": "https://github.com/bazicsodl/baziclang-/releases/download/v1.1.0/bazic-windows-amd64.zip",
+      "url": "https://github.com/bazicsodl/baziclang/releases/download/v1.1.0/bazic-windows-amd64.zip",
       "hash": "bd502f3cbbc6ea6434e2249c7c2ed7c7ae502827b933cd7689919660259696c7",
       "extract_dir": "windows-amd64"
     }
@@ -21,12 +21,12 @@
     "BAZIC_HOME": "$dir"
   },
   "checkver": {
-    "github": "https://github.com/bazicsodl/baziclang-"
+    "github": "https://github.com/bazicsodl/baziclang"
   },
   "autoupdate": {
     "architecture": {
       "64bit": {
-        "url": "https://github.com/bazicsodl/baziclang-/releases/download/v$version/bazic-windows-amd64.zip"
+        "url": "https://github.com/bazicsodl/baziclang/releases/download/v$version/bazic-windows-amd64.zip"
       }
     }
   }
