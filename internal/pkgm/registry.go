@@ -202,6 +202,8 @@ func SaveAxiomLockfile(root string, lf *AxiomLockfile) error {
 	return os.WriteFile(filepath.Join(root, AxiomLockFile), data, 0644)
 }
 
+const DefaultPublicRegistryURL = "https://axiom-registry.onrender.com"
+
 func resolveRegistryURL(m *AxiomManifest) string {
 	if env := strings.TrimSpace(os.Getenv("AXIOM_REGISTRY")); env != "" {
 		return env
@@ -209,7 +211,7 @@ func resolveRegistryURL(m *AxiomManifest) string {
 	if m != nil && strings.TrimSpace(m.RegistryURL) != "" {
 		return m.RegistryURL
 	}
-	return ""
+	return DefaultPublicRegistryURL
 }
 
 // AxiomInstall resolves all dependencies (path, git, registry), caches content-addressed artifacts,
