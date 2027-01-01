@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: axiom-registry
+    runtime: docker
+    dockerfilePath: ./deploy/axiom-registry/Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: AXIOM_REGISTRY_DATA_DIR
+        value: /app/data
+      - key: AXIOM_REGISTRY_SEED_DIR
+        value: /app/packages
+      - key: AXIOM_REGISTRY_TOKEN
+        generateValue: true

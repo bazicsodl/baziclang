@@ -73,6 +73,163 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
+// SeedFromDir packs and publishes any local Bazic packages found under seedDir
+// (e.g. ./packages/*) that are not yet present in the registry index.
+func (s *Server) SeedFromDir(seedDir string) (int, error) {
+	entries, err := os.ReadDir(seedDir)
+	if err != nil {
+		return 0, fmt.Errorf("read seed dir %s: %w", seedDir, err)
+	}
+	seeded := 0
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		pkgDir := filepath.Join(seedDir, e.Name())
+		manifestPath := filepath.Join(pkgDir, "axiom.toml")
+		mBytes, err := os.ReadFile(manifestPath)
+		if err != nil {
+			continue
+		}
+		name, version, desc, lic := parseAxiomTomlMeta(string(mBytes))
+		if name == "" {
+			name = e.Name()
+		}
+		if version == "" {
+			version = "0.1.0"
+		}
+		if !validPkgName.MatchString(name) {
+			continue
+		}
+		if _, err := pkgm.ParseSemVer(version); err != nil {
+			continue
+		}
+		raw, err := packDirectoryTarGz(pkgDir)
+		if err != nil {
+			return seeded, fmt.Errorf("pack %s: %w", name, err)
+		}
+		sumArr := sha256.Sum256(raw)
+		actualSHA := hex.EncodeToString(sumArr[:])
+		tarName := fmt.Sprintf("%s-%s.tar.gz", name, version)
+		tarPath := filepath.Join(s.tarballDir(), tarName)
+
+		s.mu.Lock()
+		rec, exists := s.packages[name]
+		if !exists {
+			rec = &PackageRecord{Name: name}
+			s.packages[name] = rec
+		}
+		already := false
+		for _, v := range rec.Versions {
+			if v.Version == version {
+				already = true
+				break
+			}
+		}
+		if !already {
+			if err := os.WriteFile(tarPath, raw, 0644); err != nil {
+				s.mu.Unlock()
+				return seeded, err
+			}
+			if desc != "" {
+				rec.Description = desc
+			}
+			if lic != "" {
+				rec.License = lic
+			}
+			rec.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+			rec.Versions = append(rec.Versions, pkgm.PackageRelease{
+				Name:    name,
+				Version: version,
+				Tarball: "/tarballs/" + tarName,
+				SHA256:  actualSHA,
+				Deps:    map[string]string{},
+			})
+			if err := s.saveIndexLocked(); err != nil {
+				s.mu.Unlock()
+				return seeded, err
+			}
+			seeded++
+		}
+		s.mu.Unlock()
+	}
+	return seeded, nil
+}
+
+func parseAxiomTomlMeta(src string) (name, version, desc, lic string) {
+	for _, line := range strings.Split(src, "\n") {
+		l := strings.TrimSpace(line)
+		if l == "" || strings.HasPrefix(l, "#") || strings.HasPrefix(l, "[") {
+			continue
+		}
+		eq := strings.IndexByte(l, '=')
+		if eq <= 0 {
+			continue
+		}
+		k := strings.TrimSpace(l[:eq])
+		v := strings.Trim(strings.TrimSpace(l[eq+1:]), `"'`)
+		switch k {
+		case "name":
+			name = v
+		case "version":
+			version = v
+		case "description":
+			desc = v
+		case "license":
+			lic = v
+		}
+	}
+	return
+}
+
+func packDirectoryTarGz(dir string) ([]byte, error) {
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+	err := filepath.Walk(dir, func(p string, info os.FileInfo, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if info.IsDir() {
+			if p != dir && strings.HasPrefix(info.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(dir, p)
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		hdr := &tar.Header{
+			Name: filepath.ToSlash(rel),
+			Mode: 0644,
+			Size: int64(len(data)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		_, err = tw.Write(data)
+		return err
+	})
+	if err != nil {
+		_ = tw.Close()
+		_ = gw.Close()
+		return nil, err
+	}
+	if err := tw.Close(); err != nil {
+		_ = gw.Close()
+		return nil, err
+	}
+	if err := gw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
 func (s *Server) indexPath() string {
 	return filepath.Join(s.cfg.DataDir, "index.json")
 }
