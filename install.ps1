@@ -2,11 +2,11 @@
 .SYNOPSIS
     One-line Windows installer for Bazic-Lang v1.1.0.
     Usage (Zero Go required):
-        irm https://bazicsodl.github.io/baziclang-/install.ps1 | iex
+        irm https://bazicsodl.github.io/baziclang/install.ps1 | iex
 #>
 param(
     [string]$InstallDir = $(if ($env:BAZIC_INSTALL_DIR) { $env:BAZIC_INSTALL_DIR } else { "$env:USERPROFILE\.bazic" }),
-    [string]$ReleaseUrl = $(if ($env:BAZIC_RELEASE_URL) { $env:BAZIC_RELEASE_URL } else { "https://github.com/bazicsodl/baziclang-/releases/latest/download/bazic-windows-amd64.zip" }),
+    [string]$ReleaseUrl = $(if ($env:BAZIC_RELEASE_URL) { $env:BAZIC_RELEASE_URL } else { "https://github.com/bazicsodl/baziclang/releases/latest/download/bazic-windows-amd64.zip" }),
     [switch]$FromSource,
     [switch]$SkipPathUpdate
 )

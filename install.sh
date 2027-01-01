@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # One-line Linux/macOS installer for Bazic-Lang v1.1.0
 # Usage (Zero Go required):
-#   curl -fsSL https://bazicsodl.github.io/baziclang-/install.sh | sh
+#   curl -fsSL https://bazicsodl.github.io/baziclang/install.sh | sh
 set -eu
 
 INSTALL_DIR="${BAZIC_INSTALL_DIR:-$HOME/.bazic}"
@@ -25,7 +25,7 @@ case "$ARCH" in
 esac
 
 if [ -z "${BAZIC_RELEASE_URL:-}" ] && { [ -z "$REPO_ROOT" ] || [ ! -f "$REPO_ROOT/cmd/bazic/main.go" ]; }; then
-  BAZIC_RELEASE_URL="https://github.com/bazicsodl/baziclang-/releases/latest/download/bazic-${OS}-${ARCH}.tar.gz"
+  BAZIC_RELEASE_URL="https://github.com/bazicsodl/baziclang/releases/latest/download/bazic-${OS}-${ARCH}.tar.gz"
 fi
 
 if [ -n "${BAZIC_RELEASE_URL:-}" ]; then

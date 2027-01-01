@@ -6,7 +6,7 @@
   "publisher": "bazicsodl",
   "repository": {
     "type": "git",
-    "url": "https://github.com/bazicsodl/baziclang-"
+    "url": "https://github.com/bazicsodl/baziclang"
   },
   "engines": {
     "vscode": "^1.85.0"
