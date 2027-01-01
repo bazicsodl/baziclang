@@ -2,8 +2,12 @@
   "name": "bazic-lang",
   "displayName": "Bazic-Lang Official",
   "description": "Official Bazic-Lang support for VS Code: syntax highlighting, snippets, formatting, and bazic lsp integration.",
-  "version": "0.1.0",
-  "publisher": "baziclang",
+  "version": "1.1.0",
+  "publisher": "bazicsodl",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/bazicsodl/baziclang-"
+  },
   "engines": {
     "vscode": "^1.85.0"
   },
