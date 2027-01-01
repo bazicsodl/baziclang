@@ -1,0 +1,27 @@
+# WinGet Manifest (submit to https://github.com/microsoft/winget-pkgs)
+PackageIdentifier: Bazic.Bazic
+PackageVersion: 1.1.0
+PackageLocale: en-US
+Publisher: Bazic-Lang
+PublisherUrl: https://bazicsodl.github.io/baziclang-/
+PackageName: Bazic-Lang
+PackageUrl: https://github.com/bazicsodl/baziclang-
+License: MIT
+ShortDescription: Native compiled LLVM programming language with ARC, full-stack web, OpenGL GPU graphics, and Axiom-PM.
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: windows-amd64\bazic.exe
+        PortableCommandAlias: bazic
+      - RelativeFilePath: windows-amd64\bazlsp.exe
+        PortableCommandAlias: bazlsp
+      - RelativeFilePath: windows-amd64\axiom-pm.exe
+        PortableCommandAlias: axiom-pm
+      - RelativeFilePath: windows-amd64\axiom-registry.exe
+        PortableCommandAlias: axiom-registry
+    InstallerUrl: https://github.com/bazicsodl/baziclang-/releases/download/v1.1.0/bazic-windows-amd64.zip
+    InstallerSha256: BD502F3CBBC6EA6434E2249C7C2ED7C7AE502827B933CD7689919660259696C7
+ManifestType: singleton
+ManifestVersion: 1.6.0

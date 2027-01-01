@@ -1,12 +1,15 @@
 #!/usr/bin/env sh
-# One-command Linux/macOS installer for Bazic-Lang v1.1.0
-# - Downloads prebuilt GitHub Release tarball by default (ZERO Go required!)
-# - Falls back to local source build when run inside a Bazic-Lang git checkout
+# One-line Linux/macOS installer for Bazic-Lang v1.1.0
+# Usage (Zero Go required):
+#   curl -fsSL https://bazicsodl.github.io/baziclang-/install.sh | sh
 set -eu
 
 INSTALL_DIR="${BAZIC_INSTALL_DIR:-$HOME/.bazic}"
 BIN_DIR="$INSTALL_DIR/bin"
-REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || pwd)"
+REPO_ROOT=""
+if [ -n "${0:-}" ] && [ -f "$0" ]; then
+  REPO_ROOT="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || true)"
+fi
 
 echo "=============================================="
 echo "  Bazic-Lang v1.1.0 Installer (Linux/macOS)   "
@@ -21,12 +24,12 @@ case "$ARCH" in
   arm64|aarch64) ARCH="arm64" ;;
 esac
 
-if [ -z "${BAZIC_RELEASE_URL:-}" ] && [ ! -f "$REPO_ROOT/cmd/bazic/main.go" ]; then
+if [ -z "${BAZIC_RELEASE_URL:-}" ] && { [ -z "$REPO_ROOT" ] || [ ! -f "$REPO_ROOT/cmd/bazic/main.go" ]; }; then
   BAZIC_RELEASE_URL="https://github.com/bazicsodl/baziclang-/releases/latest/download/bazic-${OS}-${ARCH}.tar.gz"
 fi
 
 if [ -n "${BAZIC_RELEASE_URL:-}" ]; then
-  echo "[1/3] Downloading prebuilt bundle (${OS}-${ARCH}, no Go required)..."
+  echo "[1/3] Downloading prebuilt bundle (${OS}-${ARCH}, zero Go required)..."
   TMP_DIR="$(mktemp -d)"
   curl -fsSL "$BAZIC_RELEASE_URL" -o "$TMP_DIR/bazic.tar.gz"
   tar -xzf "$TMP_DIR/bazic.tar.gz" -C "$TMP_DIR"

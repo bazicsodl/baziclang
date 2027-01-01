@@ -1,18 +1,22 @@
 <#
 .SYNOPSIS
-    One-command Windows installer for Bazic-Lang v1.1.0.
-    - When run via `irm .../install.ps1 | iex` (remote user), downloads the prebuilt
-      Windows x64 GitHub Release zip (ZERO Go required!).
-    - When run inside a local git checkout of Bazic-Lang, builds fresh from source.
-    - Auto-detects Clang or installs LLVM via winget if missing.
+    One-line Windows installer for Bazic-Lang v1.1.0.
+    Usage (Zero Go required):
+        irm https://bazicsodl.github.io/baziclang-/install.ps1 | iex
 #>
 param(
-    [string]$InstallDir = "$env:USERPROFILE\.bazic",
-    [string]$ReleaseUrl = "https://github.com/bazicsodl/baziclang-/releases/latest/download/bazic-windows-amd64.zip",
-    [switch]$FromSource
+    [string]$InstallDir = $(if ($env:BAZIC_INSTALL_DIR) { $env:BAZIC_INSTALL_DIR } else { "$env:USERPROFILE\.bazic" }),
+    [string]$ReleaseUrl = $(if ($env:BAZIC_RELEASE_URL) { $env:BAZIC_RELEASE_URL } else { "https://github.com/bazicsodl/baziclang-/releases/latest/download/bazic-windows-amd64.zip" }),
+    [switch]$FromSource,
+    [switch]$SkipPathUpdate
 )
 
 $ErrorActionPreference = "Stop"
+# Ensure TLS 1.2+ on Windows PowerShell 5.1 so GitHub Releases downloads always succeed
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {}
+
 $BinDir = Join-Path $InstallDir "bin"
 $StdDst = Join-Path $InstallDir "std"
 $RtDst  = Join-Path $InstallDir "runtime"
@@ -28,7 +32,7 @@ if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "cmd\bazic\main.go"))
     $LocalRepo = $true
 }
 
-if ($LocalRepo -or $FromSource) {
+if (($LocalRepo -and -not $env:BAZIC_FORCE_REMOTE) -or $FromSource) {
     $RepoRoot = if ($PSScriptRoot) { $PSScriptRoot } else { (Get-Location).Path }
     if (-not (Get-Command go -ErrorAction SilentlyContinue)) {
         throw "Go 1.22+ is required to build from source. Run without -FromSource to install prebuilt binaries."
@@ -51,10 +55,11 @@ if ($LocalRepo -or $FromSource) {
     Copy-Item -Path (Join-Path $RepoRoot "std\*") -Destination $StdDst -Recurse -Force
     Copy-Item -Path (Join-Path $RepoRoot "runtime\*") -Destination $RtDst -Recurse -Force
 } else {
-    Write-Host "[1/4] Downloading prebuilt Bazic-Lang Windows x64 bundle (no Go required)..." -ForegroundColor Yellow
+    Write-Host "[1/4] Downloading prebuilt Bazic-Lang Windows x64 bundle (zero Go required)..." -ForegroundColor Yellow
     $tmpZip = Join-Path $env:TEMP ("bazic-win-" + [Guid]::NewGuid().ToString("N") + ".zip")
     $tmpDir = Join-Path $env:TEMP ("bazic-win-" + [Guid]::NewGuid().ToString("N"))
     try {
+        $ProgressPreference = "SilentlyContinue"
         Invoke-WebRequest -Uri $ReleaseUrl -OutFile $tmpZip -UseBasicParsing
         Write-Host "[2/4] Extracting binaries, std/, and runtime/ into $InstallDir..." -ForegroundColor Yellow
         Expand-Archive -Path $tmpZip -DestinationPath $tmpDir -Force
@@ -76,16 +81,18 @@ if ($LocalRepo -or $FromSource) {
     }
 }
 
-Write-Host "[3/4] Configuring BAZIC_HOME, PATH, and LLVM Clang toolchain..." -ForegroundColor Yellow
-[Environment]::SetEnvironmentVariable("BAZIC_HOME", $InstallDir, "User")
-$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if (-not $userPath) { $userPath = "" }
-$parts = $userPath -split ";" | Where-Object { $_ -ne "" }
-if ($parts -notcontains $BinDir) {
-    [Environment]::SetEnvironmentVariable("Path", (($parts + $BinDir) -join ";"), "User")
-    Write-Host "Added $BinDir to User PATH." -ForegroundColor Green
-} else {
-    Write-Host "$BinDir is already on User PATH." -ForegroundColor Gray
+Write-Host "[3/4] Configuring BAZIC_HOME, PATH, and native toolchain..." -ForegroundColor Yellow
+if (-not $SkipPathUpdate -and -not $env:BAZIC_SKIP_PATH) {
+    [Environment]::SetEnvironmentVariable("BAZIC_HOME", $InstallDir, "User")
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if (-not $userPath) { $userPath = "" }
+    $parts = $userPath -split ";" | Where-Object { $_ -ne "" }
+    if ($parts -notcontains $BinDir) {
+        [Environment]::SetEnvironmentVariable("Path", (($parts + $BinDir) -join ";"), "User")
+        Write-Host "Added $BinDir to User PATH." -ForegroundColor Green
+    } else {
+        Write-Host "$BinDir is already on User PATH." -ForegroundColor Gray
+    }
 }
 
 $clangFound = $null
@@ -102,18 +109,16 @@ if (-not $clangFound) {
     if ($cmdClang) { $clangFound = $cmdClang.Source }
 }
 if (-not $clangFound) {
-    Write-Host "No system Clang found - installing Bazic's self-contained portable toolchain (no admin/VS/Go required)..." -ForegroundColor Yellow
+    Write-Host "No system Clang found - installing Bazic's self-contained portable toolchain..." -ForegroundColor Yellow
     $env:BAZIC_HOME = $InstallDir
     & (Join-Path $BinDir "bazic.exe") toolchain install
     if (Test-Path (Join-Path $InstallDir "toolchain\bin\clang.cmd")) {
         $clangFound = Join-Path $InstallDir "toolchain\bin\clang.cmd"
     }
 }
-if ($clangFound) {
+if ($clangFound -and -not $SkipPathUpdate -and -not $env:BAZIC_SKIP_PATH) {
     [Environment]::SetEnvironmentVariable("BAZIC_CLANG", $clangFound, "User")
     Write-Host "Configured BAZIC_CLANG = $clangFound" -ForegroundColor Green
-} else {
-    Write-Host "Note: Run 'bazic toolchain install' to set up the self-contained native compiler toolchain." -ForegroundColor Yellow
 }
 
 Write-Host "[4/4] Verifying installation..." -ForegroundColor Yellow
