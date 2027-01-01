@@ -59,8 +59,13 @@ if (($LocalRepo -and -not $env:BAZIC_FORCE_REMOTE) -or $FromSource) {
     $tmpZip = Join-Path $env:TEMP ("bazic-win-" + [Guid]::NewGuid().ToString("N") + ".zip")
     $tmpDir = Join-Path $env:TEMP ("bazic-win-" + [Guid]::NewGuid().ToString("N"))
     try {
-        $ProgressPreference = "SilentlyContinue"
-        Invoke-WebRequest -Uri $ReleaseUrl -OutFile $tmpZip -UseBasicParsing
+        if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+            & curl.exe -fL --retry 2 "$ReleaseUrl" -o "$tmpZip"
+            if ($LASTEXITCODE -ne 0) { throw "Download failed (curl exit $LASTEXITCODE)" }
+        } else {
+            $wc = New-Object System.Net.WebClient
+            $wc.DownloadFile($ReleaseUrl, $tmpZip)
+        }
         Write-Host "[2/4] Extracting binaries, std/, and runtime/ into $InstallDir..." -ForegroundColor Yellow
         Expand-Archive -Path $tmpZip -DestinationPath $tmpDir -Force
         $bundleRoot = Get-ChildItem -Path $tmpDir -Directory | Select-Object -First 1
